@@ -16,6 +16,7 @@ import { ConnectorOAuth } from "./connector-oauth.js";
 import type { DiagnosticsModule } from "./diagnostics.js";
 import type { DriverUpdaterHost } from "./driver-updater.js";
 import type { EnrollmentModule } from "./enrollment.js";
+import type { IMessageModule } from "./imessage.js";
 import type { LanguageModule } from "./language.js";
 import type { LocalModelsStorageHost } from "./local-models-storage.js";
 import type { LocalServerModule } from "./local-server.js";
@@ -84,6 +85,20 @@ const storageTargetPathInput = z
   .max(4096)
   .refine((value) => !value.includes("\0"), "Path must not contain NUL bytes");
 
+const imessagePatchInput = z
+  .object({
+    enabled: z.boolean().optional(),
+    // The module checks each handle; this only bounds the input.
+    handles: z.array(z.string().max(320)).max(50).optional(),
+  })
+  .strict();
+const imessageActionInput = z.enum([
+  "request_automation",
+  "open_full_disk_settings",
+  "open_automation_settings",
+  "retry_install",
+]);
+
 const view = (grant: WorkspaceGrant): WorkspaceGrantView => ({ ...grant });
 
 // The page learns what the tray shows; Install opens a release page itself,
@@ -97,18 +112,10 @@ const updateView = (state: UpdateState): DesktopUpdateState =>
 // the configured server origin; inputs are validated with zod.
 export class DesktopIpcModule implements Module {
   readonly name = "DesktopIpc";
-  readonly dependsOn = [
-    "Enrollment",
-    "LocalServer",
-    "PowerGuard",
-    "ComputerDaemon",
-    "Diagnostics",
-    "WindowManager",
-    "WorkspaceGrants",
-    "Updater",
-    "Language",
-  ];
+  readonly dependsOn: readonly string[];
   readonly #defaultDisplayName: string;
+  // Whether the IMessage module runs (macOS only).
+  readonly #imessage: boolean;
   // Set on macOS only.
   readonly #permissions: DesktopPermissionHost | undefined;
   readonly #driverUpdater: DriverUpdaterHost | undefined;
@@ -120,8 +127,22 @@ export class DesktopIpcModule implements Module {
     permissions?: DesktopPermissionHost;
     driverUpdater?: DriverUpdaterHost;
     localModelsStorage?: LocalModelsStorageHost;
+    imessage?: boolean;
   }) {
     this.#defaultDisplayName = options.defaultDisplayName;
+    this.#imessage = options.imessage ?? false;
+    this.dependsOn = [
+      "Enrollment",
+      "LocalServer",
+      "PowerGuard",
+      "ComputerDaemon",
+      "Diagnostics",
+      "WindowManager",
+      "WorkspaceGrants",
+      "Updater",
+      "Language",
+      ...(this.#imessage ? ["IMessage"] : []),
+    ];
     this.#permissions = options.permissions;
     this.#driverUpdater = options.driverUpdater;
     this.#localModelsStorage = options.localModelsStorage;
@@ -322,6 +343,22 @@ export class DesktopIpcModule implements Module {
         }
         return localModelsStorage.revealPath(parsed.data);
       });
+    }
+
+    if (this.#imessage) {
+      const imessage = ctx.get<IMessageModule>("IMessage");
+      handle(IPC.imessageStatus, () => imessage.refresh());
+      handle(IPC.imessageSet, (patch) =>
+        imessage.set(imessagePatchInput.parse(patch)),
+      );
+      handle(IPC.imessageAct, (action) =>
+        imessage.act(imessageActionInput.parse(action)),
+      );
+      this.#unsubscribe.push(
+        ctx.bus.on("imessage.changed", (next) => {
+          windows.webContents()?.send(IPC.imessageStatusEvent, next);
+        }),
+      );
     }
 
     const push = (): void => {
