@@ -6,6 +6,7 @@ export const settingsMessages = defineMessages("settings", {
   sections: "Settings sections",
   account: "Account",
   computers: "Computers",
+  channels: "Channels",
   models: "Models",
   voice: "Voice",
   language: "Language",
