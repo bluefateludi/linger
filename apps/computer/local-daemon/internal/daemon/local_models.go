@@ -634,7 +634,7 @@ func stripLocalModelsExternalHolders(snapshot wire.LocalModelsSnapshot) wire.Loc
 	return snapshot
 }
 
-// stripLocalModelsCustom removes custom hub fields, shard progress counters,
+// stripLocalModelsCustom removes custom hub fields, shard and engine progress counters,
 // mlx engine values, host supported_formats, and custom error codes when
 // talking to an Agent Service that did not announce serviceFeatureLocalModelsCustom.
 func stripLocalModelsCustom(snapshot wire.LocalModelsSnapshot) wire.LocalModelsSnapshot {
@@ -654,10 +654,11 @@ func stripLocalModelsCustom(snapshot wire.LocalModelsSnapshot) wire.LocalModelsS
 		if model.Engine == "mlx" {
 			model.Engine = ""
 		}
-		if model.Download != nil && (model.Download.ShardIndex != nil || model.Download.ShardCount != nil) {
+		if model.Download != nil && (model.Download.ShardIndex != nil || model.Download.ShardCount != nil || model.Download.EngineTotalBytes != nil) {
 			dlCopy := *model.Download
 			dlCopy.ShardIndex = nil
 			dlCopy.ShardCount = nil
+			dlCopy.EngineTotalBytes = nil
 			model.Download = &dlCopy
 		}
 		if model.Error != nil && isCustomLocalModelErrorCode(model.Error.Code) {
