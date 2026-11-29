@@ -775,6 +775,47 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/app-grants": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    /** List active per-app desktop control grants on one owned Local Computer. */
+    get: operations["listLocalComputerAppGrants"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/app-grants/{grantId}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+        grantId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /** Revoke one per-app desktop control grant on an owned Local Computer. */
+    delete: operations["revokeLocalComputerAppGrant"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/tenants/{tenantId}/local-computers/{computerId}/permissions": {
     parameters: {
       query?: never;
@@ -1510,7 +1551,7 @@ export interface paths {
     put?: never;
     /**
      * Answer a pending decision card.
-     * @description Only the card's decision owner may decide, except that any member may decide a room_creation an Agent visible to the whole workspace asked for. A caller who is not a member of the card's Room gets 404; a member who may not decide gets 403. A decision that is no longer pending, has expired, or whose card version differs gets 409, and so does an answer to a Runtime question whose Run has ended. TeamHub runs what an approval allows once, after this request returns, and tells the requesting Agent the result; a room_creation creates its Room in this request. A connection_auth approval names the Connection the Human chose and ends authorizing until its OAuth completes. An AnotherMe sources card's answer becomes the Human's own Message in the same request; its uploads fail as message creation does. A repeated submission carries a stale card version and gets 409.
+     * @description Only the card's decision owner may decide, except that any member may decide a room_creation an Agent visible to the whole workspace asked for. A caller who is not a member of the card's Room gets 404; a member who may not decide gets 403. A decision that is no longer pending, has expired, or whose card version differs gets 409, and so does an answer to a Runtime question whose Run has ended. TeamHub runs what an approval allows once, after this request returns, and tells the requesting Agent the result; a room_creation creates its Room in this request. A connection_auth approval names the Connection the Human chose and ends authorizing until its OAuth completes. An AnotherMe sources card's answer becomes the Human's own Message in the same request; its uploads fail as message creation does. Skipping a browser_connection card persists the owner's built-in browser preference on the Local Computer before settling the card; a failed skip keeps the card pending and returns 404 LOCAL_COMPUTER_NOT_FOUND, 409 BROWSER_CONNECTION_UNSUPPORTED, 502 BROWSER_CONNECTION_FAILED (or a Computer failure code in BrowserConnectionErrorCode), or 503 LOCAL_COMPUTER_OFFLINE / BROWSER_CONNECTION_TIMEOUT. A repeated submission carries a stale card version and gets 409.
      */
     post: operations["decideDecision"];
     delete?: never;
@@ -5622,6 +5663,18 @@ export interface components {
       model_id: string;
       context_window: number;
     };
+    LocalComputerAppGrant: {
+      id: components["schemas"]["Id"];
+      computer_id: string;
+      agent_actor_id: components["schemas"]["Id"];
+      agent_display_name: string;
+      bundle_id: string;
+      app_name: string;
+      created_at: components["schemas"]["Timestamp"];
+    };
+    LocalComputerAppGrantList: {
+      items: components["schemas"]["LocalComputerAppGrant"][];
+    };
     /**
      * @description The app macOS grants the permission to. linger is the Linger desktop app, which owns shell commands such as screencapture; computer_use is CuaDriver, which owns the computer-use tools.
      * @enum {string}
@@ -6014,7 +6067,7 @@ export interface components {
       | "computer_permission"
       | "search_key";
     /**
-     * @description For connector_write and agent_change, approved and executing mean TeamHub is running the approved request, and unknown means a run stopped midway and may have taken effect; TeamHub does not run it again. A question or AnotherMe setup card ends answered. An approved runtime_permission lets the Agent retry that one call until expires_at, and ends consumed once it does. An approved connection_auth is authorizing until the OAuth it started completes (succeeded), fails, or expires. A provider_key ends answered when someone saves a Composio key, denied when its Human declines. A browser_connection ends answered when its owner connects, denied when they decline. A room_creation ends succeeded with its Room created, or denied. A computer_permission ends answered once every permission it asks for is granted, denied when its owner declines. A search_key ends answered when someone saves any web search key, denied when its Human declines.
+     * @description For connector_write and agent_change, approved and executing mean TeamHub is running the approved request, and unknown means a run stopped midway and may have taken effect; TeamHub does not run it again. A question or AnotherMe setup card ends answered. An approved runtime_permission lets the Agent retry that one call until expires_at, and ends consumed once it does. An approved connection_auth is authorizing until the OAuth it started completes (succeeded), fails, or expires. A provider_key ends answered when someone saves a Composio key, denied when its Human declines. A browser_connection ends answered when its owner connects or skips to the built-in browser, denied when they decline. A room_creation ends succeeded with its Room created, or denied. A computer_permission ends answered once every permission it asks for is granted, denied when its owner declines. A search_key ends answered when someone saves any web search key, denied when its Human declines.
      * @enum {string}
      */
     DecisionStatus:
@@ -6030,6 +6083,11 @@ export interface components {
       | "consumed"
       | "authorizing";
     /**
+     * @description Scope of a runtime_permission approval: once (single retry), task (for the current Context lifetime), or always (persistent per-app grant on the Local Computer).
+     * @enum {string}
+     */
+    DecisionApprovalScope: "once" | "task" | "always";
+    /**
      * @description A backend that takes an API key saved in the product.
      * @enum {string}
      */
@@ -6040,7 +6098,7 @@ export interface components {
     AttachmentUploadToken: string;
     DecisionAnswer: {
       /**
-       * @description approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps; done or skipped for profile_setup_sources.
+       * @description approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny, skipped, or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps; done or skipped for profile_setup_sources.
        * @enum {string}
        */
       decision:
@@ -6056,6 +6114,9 @@ export interface components {
       comment?: string;
       /** @description The Connection a connection_auth approval chose. */
       connection_id?: components["schemas"]["Id"];
+      /** @description Whether a connector_write approval also saved "always_allow" for future non-destructive writes on this connection. */
+      remember?: boolean;
+      approval_scope?: components["schemas"]["DecisionApprovalScope"];
       /** @description The web search backend whose key was saved, on a configured search_key answer; it may differ from the backend the card showed. */
       backend?: components["schemas"]["WebSearchKeyBackend"];
       /** @description Map of question id to the Human's answer; only with submit. */
@@ -6105,6 +6166,8 @@ export interface components {
       tool: string;
       /** @description The full call arguments as JSON. */
       input: string;
+      /** @description Whether approving this write may also remember "Always allow" for non-destructive workspace writes on this connection. */
+      can_remember?: boolean;
     };
     AgentChangeConfirmationChange: {
       /** @enum {string} */
@@ -6157,6 +6220,13 @@ export interface components {
       width: number;
       height: number;
     };
+    /** @description Per-app desktop control approval metadata when a runtime_permission card grants window-scoped control of one macOS application. */
+    RuntimePermissionComputerApp: {
+      bundle_id: string;
+      app_name: string;
+      computer_id: string;
+      can_remember: boolean;
+    };
     /** @description The view of a runtime_permission decision: a tool call that needs the sponsor's approval. title is built by rules from the call and host evidence, never by the judge model; tool and input are the full call. */
     RuntimePermissionDecisionView: {
       /**
@@ -6175,6 +6245,7 @@ export interface components {
       patch?: string;
       page?: components["schemas"]["RuntimePermissionPage"];
       screenshot?: components["schemas"]["RuntimePermissionScreenshot"];
+      computer_app?: components["schemas"]["RuntimePermissionComputerApp"];
     };
     /** @description The view of an AnotherMe setup decision. A profile_setup_apps card lists the Connected App keys it offers; a profile_setup_sources card has no fields. */
     ProfileSetupDecisionView: {
@@ -6725,11 +6796,44 @@ export interface components {
       comment?: string;
       /** @description The Connection a connection_auth approval chose; only with its approve. */
       connection_id?: components["schemas"]["Id"];
+      /** @description Save "always_allow" for non-destructive writes on this connection; only valid with approve on a connector_write card with can_remember=true. */
+      remember?: boolean;
+      approval_scope?: components["schemas"]["DecisionApprovalScope"];
       answers?: {
         [key: string]: components["schemas"]["DecisionAnswerValue"];
       };
       links?: string[];
       attachment_upload_ids?: components["schemas"]["AttachmentUploadToken"][];
+    };
+    /**
+     * @description error.code returned when forwarding a browser connection action (including skipping a browser_connection decision card) to a Local Computer fails. LOCAL_COMPUTER_NOT_FOUND (404): the Computer is not found for this owner. BROWSER_CONNECTION_UNSUPPORTED (409): the Computer must be upgraded before browser connection management works. BROWSER_CONNECTION_FAILED (502): the Computer could not complete or save the browser preference; known Computer failure codes (BROWSER_TOKEN_REJECTED, BROWSER_EXTENSION_UNAVAILABLE, BROWSER_UNAVAILABLE, BROWSER_BUSY, BROWSER_CONNECTION_INVALID, INVALID_BROWSER_TOKEN) are also returned with 502. LOCAL_COMPUTER_OFFLINE, BROWSER_CONNECTION_TIMEOUT, and BROWSER_CONNECTION_UNAVAILABLE are returned with 503.
+     * @enum {string}
+     */
+    BrowserConnectionErrorCode:
+      | "LOCAL_COMPUTER_NOT_FOUND"
+      | "LOCAL_COMPUTER_OFFLINE"
+      | "BROWSER_CONNECTION_UNSUPPORTED"
+      | "BROWSER_CONNECTION_TIMEOUT"
+      | "BROWSER_CONNECTION_FAILED"
+      | "BROWSER_CONNECTION_UNAVAILABLE"
+      | "BROWSER_TOKEN_REJECTED"
+      | "BROWSER_EXTENSION_UNAVAILABLE"
+      | "BROWSER_UNAVAILABLE"
+      | "BROWSER_BUSY"
+      | "BROWSER_CONNECTION_INVALID"
+      | "INVALID_BROWSER_TOKEN";
+    /** @description The common error body with error.code narrowed to BrowserConnectionErrorCode. */
+    BrowserConnectionError: {
+      code: components["schemas"]["BrowserConnectionErrorCode"];
+      /** @description Human-readable summary safe to display; clients branch on code, not message. */
+      message: string;
+      request_id: string;
+      details?: components["schemas"]["ErrorDetail"][];
+      /** @default false */
+      retryable: boolean;
+    };
+    BrowserConnectionErrorResponse: {
+      error: components["schemas"]["BrowserConnectionError"];
     };
     /** @enum {string} */
     RoomEventType:
@@ -7615,12 +7719,18 @@ export interface components {
     SetExternalConnectionAutoRemindersRequest: {
       enabled: boolean;
     };
+    /**
+     * @description Controls whether non-destructive workspace writes on this delegated connection ask on a card, run automatically, or always prompt.
+     * @enum {string}
+     */
+    ExternalConnectionWritePolicy: "auto" | "always_allow" | "always_ask";
     ExternalConnectionAgentAccess: {
       agent_actor_id: components["schemas"]["Id"];
       agent_management_id: string;
       agent_display_name: string;
       tenant_id: components["schemas"]["Id"];
       granted: boolean;
+      write_policy: components["schemas"]["ExternalConnectionWritePolicy"];
       /** Format: int64 */
       revision: number;
     };
@@ -7629,6 +7739,9 @@ export interface components {
     };
     SetExternalConnectionAgentAccessRequest: {
       granted: boolean;
+      write_policy?: components["schemas"]["ExternalConnectionWritePolicy"];
+      /** @description When true with granted=true, requires an existing active grant and returns 409 instead of activating a missing or revoked grant. */
+      require_active?: boolean;
     };
     DisconnectExternalConnectionRequest: {
       /** Format: int64 */
@@ -9086,6 +9199,24 @@ export interface components {
         "application/json": components["schemas"]["ErrorResponse"];
       };
     };
+    /** @description The Local Computer rejected or failed to persist the browser connection action (BROWSER_CONNECTION_FAILED or a Computer browser failure code from BrowserConnectionErrorCode). */
+    BrowserConnectionBadGateway: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["BrowserConnectionErrorResponse"];
+      };
+    };
+    /** @description The Local Computer is offline or did not finish the browser connection action in time (LOCAL_COMPUTER_OFFLINE, BROWSER_CONNECTION_TIMEOUT, or BROWSER_CONNECTION_UNAVAILABLE). */
+    BrowserConnectionServiceUnavailable: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["BrowserConnectionErrorResponse"];
+      };
+    };
     /** @description TeamHub or the voice provider refused the key; error.code is one of VoiceProviderKeyErrorCode. */
     VoiceProviderKeyRefused: {
       headers: {
@@ -10472,6 +10603,57 @@ export interface operations {
       504: components["responses"]["ModelSourceRefused"];
     };
   };
+  listLocalComputerAppGrants: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Active desktop app grants for this Local Computer. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalComputerAppGrantList"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+    };
+  };
+  revokeLocalComputerAppGrant: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+        grantId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Desktop app grant revoked. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+    };
+  };
   getLocalComputerPermissions: {
     parameters: {
       query?: never;
@@ -11778,6 +11960,8 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
+      502: components["responses"]["BrowserConnectionBadGateway"];
+      503: components["responses"]["BrowserConnectionServiceUnavailable"];
     };
   };
   getDecisionScreenshot: {

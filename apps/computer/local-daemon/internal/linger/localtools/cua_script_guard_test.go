@@ -14,7 +14,7 @@ import (
 // the same prelude's semantics.
 const guardHarness = `import fs from "fs";
 const log = [];
-class App { constructor(n, pid, windowId) { this.n = n; this.pid = pid; this.windowId = windowId; } hotkey(keys, on, options) { log.push("hotkey:" + keys.join("+") + ":" + JSON.stringify({pid: this.pid, ...on, ...options})); return "hotkeyed"; } click(a) { log.push("raw:" + JSON.stringify(a)); return "clicked"; } typeText(text, on, options) { log.push("type:" + JSON.stringify(options)); return "typed"; } pressKey(key, on) { log.push("key:" + key); return "pressed"; } getState(options) { log.push("state:" + JSON.stringify(options)); return options.query === "rows" ? {snapshot_id: "s0000000a", pid: this.pid, window_id: 9, tree_markdown: "- [3] AXButton \"OK\"", elements: 1} : {tree_markdown: ""}; } }
+class App { constructor(n, pid, windowId) { this.n = n; this.pid = pid; this.windowId = windowId; } hotkey(keys, on, options) { log.push("hotkey:" + keys.join("+") + ":" + JSON.stringify({pid: this.pid, ...on, ...options})); return "hotkeyed"; } click(a) { if (a === "unknown") { log.push("focus"); return Promise.reject(Object.assign(new Error("fixture focus"), {op:"click", code:"focus_unconfirmed", call:2})); } log.push("raw:" + JSON.stringify(a)); return "clicked"; } typeText(text, on, options) { log.push("type:" + JSON.stringify(options)); return "typed"; } pressKey(key, on) { log.push("key:" + key); return "pressed"; } getState(options) { log.push("state:" + JSON.stringify(options)); return options.query === "rows" ? {snapshot_id: "s0000000a", pid: this.pid, window_id: 9, tree_markdown: "- [3] AXButton \"OK\"", elements: 1} : {tree_markdown: ""}; } }
 const fake = { call(t, a) { log.push("call:" + t + ":" + JSON.stringify(a)); return Promise.resolve({ok: true}); },
   launch(name) { log.push("launched:" + name); return Promise.resolve(new App("l", 7, 1)); },
   getApp(target) { return Promise.resolve(new App("a", target && target.pid, target && target.windowId)); },
@@ -39,6 +39,8 @@ func TestScriptGuardRefusesForbiddenInputInAJSEngine(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := []struct{ name, body, want, notLogged string }{
+		{"caught focus still propagates", `const app = await cua.getApp({pid: 1}); try { await app.click("unknown"); } catch {} await app.getState({query:"rows"}); try { await app.click("again"); } catch {} return "handled";`, "threw:fixture focus", "raw:"},
+		{"queued write after focus", `const app = await cua.getApp({pid: 1}); await Promise.allSettled([app.click("unknown"), app.pressKey("escape")]); throw new Error("later");`, "threw:fixture focus", "key:escape"},
 		{"background call passes", `return await cua.call("click", {pid: 1});`, `call:click:{\"pid\":1}`, ""},
 		{"top-level key", `return await cua.call("click", {delivery_mode: "foreground"});`, "threw:COMPUTER_SCRIPT_REFUSED", "call:"},
 		{"computed nested key", `return await cua.call("click", {a: [{["deliv" + "ery_mode"]: "x"}]});`, "threw:COMPUTER_SCRIPT_REFUSED", "call:"},
@@ -244,5 +246,59 @@ func TestScriptGuardRefusesKeysForTheEverydayChrome(t *testing.T) {
 		if got := string(out); !strings.Contains(got, tc.want) {
 			t.Fatalf("%s: got %s, want %q", tc.body, got, tc.want)
 		}
+	}
+}
+
+func TestScriptGuardEnforcesApprovedAppsAndBlocksReroutesInAJSEngine(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	dir := t.TempDir()
+	harness := filepath.Join(dir, "harness.mjs")
+	appHarness := strings.Replace(
+		guardHarness,
+		`getApp(target) { return Promise.resolve(new App("a", target && target.pid, target && target.windowId)); },`,
+		`getApp(target) { if (target === "Google Chrome") return Promise.resolve(new App("Google Chrome", 10, 1)); if (target === "MissingPID") return Promise.resolve(new App("MissingPID")); return Promise.resolve(new App("a", target && target.pid, target && target.windowId)); },
+  listWindows(a) { log.push("listWindows:" + JSON.stringify(a)); return Promise.resolve([]); },`,
+		1,
+	)
+	if err := os.WriteFile(harness, []byte(appHarness), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	allow := &scriptAppAllowlist{
+		PIDs:    []int{10, 11},
+		Bundles: []string{"com.google.chrome"},
+		Names:   []string{"google chrome", "missingpid"},
+	}
+	for _, tc := range []struct{ name, body, want, notLogged string }{
+		{"approved by name", `const app = await cua.getApp("Google Chrome"); return await app.getState({query: "Search"});`, `"state:{\"include_screenshot\":false,\"query\":\"Search\"}"`, ""},
+		{"approved secondary pid", `const app = await cua.getApp({pid: 11}); return app.click({role: "AXButton", name: "Save"});`, `"clicked"`, ""},
+		{"listWindows allowed", `await cua.listWindows({pid: 10}); return "ok";`, `listWindows:{\"pid\":10}`, ""},
+		{"listApps blocked", `const apps = await cua.listApps(); return apps[0].click({});`, "threw:COMPUTER_APP_NOT_APPROVED", "raw:"},
+		{"unknown cua helper blocked", `const b = await cua.box(); return b.inner.app.click({});`, "threw:COMPUTER_APP_NOT_APPROVED", "raw:"},
+		{"getApp missing pid fails closed", `return await cua.getApp("MissingPID");`, "threw:COMPUTER_APP_NOT_APPROVED", "raw:"},
+		{"unapproved getApp name", `return await cua.getApp("Terminal");`, "threw:COMPUTER_APP_NOT_APPROVED", "raw:"},
+		{"reroute typeText via pid", `const app = await cua.getApp({pid: 10}); return app.typeText("ls", {pid: 999});`, "threw:COMPUTER_APP_NOT_APPROVED", "type:"},
+		{"reroute typeText via app", `const app = await cua.getApp({pid: 10}); return app.typeText("ls", {app: "Terminal"});`, "threw:COMPUTER_APP_NOT_APPROVED", "type:"},
+		{"reroute getState via pid", `const app = await cua.getApp({pid: 10}); return await app.getState({pid: 999});`, "threw:COMPUTER_APP_NOT_APPROVED", "state:"},
+		{"reroute click via window_id", `const app = await cua.getApp({pid: 10}); return app.click({window_id: 999});`, "threw:COMPUTER_APP_NOT_APPROVED", "raw:"},
+		{"cua.call unapproved pid", `return await cua.call("click", {pid: 999});`, "threw:COMPUTER_APP_NOT_APPROVED", "call:"},
+		{"cua.call approved pid", `return await cua.call("click", {pid: 10});`, `call:click:{\"pid\":10}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := filepath.Join(dir, "script.js")
+			if err := os.WriteFile(script, []byte(guardedScript(`{}`, tc.body, 42, 0, 0, allow)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out, err := exec.Command(node, harness, script).CombinedOutput()
+			if err != nil {
+				t.Fatalf("node: %v\n%s", err, out)
+			}
+			got := string(out)
+			if !strings.Contains(got, tc.want) || tc.notLogged != "" && strings.Contains(got, `"`+tc.notLogged) {
+				t.Fatalf("got %s, want %q without %q", got, tc.want, tc.notLogged)
+			}
+		})
 	}
 }

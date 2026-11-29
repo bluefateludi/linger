@@ -1,11 +1,12 @@
 -- +goose Up
 -- The mobile preview desktop build (0.1.9-mobile.1) recorded its own
 -- migrations under versions 00894 to 00896, and earlier builds of this branch
--- under 00895 to 00899, 00897 to 00901 or 00898 to 00902. On such a database goose treats the
+-- under 00895 to 00899, 00897 to 00901, 00898 to 00902 or 00899 to 00903. On such a database goose treats the
 -- main-line migrations with those numbers as applied and never runs them, so
 -- this does what 00894_room_handoff_reports, 00895_runtime_local_computers,
--- 00896_message_continues, 00897_drop_agent_templates and
--- 00898_voice_settings do where it is missing. Everywhere else it is already done and nothing changes.
+-- 00896_message_continues, 00897_drop_agent_templates, 00898_voice_settings,
+-- 00899_connected_app_write_policy and 00900_local_computer_app_grants do
+-- where it is missing. Everywhere else it is already done and nothing changes.
 CREATE TABLE IF NOT EXISTS room_handoffs (
   id text PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
   tenant_id text NOT NULL,
@@ -89,6 +90,36 @@ CREATE TABLE IF NOT EXISTS public.local_computer_speech_snapshots (
 
 ALTER TABLE public.voice_sessions
     ADD COLUMN IF NOT EXISTS speech_config jsonb CHECK (speech_config IS NULL OR jsonb_typeof(speech_config) = 'object');
+
+-- 00899_connected_app_write_policy.
+ALTER TABLE public.external_connection_agent_grants
+    ADD COLUMN IF NOT EXISTS write_policy text NOT NULL DEFAULT 'auto'
+        CHECK (write_policy IN ('auto', 'always_allow', 'always_ask'));
+
+-- 00900_local_computer_app_grants.
+CREATE TABLE IF NOT EXISTS public.local_computer_app_grants (
+    id text PRIMARY KEY,
+    tenant_id text NOT NULL,
+    computer_id text NOT NULL REFERENCES public.local_computers(computer_id) ON DELETE CASCADE,
+    owner_actor_id text NOT NULL,
+    agent_actor_id text NOT NULL,
+    bundle_id text NOT NULL CHECK (length(btrim(bundle_id)) >= 1 AND length(bundle_id) <= 255),
+    app_name text NOT NULL CHECK (length(btrim(app_name)) >= 1 AND length(app_name) <= 200),
+    status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked')),
+    created_at timestamp with time zone NOT NULL DEFAULT clock_timestamp(),
+    updated_at timestamp with time zone NOT NULL DEFAULT clock_timestamp(),
+    revoked_at timestamp with time zone,
+    CHECK ((status = 'active') = (revoked_at IS NULL)),
+    FOREIGN KEY (owner_actor_id, tenant_id) REFERENCES public.actors(id, tenant_id) ON DELETE CASCADE,
+    FOREIGN KEY (agent_actor_id, tenant_id) REFERENCES public.actors(id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS local_computer_app_grants_active_unique_idx
+    ON public.local_computer_app_grants (tenant_id, computer_id, agent_actor_id, lower(bundle_id))
+    WHERE status = 'active';
+
+CREATE INDEX IF NOT EXISTS local_computer_app_grants_computer_owner_idx
+    ON public.local_computer_app_grants (tenant_id, computer_id, owner_actor_id, status);
 
 -- +goose Down
 -- +goose StatementBegin

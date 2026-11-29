@@ -136,6 +136,27 @@
   `not_configured`.
 - Do not commit runtime state, PID files, sockets, logs, credentials, or build
   output.
+- On macOS, Computer Use enforces window-only per-app approval (`once`, `task`,
+  or `always` scopes resolved by TeamHub; protected system privacy apps in
+  `permission.ProtectedMacAppBundleIDs` are always denied). `localtools`
+  resolves every app-targeted tool call, batch (`run_actions`), and script
+  (`run_script`) to its macOS bundle ID (`internal/linger/localtools/cua_app_target.go`),
+  fails closed on mixed-app or unresolved targets, and enforces an in-script
+  allowlist in `cua_script.go`. Isolated anti-bot browser profiles share the
+  virtual bundle ID `com.heylinger.isolated-antibot-browser` (kept in sync with
+  `apps/teamhub/internal/permissionreview/card.go`), while everyday Chrome stays
+  scoped to `com.google.Chrome` unless an isolated profile `Directory` is
+  configured.
+- Active macOS Computer Use windows are visually bounded by the bundled
+  `LingerWindowShare.app` helper (`apps/desktop/packaging/mac/linger-window-share.swift`),
+  supervised by `internal/linger/localtools/window_share_darwin.go` to draw
+  multi-window ScreenCaptureKit overlays and report active apps/stop commands to
+  the Desktop purple tray indicator (`apps/desktop/src/main/tray.ts`,
+  `tray-icon.ts`, `tray-menu.ts`).
+- The bundled sculpted purple `cua-driver` cursor theme lives at
+  `apps/computer/assets/cursor-themes/com.heylinger.cursor.purple.cua-theme`
+  and is deterministically regenerated via
+  `python3 apps/computer/scripts/build-linger-cursor-theme.py --cua-driver <path-to-cua-driver>`.
 
 ## Release Versioning
 
