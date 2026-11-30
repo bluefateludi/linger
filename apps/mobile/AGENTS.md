@@ -23,9 +23,13 @@ and reading rules; `docs/adr/0001` to `0004` record why.
   sidebar with the Library, every chat under Messages (Another Me first) and
   Settings at the bottom; `pair`,
   `document/[documentId]`, `voice/[mode]` (Live with the chat's own Agent,
-  or a recording) and `agent/[agentId]` (an Agent's read-only profile sheet:
-  details, the chat's Routines and its connected accounts, no Skills) sit on
-  the root stack. A chat's header opens Record; its composer opens Live when
+  or a recording) and `agent/[agentId]` (an Agent's profile sheet: read-only
+  details, the chat's Routines with an on/off switch each, and the accounts
+  it may use, with Connect an App; no Skills) and `agent/new` (a general
+  Agent on the Human's computer, as the Web's quick create makes it) sit on
+  the root stack. A Live call runs in `voice/live-context.tsx` above every
+  screen: Minimize folds the Live screen into `live-pill.tsx` and the call
+  goes on. A chat's header opens Record; its composer opens Live when
   empty and sends when not.
 - `src/session`: Noise XK handshake, frames, the session and HTTP over it.
 - `src/computer`: pairing links, the pairing handshake, per-computer storage,
@@ -145,6 +149,7 @@ and reading rules; `docs/adr/0001` to `0004` record why.
   an @ the Human picked becomes a reference segment, and in a direct Agent
   chat every message leads with that Agent's @ so it wakes; the screen hides
   that leading @.
-- One voice feature holds the microphone at a time; a voice screen ends only
+- One voice feature holds the microphone at a time: recording refuses to
+  start while a Live call runs, folded or not. A voice screen ends only
   through its own End or Stop (swipe-to-dismiss is off), which closes the
-  VoiceSession.
+  VoiceSession; Live's Minimize leaves the call running in the pill.

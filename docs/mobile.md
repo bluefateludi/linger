@@ -387,6 +387,11 @@ does not need it: every phone uses the official Push Service.
 The Push Service also holds the same two texts in Simplified Chinese
 (`zh-CN`) and picks by the grant's language.
 
+Android alerts travel through Firebase Cloud Messaging, so a phone without
+Google Play services (most phones sold in mainland China) gets no alerts.
+Linger does not use vendor push channels; such a phone sees new replies and
+decisions only when the app is open.
+
 A phone hears about a turn once, not about each of its messages, and not
 while the Human is already looking:
 

@@ -13,6 +13,7 @@ import { buildMultipart } from "./multipart";
 import type {
   AnotherMe,
   ExternalAppList,
+  ExternalConnectionAgentAccess,
   ExternalConnectionAgentAccessList,
   ExternalConnection,
   ExternalConnectionList,
@@ -41,7 +42,12 @@ import type {
   RoomRunStatusList,
   RuntimePresentationEventPage,
   TeamHubDocument,
+  LocalComputerPage,
+  Routine,
+  RoutineUpdateRequest,
+  TenantAgent,
   TenantAgentAvailabilityPage,
+  TenantAgentCreateRequest,
   TenantAgentPage,
   VoiceCapture,
   VoiceConnectionCredential,
@@ -753,5 +759,70 @@ export function listConnectionAgentAccess(
     session,
     "GET",
     `/v0/external-connections/${segment(connectionId)}/agent-grants`,
+  );
+}
+
+/** The Human's Computers, which runtimes and models each offers. */
+export function listLocalComputers(
+  session: PhoneSession,
+  tenantId: string,
+): Promise<LocalComputerPage> {
+  return requestJson(
+    session,
+    "GET",
+    `/v0/tenants/${segment(tenantId)}/local-computers`,
+  );
+}
+
+/** Creates an Agent; a repeated submission creates another one. */
+export function createTenantAgent(
+  session: PhoneSession,
+  tenantId: string,
+  body: TenantAgentCreateRequest,
+): Promise<TenantAgent> {
+  return requestJson(
+    session,
+    "POST",
+    `/v0/tenants/${segment(tenantId)}/agents`,
+    { body },
+  );
+}
+
+/** Opens (or returns) the Human's direct chat with an Actor. */
+export function openDirectRoom(
+  session: PhoneSession,
+  tenantId: string,
+  peerActorId: string,
+): Promise<Room> {
+  return requestJson(
+    session,
+    "POST",
+    `/v0/tenants/${segment(tenantId)}/direct-rooms`,
+    { body: { peer_actor_id: peerActorId } },
+  );
+}
+
+export function updateRoutine(
+  session: PhoneSession,
+  routineId: string,
+  body: RoutineUpdateRequest,
+): Promise<Routine> {
+  return requestJson(session, "PATCH", `/v0/routines/${segment(routineId)}`, {
+    body,
+  });
+}
+
+/** Grants or revokes one Agent's use of a Connection. */
+export function setConnectionAgentAccess(
+  session: PhoneSession,
+  connectionId: string,
+  agentActorId: string,
+  granted: boolean,
+): Promise<ExternalConnectionAgentAccess> {
+  return requestJson(
+    session,
+    "PUT",
+    `/v0/external-connections/${segment(connectionId)}/agent-grants/${segment(agentActorId)}`,
+    { body: { granted } },
   );
 }

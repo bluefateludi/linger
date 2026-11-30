@@ -37,7 +37,7 @@ import { QuickCreateLocalAgentDialog } from "./quick-create-local-agent-dialog";
 import {
   GENERAL_AGENT_DEFAULT_NAME,
   GENERAL_AGENT_INSTRUCTIONS,
-} from "./general-agent-defaults";
+} from "@linger/service-kit/agent-defaults";
 
 const LOCAL_TARGET: LocalAgentTarget = {
   computerId: "computer-jenny-mac",

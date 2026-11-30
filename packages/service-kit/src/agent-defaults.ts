@@ -1,3 +1,6 @@
+// What a general Agent starts with when a client creates one without asking
+// for details: the Web's quick create and the Mobile App's New Agent use the
+// same name and the same first instructions.
 export const GENERAL_AGENT_INSTRUCTIONS =
   "<identity>\n" +
   "Your identity is uninitialized. Infer a stable role name and complete reusable working prompt from the Sponsor's first substantive request. " +

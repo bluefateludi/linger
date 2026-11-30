@@ -1,15 +1,12 @@
-// Live: a spoken conversation with Another Me. The phone publishes its
-// microphone through the Voice Bridge, plays the live voice's reply, shows
-// subtitles of both, and saves each turn as the browser does.
+// Live: a spoken conversation with a chat's Agent. The call itself runs in
+// the LiveProvider (live-context.tsx); this screen shows it with subtitles
+// and its controls, and Minimize folds it into the pill without ending it.
 import { useKeepAwake } from "expo-keep-awake";
 import { router } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, StatusBar, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-import type { VoiceLiveRuntimeEvent, VoiceLiveTurnMarker } from "../api/types";
-import { useOutbox } from "../chat/outbox-context";
-import { t as translate } from "../i18n/language";
 import type { Message } from "../i18n/messages";
 import { useTranslation } from "../i18n/use-translation";
 import {
@@ -24,152 +21,11 @@ import { PressScale } from "../ui/press-scale";
 import { ConfirmDialog } from "../ui/confirm-dialog";
 import { Button, EmptyState } from "../ui/controls";
 import { Icon } from "../ui/icon";
-import { ensureMicrophonePermission, openSpeaker, type Speaker } from "./audio";
-import { BridgeFailed } from "./bridge-client";
+import { useLiveCall, useLiveControls } from "./live-context";
 import { LiveFace } from "./live-face";
+import type { LiveStatus } from "./live-run";
 import { voiceLiveMessages as m } from "./live-screen.messages";
-import { createLiveTurns, type LiveLine, type LiveTurns } from "./live-turns";
-import { useSessionSource, type SessionSource } from "./use-session-source";
-import {
-  describeVoiceError,
-  openVoiceLink,
-  type VoiceLink,
-} from "./voice-link";
 import { Text } from "../ui/text";
-
-type LiveStatus =
-  | "starting"
-  | "listening"
-  | "reconnecting"
-  | "paused"
-  | "ending";
-
-interface LiveView {
-  status(status: LiveStatus): void;
-  error(message: string): void;
-  lines(lines: readonly LiveLine[]): void;
-  partial(text: string): void;
-  micLevel(level: number): void;
-  replyLevel(level: number): void;
-  /** Live is over; leave the screen. */
-  left(): void;
-}
-
-interface LiveRun {
-  end(): Promise<void>;
-  setMuted(muted: boolean): void;
-}
-
-/** How long ending waits for the turns it saved to reach the computer. */
-const SAVE_WAIT_MS = 10_000;
-
-function startLive(input: {
-  readonly roomId: string;
-  readonly hostId: string;
-  readonly sessions: SessionSource;
-  /** Saves one turn through the outbox and returns its key. */
-  save(
-    turnId: string,
-    text: string,
-    marker: VoiceLiveTurnMarker | undefined,
-  ): string;
-  settled(keys: readonly string[], timeoutMs: number): Promise<void>;
-  readonly view: LiveView;
-}): LiveRun {
-  const { view } = input;
-  const abort = new AbortController();
-  const saved: string[] = [];
-  let link: VoiceLink | undefined;
-  let speaker: Speaker | undefined;
-  let turns: LiveTurns | undefined;
-  let activity = false;
-  let ready = false;
-  let ending: Promise<void> | undefined;
-
-  // Assigned below; end() waits for the start so nothing it opened leaks.
-  let startup: Promise<void> = Promise.resolve();
-  const end = () => {
-    ending ??= (async () => {
-      view.status("ending");
-      abort.abort();
-      await startup;
-      await link?.microphone.stop().catch(() => []);
-      await speaker?.close();
-      // Turns still waiting are saved now, as whatever they became.
-      turns?.dispose();
-      await input.settled(saved, SAVE_WAIT_MS);
-      await link?.close().catch(() => undefined);
-    })();
-    return ending;
-  };
-  const fail = (message: string) => {
-    view.error(message);
-    void end();
-  };
-
-  startup = (async () => {
-    if (!(await ensureMicrophonePermission())) {
-      view.left();
-      return;
-    }
-    try {
-      link = await openVoiceLink({
-        purpose: "chat_live",
-        roomId: input.roomId,
-        hostId: input.hostId,
-        sessions: input.sessions,
-        signal: abort.signal,
-        activity: () => activity,
-        listener: {
-          live: (payload) => {
-            activity = true;
-            turns?.receive(payload as VoiceLiveRuntimeEvent);
-          },
-          replyAudio: (pcm) => speaker?.play(pcm),
-          connection: (state) => {
-            if (ready && !ending)
-              view.status(state === "connected" ? "listening" : "reconnecting");
-          },
-          failed: (code) => fail(describeVoiceError(new BridgeFailed(code))),
-        },
-        microphone: {
-          onLevel: view.micLevel,
-          onInterruption: (state) => {
-            if (state === "began") speaker?.clear();
-            if (ready && !ending)
-              view.status(state === "began" ? "paused" : "listening");
-          },
-        },
-      });
-      const opened = link;
-      if (abort.signal.aborted) return;
-      // The audio session the microphone configured carries the reply too,
-      // so the speaker opens after it.
-      speaker = await openSpeaker(view.replyLevel);
-      turns = createLiveTurns({
-        voiceSessionId: opened.voice.id,
-        send: (event) => opened.bridge.sendLive({ ...event }),
-        save: (turnId, text, marker) => {
-          saved.push(input.save(turnId, text, marker));
-        },
-        onTranscript: view.lines,
-        onPartial: view.partial,
-        interrupt: () => speaker?.clear(),
-        end: () => void end().then(view.left),
-        failed: (code) => fail(translate(m.liveStopped, { code })),
-      });
-      if (ending) return;
-      await opened.ready;
-      opened.bridge.release();
-      ready = true;
-      if (!ending) view.status("listening");
-    } catch (error) {
-      if (!abort.signal.aborted) fail(describeVoiceError(error));
-    }
-  })();
-
-  return { end, setMuted: (muted) => link?.microphone.setMuted(muted) };
-}
 
 const statusText: Record<LiveStatus, Message<string>> = {
   starting: m.starting,
@@ -189,27 +45,21 @@ export function LiveScreen(props: {
   const teamHub = useTeamHub();
   const anotherMe = useAnotherMe();
   const anotherMeName = useAnotherMeName();
-  const sessions = useSessionSource();
-  const outbox = useOutbox();
-  const roomId = props.roomId ?? anotherMe.data?.room_id;
-  // Live talks with the Agent of a direct chat; a group's Live is Another Me.
+  const controls = useLiveControls();
+  const call = useLiveCall();
+  // A running call is shown wherever it was opened from; otherwise Live talks
+  // with the Agent of the chat it was opened in (a group's Live is Another Me).
+  const roomId = call?.roomId ?? props.roomId ?? anotherMe.data?.room_id;
   const roomAgent = useDirectAgent(roomId);
-  const agentName = roomAgent?.display_name ?? anotherMeName;
-  const agentId = roomAgent?.id ?? anotherMe.data?.agent_actor_id;
-  const hostId = teamHub.hostId;
-  const [status, setStatus] = useState<LiveStatus>("starting");
-  const [error, setError] = useState<string | undefined>();
-  const [lines, setLines] = useState<readonly LiveLine[]>([]);
-  const [partial, setPartial] = useState("");
-  const [micLevel, setMicLevel] = useState(0);
-  const [replyLevel, setReplyLevel] = useState(0);
-  const [muted, setMuted] = useState(false);
-  const run = useRef<LiveRun | undefined>(undefined);
+  const agentName = call?.agentName ?? roomAgent?.display_name ?? anotherMeName;
+  const agentId =
+    call?.agentId ?? roomAgent?.id ?? anotherMe.data?.agent_actor_id;
+  const status: LiveStatus = call?.status ?? "starting";
+  const error = call?.error;
+  const lines = call?.lines ?? [];
+  const partial = call?.partial ?? "";
+  const muted = call?.muted ?? false;
   const left = useRef(false);
-  const latestOutbox = useRef(outbox);
-  useEffect(() => {
-    latestOutbox.current = outbox;
-  });
 
   const leave = () => {
     if (left.current) return;
@@ -218,42 +68,21 @@ export function LiveScreen(props: {
     else router.replace("/");
   };
 
-  const [confirmed, setConfirmed] = useState(!!props.autoStart);
+  const [confirmed, setConfirmed] = useState(!!props.autoStart || !!call);
   useEffect(() => {
-    if (!roomId || !hostId || !confirmed) return;
-    const current = startLive({
-      roomId,
-      hostId,
-      sessions,
-      save: (turnId, text, marker) => {
-        const key = `voice-mode:${turnId}`;
-        void latestOutbox.current
-          .send(roomId, text, [], { key, voiceLiveTurn: marker })
-          .catch(() => undefined);
-        return key;
-      },
-      settled: (keys, ms) => latestOutbox.current.settled(keys, ms),
-      view: {
-        status: setStatus,
-        error: setError,
-        lines: setLines,
-        partial: setPartial,
-        micLevel: setMicLevel,
-        replyLevel: setReplyLevel,
-        left: () => {
-          if (left.current) return;
-          left.current = true;
-          if (router.canGoBack()) router.back();
-          else router.replace("/");
-        },
-      },
-    });
-    run.current = current;
-    return () => {
-      run.current = undefined;
-      void current.end();
-    };
-  }, [confirmed, hostId, roomId, sessions]);
+    if (!roomId || !teamHub.hostId || !confirmed) return;
+    controls.start({ roomId, agentId, agentName });
+    // Only a new confirmation or Room starts a call; names may load later.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [confirmed, controls, roomId, teamHub.hostId]);
+
+  // The call ended by itself (the computer ended Live, the microphone was
+  // refused): the screen goes too.
+  const hadCall = useRef(false);
+  useEffect(() => {
+    if (call) hadCall.current = true;
+    else if (hadCall.current) leave();
+  });
 
   const lastYou = [...lines].reverse().find((line) => line.speaker === "you");
   const lastLive = [...lines].reverse().find((line) => line.speaker === "live");
@@ -307,6 +136,16 @@ export function LiveScreen(props: {
         onCancel={leave}
       />
       <View style={styles.header}>
+        <PressScale
+          accessibilityRole="button"
+          accessibilityLabel={t(m.minimize)}
+          hitSlop={8}
+          onPress={leave}
+          scale={0.9}
+          style={styles.minimize}
+        >
+          <Icon name="chevronDown" size={24} color={night.ink} />
+        </PressScale>
         <Text style={styles.headerTitle} accessibilityRole="header">
           {agentName ?? t(m.live)}
         </Text>
@@ -321,8 +160,11 @@ export function LiveScreen(props: {
       <View style={styles.stage}>
         <LiveFace
           agentId={agentId}
-          level={Math.max(muted ? 0 : micLevel, replyLevel)}
-          replying={replyLevel > 0.02}
+          level={Math.max(
+            muted ? 0 : (call?.micLevel ?? 0),
+            call?.replyLevel ?? 0,
+          )}
+          replying={(call?.replyLevel ?? 0) > 0.02}
           dimmed={status !== "listening" || !!error}
         />
       </View>
@@ -352,10 +194,8 @@ export function LiveScreen(props: {
             accessibilityLabel={muted ? t(m.unmute) : t(m.mute)}
             disabled={status === "ending"}
             onPress={() => {
-              const next = !muted;
               tick();
-              setMuted(next);
-              run.current?.setMuted(next);
+              controls.setMuted(!muted);
             }}
             scale={0.94}
             style={[styles.round, muted && styles.roundOn]}
@@ -372,13 +212,12 @@ export function LiveScreen(props: {
           accessibilityLabel={error ? t(m.close) : t(m.end)}
           accessibilityState={{ busy: status === "ending" && !error }}
           onPress={() => {
-            const current = run.current;
-            if (!current) {
+            if (!call) {
               leave();
               return;
             }
             thud();
-            void current.end().then(leave);
+            void controls.end().then(leave);
           }}
           scale={0.94}
           style={[styles.round, !error && styles.roundEnd]}
@@ -408,6 +247,15 @@ const styles = StyleSheet.create({
     paddingBottom: space.lg,
   },
   header: { alignItems: "center", paddingTop: space.lg, gap: space.xs },
+  minimize: {
+    position: "absolute",
+    left: 0,
+    top: space.lg,
+    width: 40,
+    height: 40,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   headerTitle: { ...type.headline, color: night.ink },
   headerStatus: { ...type.small, color: night.muted },
   stage: { flex: 1, alignItems: "center", justifyContent: "center" },

@@ -41,6 +41,14 @@ export const ICON_IMAGES = {
     regular: require("../../assets/icons/chevron.png"),
     bold: require("../../assets/icons/chevron-bold.png"),
   },
+  chevronDown: {
+    regular: require("../../assets/icons/chevronDown.png"),
+    bold: require("../../assets/icons/chevronDown-bold.png"),
+  },
+  agentAdd: {
+    regular: require("../../assets/icons/agentAdd.png"),
+    bold: require("../../assets/icons/agentAdd-bold.png"),
+  },
   messages: {
     regular: require("../../assets/icons/messages.png"),
     bold: require("../../assets/icons/messages-bold.png"),

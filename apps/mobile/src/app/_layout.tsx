@@ -17,6 +17,8 @@ import { documentMessages } from "../screens/document.messages";
 import { createQueryClient, QueryProvider } from "../state/queries";
 import { colors } from "../theme";
 import { GEIST_FONTS } from "../ui/fonts";
+import { LiveProvider } from "../voice/live-context";
+import { LivePill } from "../voice/live-pill";
 
 // The log starts with the app, before any screen.
 startAppLog();
@@ -45,47 +47,54 @@ export default function RootLayout() {
             <QueryProvider client={queryClient}>
               <RealtimeProvider>
                 <OutboxProvider>
-                  <PushSync />
-                  <StatusBar style="dark" />
-                  <Stack
-                    screenOptions={{
-                      headerShown: false,
-                      contentStyle: { backgroundColor: colors.canvas },
-                      headerTitleStyle: { fontFamily: "Geist-SemiBold" },
-                      headerBackTitleStyle: { fontFamily: "Geist-Regular" },
-                    }}
-                  >
-                    <Stack.Screen name="(main)" />
-                    <Stack.Screen
-                      name="pair"
-                      options={{ gestureEnabled: false }}
-                    />
-                    {/* A voice screen ends through its own End or Stop, never a
+                  <LiveProvider>
+                    <PushSync />
+                    <StatusBar style="dark" />
+                    <Stack
+                      screenOptions={{
+                        headerShown: false,
+                        contentStyle: { backgroundColor: colors.canvas },
+                        headerTitleStyle: { fontFamily: "Geist-SemiBold" },
+                        headerBackTitleStyle: { fontFamily: "Geist-Regular" },
+                      }}
+                    >
+                      <Stack.Screen name="(main)" />
+                      <Stack.Screen
+                        name="pair"
+                        options={{ gestureEnabled: false }}
+                      />
+                      {/* A voice screen ends through its own End or Stop, never a
                       swipe that would leave the microphone running. */}
-                    <Stack.Screen
-                      name="voice/[mode]"
-                      options={{
-                        presentation: "fullScreenModal",
-                        gestureEnabled: false,
-                      }}
-                    />
-                    {/* An Agent's profile slides up as a native page sheet. */}
-                    <Stack.Screen
-                      name="agent/[agentId]"
-                      options={{ presentation: "modal" }}
-                    />
-                    <Stack.Screen
-                      name="document/[documentId]"
-                      options={{
-                        headerShown: true,
-                        title: t(documentMessages.title),
-                        headerBackTitle: t(documentMessages.back),
-                        headerTintColor: colors.ink,
-                        headerStyle: { backgroundColor: colors.canvas },
-                        headerShadowVisible: false,
-                      }}
-                    />
-                  </Stack>
+                      <Stack.Screen
+                        name="voice/[mode]"
+                        options={{
+                          presentation: "fullScreenModal",
+                          gestureEnabled: false,
+                        }}
+                      />
+                      {/* An Agent's profile slides up as a native page sheet. */}
+                      <Stack.Screen
+                        name="agent/[agentId]"
+                        options={{ presentation: "modal" }}
+                      />
+                      <Stack.Screen
+                        name="agent/new"
+                        options={{ presentation: "modal" }}
+                      />
+                      <Stack.Screen
+                        name="document/[documentId]"
+                        options={{
+                          headerShown: true,
+                          title: t(documentMessages.title),
+                          headerBackTitle: t(documentMessages.back),
+                          headerTintColor: colors.ink,
+                          headerStyle: { backgroundColor: colors.canvas },
+                          headerShadowVisible: false,
+                        }}
+                      />
+                    </Stack>
+                    <LivePill />
+                  </LiveProvider>
                 </OutboxProvider>
               </RealtimeProvider>
             </QueryProvider>

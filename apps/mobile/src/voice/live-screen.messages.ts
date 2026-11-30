@@ -20,4 +20,7 @@ export const voiceLiveMessages = defineMessages("voiceLive", {
   mute: "Mute",
   unmute: "Unmute",
   end: "End",
+  minimize: "Minimize",
+  endLiveFirst: "End the Live call before recording",
+  pill: "Live with {name}. Open",
 });

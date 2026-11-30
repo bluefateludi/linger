@@ -11,11 +11,14 @@
     "openFromChat": "请从对话中打开这个 Agent",
     "loading": "加载中",
     "noRoutines": "这个对话中没有 Routine",
-    "off": "已关闭",
     "noAccounts": "没有已连接的账号",
     "close": "关闭",
     "unavailable": "这个 Agent 不可用",
-    "cannotRunTasks": "暂时无法运行任务"
+    "cannotRunTasks": "暂时无法运行任务",
+    "saveFailed": "没有保存成功，请重试。",
+    "connectApp": "连接应用",
+    "chooseApp": "选择应用",
+    "connecting": "正在连接…"
   },
   "chatComposer": {
     "connectToAttach": "连接到你的电脑后才能添加附件。",
@@ -379,7 +382,8 @@
     "keyChangedTitle": "{name} 需要重新配对",
     "keyChangedBody": "它不再使用这台手机配对时的密钥。如果你在那台电脑上重置过 Linger，请重新配对这台手机；否则，在弄清密钥为何变化之前不要配对。",
     "pairAgain": "重新配对",
-    "switchTo": "切换到 {name}"
+    "switchTo": "切换到 {name}",
+    "newAgent": "新建 Agent"
   },
   "pair": {
     "newerVersion": "这个配对码来自更新版本的 Linger。请更新本应用后重试。",
@@ -562,7 +566,10 @@
     "muted": "已静音",
     "mute": "静音",
     "unmute": "取消静音",
-    "end": "结束"
+    "end": "结束",
+    "minimize": "最小化",
+    "pill": "正在和 {name} Live 通话，点按打开",
+    "endLiveFirst": "先结束 Live 通话，再开始录音"
   },
   "voiceRecord": {
     "gapMessage": "手机上的完整录音（实时副本有缺失）",
@@ -610,5 +617,20 @@
     "spreadsheet": "表格",
     "text": "文本",
     "video": "视频"
+  },
+  "newAgent": {
+    "title": "新建 Agent",
+    "cancel": "取消",
+    "loading": "正在检查你的电脑…",
+    "explain": "新 Agent 运行在你的电脑上，会根据你的第一个请求确定自己的名字和角色。",
+    "computer": "电脑",
+    "model": "模型",
+    "create": "创建 Agent",
+    "retry": "重试",
+    "failed": "Agent 创建失败。请确认电脑在线。",
+    "noComputer": "还没有电脑",
+    "noComputerBody": "先在电脑上安装并设置 Linger。",
+    "noModel": "没有可用的模型",
+    "noModelBody": "在电脑上的 Linger 里完成 Runtime 设置。"
   }
 }

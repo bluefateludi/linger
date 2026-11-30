@@ -263,6 +263,22 @@ function DrawerMenu(props: DrawerContentComponentProps) {
           <Text style={styles.title} accessibilityRole="header">
             {t(m.messages)}
           </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t(m.newAgent)}
+            hitSlop={8}
+            onPress={() => {
+              tick();
+              close();
+              router.push("/agent/new");
+            }}
+            style={({ pressed }) => [
+              styles.headButton,
+              pressed && styles.footActive,
+            ]}
+          >
+            <Icon name="agentAdd" size={20} color={colors.secondary} />
+          </Pressable>
         </View>
         {lead ? (
           <AnotherMeCard
@@ -425,7 +441,17 @@ const styles = StyleSheet.create({
   },
   menu: { flex: 1 },
   scroll: { paddingHorizontal: space.md, paddingBottom: space.lg },
+  headButton: {
+    width: 36,
+    height: 36,
+    borderRadius: radius.lg,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   head: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
     paddingHorizontal: space.xs,
     paddingTop: space.md,
     paddingBottom: space.md,

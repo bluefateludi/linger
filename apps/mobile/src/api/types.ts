@@ -84,3 +84,9 @@ export type WebSearchBackend = Schemas["WebSearchBackend"];
 export type WebSearchBackendList = Schemas["WebSearchBackendList"];
 export type WebSearchKeyBackend = Schemas["WebSearchKeyBackend"];
 export type MessageSegment = Schemas["MessageSegment"];
+export type TenantAgentCreateRequest = Schemas["TenantAgentCreateRequest"];
+export type LocalComputerPage = Schemas["LocalComputerPage"];
+export type LocalComputer = LocalComputerPage["items"][number];
+export type RoutineUpdateRequest = Schemas["RoutineUpdateRequest"];
+export type ExternalConnectionAgentAccess =
+  Schemas["ExternalConnectionAgentAccess"];

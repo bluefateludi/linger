@@ -28,6 +28,8 @@ const icons = {
   close: "Cancel01Icon",
   check: "Tick02Icon",
   chevron: "ArrowRight01Icon",
+  chevronDown: "ArrowDown01Icon",
+  agentAdd: "UserAdd01Icon",
   messages: "Message01Icon",
   library: "LibrariesIcon",
   wiki: "BookOpen01Icon",

@@ -25,4 +25,5 @@ export const navigationMessages = defineMessages("navigation", {
     "It no longer answers to the key this phone paired with. If you reset Linger on it, pair this phone again. Otherwise, do not pair until you know why it changed.",
   pairAgain: "Pair again",
   switchTo: "Switch to {name}",
+  newAgent: "New Agent",
 });

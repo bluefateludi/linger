@@ -65,6 +65,11 @@ var mobileRoutes = []struct {
 	{"GET", "/v0/external-apps"},
 	{"GET", "/v0/external-connections"},
 	{"GET", "/v0/external-connections/:/agent-grants"},
+	{"PUT", "/v0/external-connections/:/agent-grants/:"},
+	{"GET", "/v0/tenants/:/local-computers"},
+	{"POST", "/v0/tenants/:/agents"},
+	{"POST", "/v0/tenants/:/direct-rooms"},
+	{"PATCH", "/v0/routines/:"},
 	// Decision cards answered on the phone: a connection_auth or AnotherMe
 	// apps card starts or resumes a Connection and checks its OAuth; a
 	// provider_key or search_key card saves the key it asks for.
