@@ -667,6 +667,40 @@ describe("quick Local Agent creation", () => {
     });
   });
 
+  it("preselects the model the Runtime marks as its default", async () => {
+    const runtime = await testRuntime();
+    const inventory =
+      await runtime.client.listTenantLocalComputers("tenant-northstar");
+    const computer = inventory.items[0]!;
+    vi.spyOn(runtime.client, "listTenantLocalComputers").mockResolvedValue({
+      items: [
+        {
+          ...computer,
+          runtimes: [
+            {
+              ...computer.runtimes[0]!,
+              models: [
+                { id: "first", label: "First" },
+                { id: "marked", label: "Marked", is_default: true },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const create = agentCreations(runtime);
+    renderCreation(runtime, "local");
+    await waitFor(() => expect(setting("Model")).toHaveTextContent("Marked"));
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await screen.findByText("Agent chat ready");
+    expect(await create.call(0)).toEqual({
+      tenantId: "tenant-northstar",
+      body: expect.objectContaining({
+        runtime: expect.objectContaining({ model: "marked" }),
+      }),
+    });
+  });
+
   it("preselects the first Computer when every one is offline", async () => {
     const runtime = await testRuntime();
     const inventory =
