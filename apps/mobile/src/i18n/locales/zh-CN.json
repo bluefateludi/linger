@@ -14,7 +14,8 @@
     "off": "已关闭",
     "noAccounts": "没有已连接的账号",
     "close": "关闭",
-    "unavailable": "这个 Agent 不可用"
+    "unavailable": "这个 Agent 不可用",
+    "cannotRunTasks": "暂时无法运行任务"
   },
   "chatComposer": {
     "connectToAttach": "连接到你的电脑后才能添加附件。",
@@ -192,7 +193,6 @@
     "sending": "发送中…"
   },
   "chatRoom": {
-    "waitingTitle": "正在等待你的电脑",
     "waitingBody": "手机连接后会显示消息。"
   },
   "chatRoomPreview": {
@@ -227,14 +227,29 @@
     "queued": "排队中",
     "stop": "停止",
     "stopAgent": "停止 {name}",
-    "stopping": "正在停止…"
+    "stopping": "正在停止…",
+    "activityCommand": "正在运行命令",
+    "activityRead": "正在查看文件",
+    "activityEdit": "正在更新文件",
+    "activitySearch": "正在搜索信息",
+    "activityBrowse": "正在查看网上信息",
+    "activityMessage": "正在发送进展",
+    "activityMessageRead": "正在读取消息",
+    "activityDelegation": "正在与其他 Agent 协调",
+    "activityImage": "正在处理图片",
+    "activityInteraction": "等待你的输入",
+    "activityRecovery": "正在恢复任务",
+    "activityReview": "正在检查结果",
+    "activityTool": "正在处理任务"
   },
   "chatStage": {
     "recordMeeting": "录制会议",
     "about": "关于 {name}",
     "members": {
       "other": "{count} 位成员"
-    }
+    },
+    "cannotRunTasks": "暂时无法运行任务",
+    "lastRunAborted": "上一次回复没有完成"
   },
   "computerPairing": {
     "inviteInvalid": "这个配对码已被使用或无效。请在电脑上生成新的配对码。",

@@ -16,4 +16,5 @@ export const agentMessages = defineMessages("agent", {
   noAccounts: "No connected accounts",
   close: "Close",
   unavailable: "This Agent is not available",
+  cannotRunTasks: "Can't run tasks right now",
 });

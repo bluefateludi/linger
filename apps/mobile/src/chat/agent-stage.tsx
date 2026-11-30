@@ -8,8 +8,6 @@ import {
   ActivityIndicator,
   Animated,
   Easing,
-  Keyboard,
-  Platform,
   Pressable,
   StyleSheet,
   View,
@@ -20,38 +18,25 @@ import Reanimated, {
   FadeIn,
   FadeOut,
   interpolate,
+  runOnJS,
+  useAnimatedReaction,
   useAnimatedStyle,
 } from "react-native-reanimated";
 
 import type { ActorRef } from "../api/types";
-import { useRoomMembers } from "../state/queries";
+import { useAnotherMeCanRunTasks, useRoomMembers } from "../state/queries";
 import { colors, radius, space, type } from "../theme";
 import { AgentAvatar } from "../ui/avatar";
 import { Icon } from "../ui/icon";
 import { useTranslation } from "../i18n/use-translation";
 import { chatStageMessages as m } from "./agent-stage.messages";
-import { isWorking } from "./run-status";
+import { isWorking, lastRunAborted } from "./run-status";
 import { runLine, useRunViews, useStopRun } from "./run-status-bar";
 import { chatRunMessages } from "./run-status.messages";
 import { useReducedMotion } from "../ui/motion";
 import { RoomAvatar } from "../ui/room-avatar";
 import { SidebarButton } from "../ui/sidebar-button";
 import { Text } from "../ui/text";
-
-function useKeyboardUp(): boolean {
-  const [up, setUp] = useState(false);
-  useEffect(() => {
-    const show = Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow";
-    const hide = Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide";
-    const a = Keyboard.addListener(show, () => setUp(true));
-    const b = Keyboard.addListener(hide, () => setUp(false));
-    return () => {
-      a.remove();
-      b.remove();
-    };
-  }, []);
-  return up;
-}
 
 /** A slow breath while `active`, settling back to rest when it ends. */
 function useBreath(active: boolean) {
@@ -201,6 +186,7 @@ function FoldedStage(props: {
   readonly agent: Pick<ActorRef, "id" | "display_name">;
   readonly record?: boolean;
   readonly working?: { readonly runId: string; readonly line: string };
+  readonly problem?: string;
 }) {
   const { t } = useTranslation();
   const { stopping } = useStopRun(props.roomId);
@@ -240,6 +226,14 @@ function FoldedStage(props: {
               {isStopping ? t(chatRunMessages.stopping) : working.line}
             </Text>
           </Reanimated.View>
+        ) : props.problem ? (
+          <Text
+            style={[type.small, styles.problem]}
+            numberOfLines={1}
+            accessibilityLiveRegion="polite"
+          >
+            {props.problem}
+          </Text>
         ) : null}
       </Pressable>
       <View style={[styles.foldedSide, styles.foldedTrailing]}>
@@ -280,19 +274,44 @@ export function AgentStage(props: {
   const working = Object.values(views).find(
     (view) => view.run.agent.id === props.agent.id && isWorking(view.run),
   );
-  const keyboard = useKeyboardUp();
   const breath = useBreath(!!working);
   const scale = breath.interpolate({
     inputRange: [0, 1],
     outputRange: [1, 1.06],
   });
   const lift = breath.interpolate({ inputRange: [0, 1], outputRange: [0, -2] });
-  const line = working ? runLine(working, t) : (props.idleLine ?? "");
+  // Not working, the line says why nothing is happening before it falls
+  // back to the chat's description: a message sent while the computer cannot
+  // run tasks, or a Run that failed, would otherwise just go unanswered.
+  const canRunTasks = useAnotherMeCanRunTasks();
+  const problem = working
+    ? undefined
+    : canRunTasks === false
+      ? t(m.cannotRunTasks)
+      : lastRunAborted(
+            Object.values(views).map((view) => view.run),
+            props.agent.id,
+          )
+        ? t(m.lastRunAborted)
+        : undefined;
+  const line = working
+    ? runLine(working, t)
+    : (problem ?? props.idleLine ?? "");
 
   // The keyboard's own progress, frame by frame and while it is dragged,
   // shrinks the stage to the folded bar and crossfades the two, so the
   // conversation rises with the keyboard instead of jumping at its start.
   const { progress } = useReanimatedKeyboardAnimation();
+  // Which layer takes touches follows the same progress that fades them, so
+  // a screen opened with the keyboard already up does not leave the visible
+  // bar untappable until the keyboard closes and opens again.
+  const [keyboard, setKeyboard] = useState(false);
+  useAnimatedReaction(
+    () => progress.value > 0.5,
+    (up, previous) => {
+      if (up !== previous) runOnJS(setKeyboard)(up);
+    },
+  );
   const [expandedHeight, setExpandedHeight] = useState(0);
   const frame = useAnimatedStyle(() =>
     expandedHeight > 0
@@ -339,7 +358,7 @@ export function AgentStage(props: {
                 { transform: [{ translateY: lift }, { scale }] },
               ]}
             >
-              <AgentAvatar actorId={props.agent.id} size={72} />
+              <AgentAvatar actorId={props.agent.id} size={56} />
             </Animated.View>
           </Pressable>
           <Text style={styles.name} numberOfLines={1}>
@@ -356,7 +375,10 @@ export function AgentStage(props: {
                 agentName={props.agent.display_name}
               />
             ) : line ? (
-              <Text style={[type.small, styles.idle]} numberOfLines={1}>
+              <Text
+                style={[type.small, styles.idle, problem && styles.problem]}
+                numberOfLines={1}
+              >
                 {line}
               </Text>
             ) : null}
@@ -374,6 +396,7 @@ export function AgentStage(props: {
           agent={props.agent}
           record={props.record}
           working={working ? { runId: working.run.run_id, line } : undefined}
+          problem={problem}
         />
       </Reanimated.View>
     </Reanimated.View>
@@ -450,6 +473,7 @@ const styles = StyleSheet.create({
   foldedLine: { color: colors.secondary },
   barSpacer: { flex: 1 },
   idle: { maxWidth: "80%", textAlign: "center" },
+  problem: { color: colors.warning },
   slot: { height: 28, justifyContent: "center", maxWidth: "86%" },
   work: { flexDirection: "row", alignItems: "center", gap: space.sm },
   spinner: { transform: [{ scale: 0.75 }] },

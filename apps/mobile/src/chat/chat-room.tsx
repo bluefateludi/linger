@@ -17,6 +17,8 @@ import {
 } from "react-native";
 import { useRoomPresence } from "./use-room-presence";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
+
+import { ChatSkeleton } from "./chat-skeleton";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { listMessages, updateReadState } from "../api/teamhub";
@@ -184,13 +186,9 @@ export function ChatRoom(props: {
         {props.header}
         <StatusStrip />
         {loading ? (
-          teamHub.connected ? (
-            <View style={styles.center}>
-              <ActivityIndicator color={colors.muted} />
-            </View>
-          ) : (
-            <EmptyState title={t(m.waitingTitle)} body={t(m.waitingBody)} />
-          )
+          <ChatSkeleton
+            caption={teamHub.connected ? undefined : t(m.waitingBody)}
+          />
         ) : items.length === 0 ? (
           <EmptyState title={props.emptyTitle} />
         ) : (
@@ -261,7 +259,6 @@ const styles = StyleSheet.create({
   },
   headerText: { flex: 1 },
   title: type.headline,
-  center: { flex: 1, alignItems: "center", justifyContent: "center" },
   // The list is inverted: paddingTop is the gap above the composer.
   list: { paddingTop: space.xl, paddingBottom: space.md },
   older: { paddingVertical: space.lg },

@@ -261,6 +261,9 @@ const styles = StyleSheet.create({
     borderRadius: radius.xl,
     overflow: "hidden",
     backgroundColor: colors.surfaceSoft,
+    // A white picture (a scanned page) would otherwise melt into the canvas.
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
   },
   imageWait: { flex: 1, alignItems: "center", justifyContent: "center" },
 });

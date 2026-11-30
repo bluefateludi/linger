@@ -168,6 +168,11 @@ export class RoomEventSync {
   }
 
   #dispatch(event: ServerSentEvent): void {
+    // A stream that delivered anything worked: the next drop starts the
+    // backoff over. Otherwise a phone whose route drops now and then (a
+    // Relay on cellular) soon waits the full cap before every reconnect
+    // and its messages arrive that much later.
+    this.#failures = 0;
     let data: unknown;
     try {
       data = JSON.parse(event.data);
@@ -182,7 +187,6 @@ export class RoomEventSync {
         this.handlers.onInvalidated(data as ResourceInvalidated);
         break;
       case "stream.resync":
-        this.#failures = 0;
         this.handlers.onResync(data as StreamResync);
         break;
       case "session.expired":

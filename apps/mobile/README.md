@@ -23,7 +23,10 @@ Expo CLI generates the native projects (`ios/` and `android/`, both ignored),
 builds a debug app, installs it, and starts Metro. Later sessions only need
 `pnpm --filter @linger/mobile start` while the installed app stays the same.
 Rebuild after changing `app.config.ts`, a native dependency, or a
-build-time value below.
+build-time value below. A red screen such as `AudioApiError: Failed to
+install react-native-audio-api: The native module could not be found` means
+the installed app is older than the native dependencies (or is Expo Go):
+run `npx expo run:ios` again.
 
 ## Build with EAS
 

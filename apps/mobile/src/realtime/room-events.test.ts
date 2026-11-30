@@ -209,4 +209,36 @@ describe("RoomEventSync", () => {
     expect(source.paths).toEqual(["/v0/events", "/v0/events?room=room_a%3A3"]);
     expect(pending).toEqual([]);
   });
+
+  it("starts the reconnect backoff over once a stream delivers", () => {
+    const source = new FakeSource();
+    const delays: number[] = [];
+    const sync = new RoomEventSync(
+      source,
+      {
+        applyRoomEvent: () => undefined,
+        onInvalidated: () => undefined,
+        onResync: () => undefined,
+        onSessionExpired: () => undefined,
+      },
+      {
+        setTimeout: (callback: () => void, ms: number) => {
+          delays.push(ms);
+          callback();
+          return 0;
+        },
+        clearTimeout: () => undefined,
+      },
+    );
+    sync.start();
+    source.close?.("dropped");
+    source.close?.("dropped");
+    source.send("resource.invalidated", {
+      tenant_id: "t1",
+      resource: "room",
+      id: "room_a",
+    });
+    source.close?.("dropped");
+    expect(delays).toEqual([1_000, 2_000, 1_000]);
+  });
 });
