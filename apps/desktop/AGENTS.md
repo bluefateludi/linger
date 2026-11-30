@@ -191,11 +191,19 @@ Gateway and runs Agents. The daemon exits with the app.
   another service's environment, so no other local service can answer. A
   new key restarts TeamHub. It asks TeamHub's port rather than the web
   port, which a program could take and relay through. "Sign in with this
-  computer's account": `localAccount.signIn()` reads the file in the main
-  process and signs the window's session in with `signInWithPassword`,
-  which proves the server first and only then posts the password to the
-  same TeamHub port, setting the cookies for the origin; the install-time
-  sign-in does the same. A failed proof logs `local_server.identity_unverified`
+  computer's account": `localAccount.signIn()` (and install-time owner
+  sign-in) first tries passwordless `signInWithLocalIdentity`, which proves
+  the server and then posts a fresh nonce, Unix timestamp and domain-separated
+  HMAC-SHA256 proof to `POST /v0/local/session` on TeamHub's port to mint a
+  long-lived local owner session without reading `local-account.json`
+  (surviving password changes); if an older TeamHub answers 404, it falls back
+  to reading `local-account.json` in the main process and signing in with
+  `signInWithPassword`. On a 401 from TeamHub, the SPA silently calls
+  `localAccount.signIn()` (with a 30 s failure cooldown and concurrent
+  deduplication) unless the person explicitly logged out (persisted in
+  `localStorage` across app restarts and new windows until the user signs back
+  in), in which case it stays on `/login`. A failed
+  proof logs `local_server.identity_unverified`
   with a reason (never the key, nonce or proof) and says "Linger on this
   computer is not responding."; the page gets only `{ ok }` or the reason it
   failed (mapped by status and error kind by `signInFailure`), never the
@@ -631,9 +639,14 @@ Gateway and runs Agents. The daemon exits with the app.
   credential in `LINGER_COMPUTER_TOKEN` (`gateway.token_env`). The config's
   `desktop` section puts the daemon in Desktop mode: no self-update, it exits
   when its stdin closes, and it reports `{"type":"status",...}` lines on
-  stdout (`gateway_state`, `active_operations`, `active_model_invokes`).
+  stdout (`gateway_state`, `active_operations`, `active_model_invokes`, and
+  optional `computer_use_apps` listing active per-app Computer Use sessions).
   `active_operations` drives the tray busy state, quit confirmation, idle
   restarts, updater waiting and the SPA status (`runtime.activity`);
+  `computer_use_apps` drives the tray purple Computer Use indicator and
+  per-app "Stop Using <App>" / "Stop All Computer Use" menu actions, which
+  write `{"type":"computer_use.stop_app","bundle_id":"...","pid":...}` and
+  `{"type":"computer_use.stop_all"}` to the daemon's stdin;
   `active_model_invokes` (omitted by older daemons, treated as `0`) emits
   `runtime.model_activity` for `PowerGuard` only, so background model calls
   (Memory, Wiki) hold `prevent-app-suspension` while running and through a
