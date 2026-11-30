@@ -25,7 +25,13 @@ export function RecordWave(props: {
   // however often the microphone reports.
   useEffect(() => {
     const timer = setInterval(() => {
-      setBars((current) => [...current.slice(1), latest.current]);
+      // Once the line is flat and stays flat, keep the same array so the
+      // bars stop re-rendering.
+      setBars((current) =>
+        latest.current === 0 && current.every((value) => value === 0)
+          ? current
+          : [...current.slice(1), latest.current],
+      );
     }, 80);
     return () => clearInterval(timer);
   }, []);
