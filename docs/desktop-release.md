@@ -200,8 +200,8 @@ free disk, default Defender, and access from Windows to the configured external
 model endpoint. Pre-stage the Setup; do not build on the test laptop. Codex CLI
 and CC Switch are not prerequisites.
 
-1. Install through the actual Setup UI and complete Quick Install in Pi mode
-   with the configured external model. Record signing/SmartScreen and setup
+1. Install through the actual Setup UI and complete setup with the BYOK source
+   (Pi) on the configured external model. Record signing/SmartScreen and setup
    independently. Confirm the Computer is online and its Pi catalog and
    workspace grant are ready.
 2. Run one unique Room journey using
@@ -303,8 +303,13 @@ with its size and SHA-256:
 ```
 
 The app downloads the package from `releases/download/desktop-v<version>/` and
-checks its size and SHA-256 while downloading. What happens next depends on
-how Linger was installed:
+checks its size and SHA-256 while downloading. The feed and the package are
+fetched with Node's own HTTP client (`update-fetch.ts`), not `fetch`: the
+undici in Electron's Node throws an uncaught assertion, shown as a crash
+dialog, when a server closes a `Connection: close` response while a slow disk
+holds the download back. A dropped connection deletes the partial file and
+fails the check, which is retried after five minutes, backing off up to an
+hour. What happens next depends on how Linger was installed:
 
 | Install                 | Update                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -541,7 +546,7 @@ file and build. For one release:
    (`LINGER_SOURCE_ARCHIVE_FILE`, or the URL and SHA256, plus the target's
    `LINGER_SOURCE_DEPENDENCIES_URL` and SHA256) set, then package (`packaging/mac/package.py
 --arch arm64` for macOS, `packaging/linux/package.py` for Linux).
-5. Check the package on a clean computer: Quick Install with the default
+5. Check the package on a clean computer: Install with the recommended
    source ends on "Linger is ready" and Open Linger shows the local server,
    signed in, with this computer connected.
 
