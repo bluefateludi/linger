@@ -85,7 +85,9 @@ const config: ExpoConfig = {
         cameraPermission: CAMERA_USAGE,
         photosPermission:
           "Linger lets you pick photos and videos to send in a chat.",
-        microphonePermission: false,
+        // false would block RECORD_AUDIO for the whole app on Android
+        // (tools:node="remove"), so voice could never be granted.
+        microphonePermission: MICROPHONE_USAGE,
       },
     ],
     "expo-secure-store",

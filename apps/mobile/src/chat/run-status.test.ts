@@ -7,6 +7,7 @@ import type {
 import {
   applyPresentationEvents,
   isWorking,
+  lastRunAborted,
   mergeRun,
   needsEvents,
 } from "./run-status";
@@ -59,8 +60,53 @@ describe("run status", () => {
       ] as RuntimePresentationEventRecord[],
       "3",
     );
-    expect(read.line).toBe("Searching the web");
+    expect(read.line).toBeUndefined();
+    expect(read.activity).toEqual({
+      kind: "search",
+      title: "Searching the web",
+    });
     expect(needsEvents(read)).toBe(false);
     expect(isWorking(mergeRun(read, run(4, "completed")).run)).toBe(false);
+  });
+
+  it("drops the tool call once the Run says what it is doing", () => {
+    const view = applyPresentationEvents(
+      mergeRun(undefined, run(2)),
+      [
+        {
+          event_ordinal: "1",
+          segment_id: "s",
+          event: {
+            type: "activity.started",
+            activity_id: "a1",
+            kind: "command",
+            title: "exec_command",
+          },
+        },
+        {
+          event_ordinal: "2",
+          segment_id: "s",
+          event: {
+            type: "plan.updated",
+            steps: [{ content: "Draft the summary", status: "in_progress" }],
+          },
+        },
+      ] as RuntimePresentationEventRecord[],
+      "2",
+    );
+    expect(view.activity).toBeUndefined();
+    expect(view.line).toBe("Draft the summary");
+  });
+
+  it("reports an Agent whose latest Run ended unfinished", () => {
+    const older = { ...run(1, "aborted"), run_id: "old" };
+    const newer = {
+      ...run(2, "completed"),
+      run_id: "new",
+      created_at: "2026-11-22T11:00:00Z",
+    };
+    expect(lastRunAborted([older], "agent_1")).toBe(true);
+    expect(lastRunAborted([older, newer], "agent_1")).toBe(false);
+    expect(lastRunAborted([older], "agent_2")).toBe(false);
   });
 });

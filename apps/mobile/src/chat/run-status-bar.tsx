@@ -22,6 +22,7 @@ import {
   isWorking,
   mergeRun,
   needsEvents,
+  type RunActivity,
   type RunPhase,
   type RunView,
 } from "./run-status";
@@ -34,9 +35,46 @@ const PHASES: Record<RunPhase, Message<string>> = {
   queued: m.queued,
 };
 
-/** What a working Run's status line says: its own words, or its phase. */
+const ACTIVITIES: Record<string, Message<string>> = {
+  command: m.activityCommand,
+  read: m.activityRead,
+  file_change: m.activityEdit,
+  search: m.activitySearch,
+  browse: m.activityBrowse,
+  message: m.activityMessage,
+  response: m.activityMessage,
+  message_read: m.activityMessageRead,
+  delegation: m.activityDelegation,
+  image: m.activityImage,
+  interaction: m.activityInteraction,
+  recovery: m.activityRecovery,
+  review: m.activityReview,
+};
+
+/**
+ * A tool name as words, without an MCP server prefix, as on the web:
+ * `mcp__computer__get_window_state` reads "Get window state".
+ */
+export function toolNameLabel(name: string): string {
+  const tool = name.startsWith("mcp__")
+    ? name.slice(name.lastIndexOf("__") + 2)
+    : name;
+  const words = tool.replaceAll("_", " ").trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : name;
+}
+
+/** What a tool call reads as: its kind, or a generic call's tool name. */
+export function activityLine(activity: RunActivity, t: Translate): string {
+  const known = ACTIVITIES[activity.kind];
+  if (known) return t(known);
+  return toolNameLabel(activity.title) || t(m.activityTool);
+}
+
+/** What a working Run's status line says: its own words, its tool call, or its phase. */
 export function runLine(view: RunView, t: Translate): string {
-  return view.line || t(PHASES[view.phase]);
+  if (view.line) return view.line;
+  if (view.activity) return activityLine(view.activity, t);
+  return t(PHASES[view.phase]);
 }
 
 export function useRunViews(roomId: string): RunViews {

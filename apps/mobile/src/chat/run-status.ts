@@ -16,9 +16,20 @@ export interface RunView {
    * absent the screen words `phase`.
    */
   readonly line: string | undefined;
+  /**
+   * The tool call the Run is making, shown by its runtime-neutral kind
+   * rather than the Runtime's own tool name.
+   */
+  readonly activity?: RunActivity;
   readonly phase: RunPhase;
   /** The last presentation event ordinal folded into line. */
   readonly appliedOrdinal: string | undefined;
+}
+
+export interface RunActivity {
+  readonly kind: string;
+  /** The Runtime's tool name; it labels only a call of the generic kind. */
+  readonly title: string;
 }
 
 /** A Run the Agent is still working on: active and not yet replied. */
@@ -36,6 +47,7 @@ export function mergeRun(
   return {
     run: incoming,
     line: current?.line,
+    activity: current?.activity,
     phase: current?.phase ?? "working",
     appliedOrdinal: current?.appliedOrdinal,
   };
@@ -55,8 +67,8 @@ export function applyPresentationEvents(
   publishedThrough: string,
 ): RunView {
   let line = view.line;
+  let activity = view.activity;
   let phase = view.phase;
-  const titles = new Map<string, string>();
   for (const record of records) {
     const event = record.event;
     switch (event.type) {
@@ -64,28 +76,55 @@ export function applyPresentationEvents(
         if (event.status === "thinking" || event.status === "queued") {
           phase = event.status;
           line = event.title || undefined;
+          activity = undefined;
         } else if (event.status === "working") {
           phase = "working";
           line = undefined;
+          activity = undefined;
         }
         break;
       case "activity.started":
-        titles.set(event.activity_id, event.title);
-        line = event.title;
-        break;
-      case "activity.updated":
-        if (event.detail) line = event.detail;
+        // The contract asks clients to present an activity by kind; its
+        // title and details are the Runtime's tool name and raw arguments.
+        line = undefined;
+        activity = { kind: event.kind, title: event.title };
         break;
       case "plan.updated": {
         const step = event.steps.find(
           (candidate) => candidate.status === "in_progress",
         );
-        if (step) line = step.content;
+        if (step) {
+          line = step.content;
+          activity = undefined;
+        }
         break;
       }
       default:
         break;
     }
   }
-  return { ...view, line, phase, appliedOrdinal: publishedThrough };
+  return {
+    ...view,
+    line,
+    activity,
+    phase,
+    appliedOrdinal: publishedThrough,
+  };
+}
+
+/**
+ * Whether an Agent's latest Run in the Room ended without finishing, so the
+ * chat can say so instead of going quiet. A Run the Human stopped counts:
+ * the reply did not come either way.
+ */
+export function lastRunAborted(
+  runs: readonly RoomRunStatus[],
+  agentId: string,
+): boolean {
+  let latest: RoomRunStatus | undefined;
+  for (const run of runs) {
+    if (run.agent.id !== agentId) continue;
+    if (!latest || run.created_at > latest.created_at) latest = run;
+  }
+  return latest?.status === "aborted";
 }

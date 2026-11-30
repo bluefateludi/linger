@@ -2,7 +2,7 @@ import { useFonts } from "expo-font";
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useState } from "react";
-import { StyleSheet } from "react-native";
+import { AppState, Keyboard, StyleSheet } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
@@ -20,6 +20,15 @@ import { GEIST_FONTS } from "../ui/fonts";
 
 // The log starts with the app, before any screen.
 startAppLog();
+
+// Coming back with the keyboard up, some keyboards (third-party input
+// methods in particular) report a frame that leaves the chat laid out for a
+// keyboard almost the screen's height: a blank screen with the composer at
+// the top. Leaving the app closes the keyboard, so the app always returns
+// laid out for a closed one.
+AppState.addEventListener("change", (state) => {
+  if (state === "background") Keyboard.dismiss();
+});
 
 export default function RootLayout() {
   const { t } = useTranslation();

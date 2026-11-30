@@ -5,7 +5,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { router, useLocalSearchParams } from "expo-router";
 import { useState } from "react";
-import { Pressable, ScrollView, StyleSheet, View } from "react-native";
+import {
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  View,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import {
   listAgentAvailability,
@@ -66,8 +73,7 @@ function useAvailability(agentId: string) {
     queryFn: () =>
       teamHub.run((session) => listAgentAvailability(session, tenantId ?? "")),
   });
-  return query.data?.items.find((item) => item.actor_id === agentId)
-    ?.availability;
+  return query.data?.items.find((item) => item.actor_id === agentId);
 }
 
 function Segmented(props: {
@@ -240,13 +246,29 @@ export default function AgentSheet() {
   const [tab, setTab] = useState<Tab>(
     TABS.some((item) => item.id === openTab) ? (openTab as Tab) : "details",
   );
+  // TeamHub can call an Agent available while the computer that runs it is
+  // offline; the sheet follows the same rule as the chat's status strip.
+  const runtime = availability?.local_runtime_status;
+  const computerDown =
+    runtime?.computer_status === "offline" ||
+    runtime?.connection_status === "offline" ||
+    runtime?.connection_status === "reconnecting";
   const online =
+    !computerDown &&
     availability &&
-    availability.status !== "offline" &&
-    availability.status !== "error";
+    availability.availability.status !== "offline" &&
+    availability.availability.status !== "error";
+  // A modal is a page sheet below the status bar on iOS, but fills the
+  // screen on Android.
+  const insets = useSafeAreaInsets();
 
   return (
-    <View style={styles.screen}>
+    <View
+      style={[
+        styles.screen,
+        Platform.OS === "android" && { paddingTop: insets.top },
+      ]}
+    >
       <View style={styles.bar}>
         <Button
           label={t(m.close)}
@@ -264,7 +286,11 @@ export default function AgentSheet() {
           {availability ? (
             <StatusLine
               tone={online ? "success" : "muted"}
-              text={availability.label}
+              text={
+                computerDown
+                  ? t(m.cannotRunTasks)
+                  : availability.availability.label
+              }
             />
           ) : null}
         </View>

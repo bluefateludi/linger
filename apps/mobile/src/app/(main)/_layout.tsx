@@ -244,9 +244,11 @@ function DrawerMenu(props: DrawerContentComponentProps) {
   const close = () => props.navigation.closeDrawer();
   const anotherMeRoomId = anotherMe.data?.room_id;
   const lead = rooms.data?.find((room) => room.id === anotherMeRoomId);
-  const chats = (rooms.data ?? []).filter(
-    (room) => room.id !== anotherMeRoomId,
-  );
+  // Newest first, so a chat or Agent just created is at the top, not
+  // below every older one.
+  const chats = (rooms.data ?? [])
+    .filter((room) => room.id !== anotherMeRoomId)
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
   const dot =
     status?.kind === "connected"
       ? colors.success
