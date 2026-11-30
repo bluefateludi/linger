@@ -55,7 +55,7 @@ func catalogLibrary(t *testing.T, fake *fakeTool) *catalogFixture {
 }
 
 func (f *catalogFixture) MergePiCatalog(diagnostics []provider.RuntimeDiagnostic, source *OverlayState) []provider.RuntimeDiagnostic {
-	return f.catalog.Merge(diagnostics, source, f.library.Snapshot())
+	return f.catalog.Merge(diagnostics, source, f.library.Snapshot(), f.library.PiCatalogReasoningEfforts())
 }
 
 func (f *catalogFixture) Refresh(ctx context.Context) { f.library.Refresh(ctx) }
@@ -775,4 +775,105 @@ func TestLibrarySkipsPiSettingsSyncWhileSourceApplying(t *testing.T) {
 	if got := applyCalls(); got != 2 {
 		t.Fatalf("source_apply calls after read lock released = %d, want 2", got)
 	}
+}
+
+func TestPiCatalogSynthesizesReasoningEffortsForUnloadedModels(t *testing.T) {
+	t.Run("unloaded default catalog model synthesizes none low medium high with medium default", func(t *testing.T) {
+		fake := newFakeTool(t)
+		row := model(testModel, "idle")
+		row["reasoning_efforts"] = []string{"low", "medium", "high"}
+		fake.write("status.json", status(row))
+		fix := catalogLibrary(t, fake)
+
+		merged := fix.MergePiCatalog(piDiagnostic("ready"), nil)
+		if len(merged[1].Models) != 1 {
+			t.Fatalf("models = %+v", merged[1].Models)
+		}
+		entry := merged[1].Models[0]
+		if !slices.Equal(entry.AllowedReasoningEffort, []string{"none", "low", "medium", "high"}) {
+			t.Fatalf("AllowedReasoningEffort = %v, want [none low medium high]", entry.AllowedReasoningEffort)
+		}
+		if entry.DefaultReasoningEffort != "medium" {
+			t.Fatalf("DefaultReasoningEffort = %q, want medium", entry.DefaultReasoningEffort)
+		}
+		if !provider.ValidRuntimeModel(entry) {
+			t.Fatalf("synthesized model failed ValidRuntimeModel: %+v", entry)
+		}
+	})
+
+	t.Run("unloaded restricted spark model synthesizes none low high with high default", func(t *testing.T) {
+		fake := newFakeTool(t)
+		sparkRow := model("spark-x2.6-4b:Q8_0", "idle")
+		sparkRow["name"] = "Spark X2.6 4B"
+		sparkRow["pi_model"] = "localmodels-library/localmodels-lib-spark-x2-6-4b-q8-0/Spark-X2.6-4B-Q8_0"
+		sparkRow["reasoning_efforts"] = []string{"low", "high"}
+		fake.write("status.json", status(sparkRow))
+		fix := catalogLibrary(t, fake)
+
+		merged := fix.MergePiCatalog(piDiagnostic("ready"), nil)
+		if len(merged[1].Models) != 1 {
+			t.Fatalf("models = %+v", merged[1].Models)
+		}
+		entry := merged[1].Models[0]
+		if !slices.Equal(entry.AllowedReasoningEffort, []string{"none", "low", "high"}) {
+			t.Fatalf("AllowedReasoningEffort = %v, want [none low high]", entry.AllowedReasoningEffort)
+		}
+		if entry.DefaultReasoningEffort != "high" {
+			t.Fatalf("DefaultReasoningEffort = %q, want high", entry.DefaultReasoningEffort)
+		}
+		if !provider.ValidRuntimeModel(entry) {
+			t.Fatalf("synthesized spark model failed ValidRuntimeModel: %+v", entry)
+		}
+	})
+
+	t.Run("cached pi-catalog entry takes precedence over row reasoning_efforts", func(t *testing.T) {
+		fake := newFakeTool(t)
+		row := model(testModel, "loaded")
+		row["reasoning_efforts"] = []string{"low", "medium", "high"}
+		fake.write("status.json", status(row))
+		fix := catalogLibrary(t, fake)
+
+		cached := provider.RuntimeModel{
+			ID:                     testPiModel,
+			Label:                  "Qwen3 4B (Pi cached)",
+			AllowedReasoningEffort: []string{"none", "low", "high"},
+			DefaultReasoningEffort: "low",
+			ContextWindow:          32768,
+		}
+		fix.MergePiCatalog(piDiagnostic("ready", cached), nil)
+
+		// Unload the model so Merge uses pi-catalog.json rather than Pi's live list.
+		unloaded := model(testModel, "idle")
+		unloaded["reasoning_efforts"] = []string{"low", "medium", "high"}
+		fake.write("status.json", status(unloaded))
+		fix.Refresh(context.Background())
+
+		merged := fix.MergePiCatalog(piDiagnostic("ready"), nil)
+		if len(merged[1].Models) != 1 {
+			t.Fatalf("models = %+v", merged[1].Models)
+		}
+		got := merged[1].Models[0]
+		if got.Label != cached.Label ||
+			!slices.Equal(got.AllowedReasoningEffort, []string{"none", "low", "high"}) ||
+			got.DefaultReasoningEffort != "low" {
+			t.Fatalf("cached entry did not take precedence: got %+v, want %+v", got, cached)
+		}
+	})
+
+	t.Run("legacy status omitting reasoning_efforts preserves empty allowed efforts", func(t *testing.T) {
+		fake := newFakeTool(t)
+		row := model(testModel, "idle")
+		delete(row, "reasoning_efforts")
+		fake.write("status.json", status(row))
+		fix := catalogLibrary(t, fake)
+
+		merged := fix.MergePiCatalog(piDiagnostic("ready"), nil)
+		if len(merged[1].Models) != 1 {
+			t.Fatalf("models = %+v", merged[1].Models)
+		}
+		entry := merged[1].Models[0]
+		if entry.AllowedReasoningEffort == nil || len(entry.AllowedReasoningEffort) != 0 || entry.DefaultReasoningEffort != "" {
+			t.Fatalf("legacy entry = %+v, want empty non-nil AllowedReasoningEffort and empty default", entry)
+		}
+	})
 }

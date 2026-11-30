@@ -208,10 +208,12 @@ func run(args []string) (resultErr error) {
 	}
 	shapeDiscovered := func(result provider.DiscoveryResult) provider.DiscoveryResult {
 		var snapshot *wire.LocalModelsSnapshot
+		var reasoningEfforts map[string][]string
 		if localModels != nil {
 			snapshot = localModels.Snapshot()
+			reasoningEfforts = localModels.PiCatalogReasoningEfforts()
 		}
-		return shapeDiscoveredResult(result, localModelsStateDir, localModels != nil && localModels.PiProvisionFailed(), piCatalog, snapshot)
+		return shapeDiscoveredResult(result, localModelsStateDir, localModels != nil && localModels.PiProvisionFailed(), piCatalog, snapshot, reasoningEfforts)
 	}
 	terminalCache := provider.NewTerminalEnvironmentCache()
 	discover := func(ctx context.Context, options provider.DiscoveryOptions) (provider.DiscoveryResult, error) {
@@ -1323,10 +1325,10 @@ func runtimeModelCatalogs(diagnostics []provider.RuntimeDiagnostic) map[string][
 // shapeDiscoveredResult applies the persisted BYOK catalog overlay and managed
 // Pi provisioning status without mutating the input, and rebuilds Installations
 // so provider lookup sees the same shaped catalog.
-func shapeDiscoveredResult(result provider.DiscoveryResult, localModelsStateDir string, piProvisionFailed bool, piCatalog *localmodels.PiCatalog, snapshot *wire.LocalModelsSnapshot) provider.DiscoveryResult {
+func shapeDiscoveredResult(result provider.DiscoveryResult, localModelsStateDir string, piProvisionFailed bool, piCatalog *localmodels.PiCatalog, snapshot *wire.LocalModelsSnapshot, reasoningEfforts ...map[string][]string) provider.DiscoveryResult {
 	source := localmodels.ReadOverlay(localModelsStateDir)
 	diagnostics := byokRuntimeCatalogs(result.Diagnostics, source)
-	diagnostics = piCatalog.Merge(diagnostics, source, snapshot)
+	diagnostics = piCatalog.Merge(diagnostics, source, snapshot, reasoningEfforts...)
 	diagnostics = withPiProvisionStatus(diagnostics, piProvisionFailed)
 	return provider.DiscoveryResult{
 		Diagnostics:   diagnostics,

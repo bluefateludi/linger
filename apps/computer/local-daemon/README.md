@@ -309,7 +309,11 @@ downloaded model that Run's Agent names.
   downloaded and loadable (not an interrupted download). A model Pi listed
   while it was loaded keeps that entry (label, reasoning effort, context
   window), remembered in `state/local-models/pi-catalog.json`; one Pi never
-  listed gets its name, its context size and no reasoning effort. Until the
+  listed gets its name, its context size, and synthesized reasoning efforts
+  (`["none", ...reasoning_efforts]` with the default clamped from `"medium"`,
+  matching Pi's Bifrost provider mapping) when `library status` reports
+  `reasoning_efforts`, or no reasoning effort when an older `localmodels` kit
+  omits it. Until the
   library has been read, and while a read fails, the remembered entries
   stand in, so the first discovery and the hello already list them. Pi's
   own entries and its default model stay as Pi reports them and come first

@@ -153,10 +153,11 @@ type Library struct {
 	publishMu sync.Mutex
 	// wg counts the goroutines Close waits for. Every Add happens under mu
 	// after checking closed, so none races with Close's Wait.
-	wg      sync.WaitGroup
-	mu      sync.Mutex
-	closed  bool
-	current *wire.LocalModelsSnapshot
+	wg               sync.WaitGroup
+	mu               sync.Mutex
+	closed           bool
+	current          *wire.LocalModelsSnapshot
+	reasoningEfforts map[string][]string
 	// loaded identifies the loaded models of the last status read; nil
 	// before the first one.
 	loaded *string
@@ -442,7 +443,7 @@ func (l *Library) scheduleEnsurePi() {
 func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 	l.refreshMu.Lock()
 	readAfterSettle := l.settled()
-	snapshot := l.read(ctx)
+	snapshot, efforts := l.read(ctx)
 	if ctx.Err() != nil {
 		// A read cut short by its caller says nothing about the library.
 		l.refreshMu.Unlock()
@@ -460,6 +461,7 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 	hasLoaded := false
 	l.mu.Lock()
 	if snapshot.Available {
+		l.reasoningEfforts = cloneReasoningEfforts(efforts)
 		key := loadedKey(snapshot)
 		hasLoaded = key != ""
 		changed = l.loaded != nil && *l.loaded != key
@@ -467,7 +469,7 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 		// The Pi catalog the Daemon reports also lists every downloaded
 		// library model, so a finished download or a removal changes it too,
 		// as does the first read that finds any.
-		catalog := catalogKey(snapshot)
+		catalog := catalogKey(snapshot, efforts)
 		// A read after a failed one also counts: the Pi catalog fell back to
 		// the remembered entries meanwhile.
 		catalogChanged = (l.catalog == nil && catalog != "") || (l.catalog != nil && *l.catalog != catalog) || l.unreadable
@@ -592,21 +594,21 @@ func (l *Library) syncPiCompactionSettings(snapshot wire.LocalModelsSnapshot) {
 	syncOverrides()
 }
 
-func (l *Library) read(ctx context.Context) wire.LocalModelsSnapshot {
+func (l *Library) read(ctx context.Context) (wire.LocalModelsSnapshot, map[string][]string) {
 	if l.tool == nil || !l.tool.installed() {
-		return unavailable(CodeToolNotInstalled, "", l.now())
+		return unavailable(CodeToolNotInstalled, "", l.now()), nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, l.statusTimeout)
 	defer cancel()
 	stdout, exitCode, err := l.runOnce(ctx, Action{Name: ActionRefresh})
 	if err != nil || exitCode != 0 {
 		slog.Warn("local_models.status_failed", "exit_code", exitCode, "error", err)
-		return unavailable(CodeToolFailed, "localmodels did not report its library status", l.now())
+		return unavailable(CodeToolFailed, "localmodels did not report its library status", l.now()), nil
 	}
-	snapshot, err := mapStatus(stdout, l.now())
+	snapshot, efforts, err := mapStatusWithMetadata(stdout, l.now())
 	if err != nil {
 		slog.Warn("local_models.status_invalid", "error", err)
-		return unavailable(CodeToolFailed, "localmodels reported a library status outside its contract", l.now())
+		return unavailable(CodeToolFailed, "localmodels reported a library status outside its contract", l.now()), nil
 	}
 	// Older localmodels kits omit host.models_dir; derive <base_dir>/models so
 	// Linger's double-nested weights folder is still surfaced accurately.
@@ -620,7 +622,7 @@ func (l *Library) read(ctx context.Context) wire.LocalModelsSnapshot {
 		}
 	}
 	l.restoreCauses(&snapshot)
-	return snapshot
+	return snapshot, efforts
 }
 
 // restoreCauses puts each kept cause and refusal detail back on its failed
@@ -1131,7 +1133,7 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 func (l *Library) phaseStarted(event libraryEvent) {
 	l.refreshMu.Lock()
 	readAfterSettle := l.settled()
-	snapshot := l.read(l.ctx)
+	snapshot, efforts := l.read(l.ctx)
 	if l.ctx.Err() != nil {
 		l.refreshMu.Unlock()
 		return
@@ -1146,6 +1148,7 @@ func (l *Library) phaseStarted(event libraryEvent) {
 	l.reconcileProbes(&snapshot)
 	l.publishMu.Lock()
 	l.mu.Lock()
+	l.reasoningEfforts = cloneReasoningEfforts(efforts)
 	key := loadedKey(snapshot)
 	changed := l.loaded != nil && *l.loaded != key
 	l.loaded = &key
@@ -1656,16 +1659,54 @@ func InPiCatalog(row wire.LocalModel) bool {
 	return false
 }
 
-// catalogKey names the pi_models InPiCatalog accepts.
-func catalogKey(snapshot wire.LocalModelsSnapshot) string {
+// catalogKey names the pi_models InPiCatalog accepts together with any
+// reported reasoning_efforts so a kit upgrade that adds effort metadata
+// triggers a Pi catalog refresh.
+func catalogKey(snapshot wire.LocalModelsSnapshot, reasoningEfforts map[string][]string) string {
 	var models []string
 	for _, model := range snapshot.Models {
 		if InPiCatalog(model) {
-			models = append(models, model.PiModel)
+			entry := model.PiModel
+			if efforts := reasoningEfforts[model.ID]; len(efforts) > 0 {
+				entry += "\x02" + strings.Join(efforts, ",")
+			}
+			models = append(models, entry)
 		}
 	}
 	sort.Strings(models)
 	return strings.Join(models, "\x01")
+}
+
+// PiCatalogReasoningEfforts returns a copy of the sanitized per-model
+// reasoning_efforts parsed from the last available library status read, keyed
+// by local model ID.
+func (l *Library) PiCatalogReasoningEfforts() map[string][]string {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.current == nil || !l.current.Available || len(l.reasoningEfforts) == 0 {
+		return nil
+	}
+	return cloneReasoningEfforts(l.reasoningEfforts)
+}
+
+func cloneReasoningEfforts(source map[string][]string) map[string][]string {
+	if len(source) == 0 {
+		return nil
+	}
+	cloned := make(map[string][]string, len(source))
+	for id, efforts := range source {
+		if len(efforts) == 0 {
+			continue
+		}
+		cloned[id] = slices.Clone(efforts)
+	}
+	if len(cloned) == 0 {
+		return nil
+	}
+	return cloned
 }
 
 // Snapshot returns a copy of the last library snapshot, or nil before the

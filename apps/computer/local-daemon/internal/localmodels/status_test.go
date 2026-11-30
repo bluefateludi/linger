@@ -441,3 +441,59 @@ func TestMapStatusPreservesAndSanitizesElasticAdmissionFields(t *testing.T) {
 		t.Fatalf("cause = %+v", cause)
 	}
 }
+
+func TestMapStatusParsesAndSanitizesReasoningEffortsWithoutLeakingWireFields(t *testing.T) {
+	encoded, err := os.ReadFile("testdata/library-status-dev38.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(encoded, &document); err != nil {
+		t.Fatal(err)
+	}
+	rows := document["models"].([]any)
+	// Row 0: default catalog efforts with extra whitespace / duplicates / invalid token.
+	first := rows[0].(map[string]any)
+	first["reasoning_efforts"] = []any{" low ", "MEDIUM", "high", "low", "bad effort"}
+	// Row 1: restricted Spark-like efforts.
+	second := rows[1].(map[string]any)
+	second["reasoning_efforts"] = []any{"low", "high"}
+	// Row 2: legacy kit omits reasoning_efforts completely.
+	third := rows[2].(map[string]any)
+	delete(third, "reasoning_efforts")
+	// Row 3: malformed non-array value degrades leniently without failing snapshot decode.
+	fourth := rows[3].(map[string]any)
+	fourth["reasoning_efforts"] = "high"
+
+	encoded, err = json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, efforts, err := mapStatusWithMetadata(encoded, time.Now())
+	if err != nil {
+		t.Fatalf("mapStatusWithMetadata failed: %v", err)
+	}
+	if len(snapshot.Models) != 4 {
+		t.Fatalf("models = %d, want 4", len(snapshot.Models))
+	}
+	if got := efforts[snapshot.Models[0].ID]; !slices.Equal(got, []string{"low", "medium", "high"}) {
+		t.Fatalf("row 0 efforts = %v, want [low medium high]", got)
+	}
+	if got := efforts[snapshot.Models[1].ID]; !slices.Equal(got, []string{"low", "high"}) {
+		t.Fatalf("row 1 efforts = %v, want [low high]", got)
+	}
+	if got, ok := efforts[snapshot.Models[2].ID]; ok || len(got) != 0 {
+		t.Fatalf("row 2 (legacy omitted) efforts = %v (ok=%v), want absent", got, ok)
+	}
+	if got, ok := efforts[snapshot.Models[3].ID]; ok || len(got) != 0 {
+		t.Fatalf("row 3 (malformed) efforts = %v (ok=%v), want absent", got, ok)
+	}
+	// Wire LocalModel stays strictly within the existing schema (no unknown reasoning_efforts property).
+	wireBytes, err := json.Marshal(snapshot.Models[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(wireBytes), "reasoning_efforts") {
+		t.Fatalf("wire LocalModel leaked reasoning_efforts: %s", wireBytes)
+	}
+}

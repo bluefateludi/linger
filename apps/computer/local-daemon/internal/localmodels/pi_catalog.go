@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
@@ -40,9 +41,10 @@ type piCatalogFile struct {
 //
 // A model Pi listed before keeps the entry Pi gave it, remembered in
 // pi-catalog.json, so an Agent's reasoning effort stays valid; a model Pi
-// never listed gets an entry without reasoning effort. Pi's own entries and
-// its default are left as they are and come first within the catalog
-// bound.
+// never listed synthesizes reasoning efforts from library status when reported
+// (matching Pi's bifrost provider mapping) and omits them for older kits that
+// omit reasoning_efforts. Pi's own entries and its default are left as they
+// are and come first within the catalog bound.
 type PiCatalog struct {
 	path string
 	mu   sync.Mutex
@@ -101,7 +103,7 @@ func (c *PiCatalog) LibraryOnly() bool {
 // Pi is neither ready nor only waiting for a sign-in. A Pi that reports
 // authentication_required only because its own catalog was empty is ready
 // once library models fill it.
-func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, source *OverlayState, snapshot *wire.LocalModelsSnapshot) []provider.RuntimeDiagnostic {
+func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, source *OverlayState, snapshot *wire.LocalModelsSnapshot, reasoningEfforts ...map[string][]string) []provider.RuntimeDiagnostic {
 	if c == nil {
 		return diagnostics
 	}
@@ -115,6 +117,10 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, source *Over
 		c.libraryOnly.Store(false)
 		return diagnostics
 	}
+	var effortsByModel map[string][]string
+	if len(reasoningEfforts) > 0 {
+		effortsByModel = reasoningEfforts[0]
+	}
 	var library []provider.RuntimeModel
 	if snapshot != nil && snapshot.Available {
 		remembered := c.remember(pi.Models, snapshot.Models)
@@ -124,7 +130,13 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, source *Over
 			}
 			entry, ok := remembered[row.PiModel]
 			if !ok {
-				entry = provider.RuntimeModel{ID: row.PiModel, Label: row.Name, AllowedReasoningEffort: []string{}}
+				allowed, defaultEffort := synthesizedPiReasoningEfforts(effortsByModel[row.ID])
+				entry = provider.RuntimeModel{
+					ID:                     row.PiModel,
+					Label:                  row.Name,
+					AllowedReasoningEffort: allowed,
+					DefaultReasoningEffort: defaultEffort,
+				}
 				if cw := effectiveContextWindow(row); cw > 0 {
 					entry.ContextWindow = cw
 				}
@@ -231,6 +243,43 @@ func effectiveContextWindow(row wire.LocalModel) int {
 		return cw
 	}
 	return clampContextWindowTokens(row.ContextTokens)
+}
+
+// synthesizedPiReasoningEfforts mirrors bifrost_models.pi_provider and
+// piEffortSupport for downloaded library models not yet observed from Pi:
+// when localmodels reports reasoning_efforts (for example ["low", "medium",
+// "high"] or ["low", "high"]), Pi exposes "none" (mapped from "off") plus
+// those ordered levels, with DefaultReasoningEffort chosen by clamping Pi's
+// default "medium" level onto the allowed set. When older localmodels kits
+// omit reasoning_efforts, it preserves an empty slice and empty default.
+func synthesizedPiReasoningEfforts(efforts []string) ([]string, string) {
+	if len(efforts) == 0 {
+		return []string{}, ""
+	}
+	allowed := make([]string, 0, min(len(efforts)+1, provider.MaxRuntimeModelReasoningEfforts))
+	allowed = append(allowed, "none")
+	hasExplicitNone := false
+	for _, raw := range efforts {
+		token := strings.ToLower(strings.TrimSpace(raw))
+		if token == "off" {
+			token = "none"
+		}
+		if token == "none" {
+			hasExplicitNone = true
+			continue
+		}
+		if !provider.ValidRuntimeReasoningEffort(token) || slices.Contains(allowed, token) {
+			continue
+		}
+		allowed = append(allowed, token)
+		if len(allowed) == provider.MaxRuntimeModelReasoningEfforts {
+			break
+		}
+	}
+	if len(allowed) == 1 && !hasExplicitNone {
+		return []string{}, ""
+	}
+	return allowed, native.NormalizeReasoningEffort("medium", allowed, "")
 }
 
 // remember records the entry Pi gives each library model it lists, forgets

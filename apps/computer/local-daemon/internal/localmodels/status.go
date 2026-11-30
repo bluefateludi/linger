@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
@@ -78,11 +79,13 @@ func unavailable(code, detail string, now time.Time) wire.LocalModelsSnapshot {
 }
 
 // libraryModel decodes one localmodels.library-status/v1 model row while
-// keeping storage raw so negative or malformed storage payloads sanitize
-// leniently instead of failing the whole snapshot decode.
+// keeping storage and reasoning_efforts raw so negative or malformed payloads
+// sanitize leniently instead of failing the whole snapshot decode, and
+// Daemon-only metadata stays off the wire LocalModel schema.
 type libraryModel struct {
 	wire.LocalModel
-	Storage json.RawMessage `json:"storage"`
+	Storage          json.RawMessage `json:"storage"`
+	ReasoningEfforts json.RawMessage `json:"reasoning_efforts"`
 }
 
 // libraryStatus is localmodels.library-status/v1. Its host and model entries
@@ -108,15 +111,24 @@ type libraryStatus struct {
 // extensible display/diagnostic enums degrade forward-compatibly so a newer
 // localmodels catalog or diagnostic release never bricks the entire library.
 func mapStatus(encoded []byte, now time.Time) (wire.LocalModelsSnapshot, error) {
+	snapshot, _, err := mapStatusWithMetadata(encoded, now)
+	return snapshot, err
+}
+
+// mapStatusWithMetadata decodes library-status/v1 into the wire snapshot plus
+// Daemon-only per-model reasoning_efforts keyed by local model ID. Keeping
+// reasoning_efforts off wire.LocalModel preserves strict wire compatibility
+// with older Agent Services.
+func mapStatusWithMetadata(encoded []byte, now time.Time) (wire.LocalModelsSnapshot, map[string][]string, error) {
 	var status libraryStatus
 	if err := json.Unmarshal(encoded, &status); err != nil {
-		return wire.LocalModelsSnapshot{}, fmt.Errorf("decode library status: %w", err)
+		return wire.LocalModelsSnapshot{}, nil, fmt.Errorf("decode library status: %w", err)
 	}
 	if status.Schema != statusSchema {
-		return wire.LocalModelsSnapshot{}, fmt.Errorf("library status schema is %q", status.Schema)
+		return wire.LocalModelsSnapshot{}, nil, fmt.Errorf("library status schema is %q", status.Schema)
 	}
 	if status.Host == nil {
-		return wire.LocalModelsSnapshot{}, errors.New("library status has no host")
+		return wire.LocalModelsSnapshot{}, nil, errors.New("library status has no host")
 	}
 	host := *status.Host
 	// The tool reports the machine's own architecture name; the wire knows two.
@@ -127,7 +139,7 @@ func mapStatus(encoded []byte, now time.Time) (wire.LocalModelsSnapshot, error) 
 		host.Arch = "arm64"
 	}
 	if !slices.Contains([]string{"linux", "darwin", "windows"}, host.Platform) || (host.Arch != "x86_64" && host.Arch != "arm64") {
-		return wire.LocalModelsSnapshot{}, fmt.Errorf("library status host %s/%s is outside the contract", status.Host.Platform, status.Host.Arch)
+		return wire.LocalModelsSnapshot{}, nil, fmt.Errorf("library status host %s/%s is outside the contract", status.Host.Platform, status.Host.Arch)
 	}
 	host.OsLabel, host.EngineLabel = clip(host.OsLabel, 200), clip(host.EngineLabel, 200)
 	host.ModelsDir = clip(strings.TrimSpace(host.ModelsDir), 4096)
@@ -146,7 +158,7 @@ func mapStatus(encoded []byte, now time.Time) (wire.LocalModelsSnapshot, error) 
 	for _, pool := range status.Pools {
 		kind, index, err := poolKind(pool.ID)
 		if err != nil {
-			return wire.LocalModelsSnapshot{}, err
+			return wire.LocalModelsSnapshot{}, nil, err
 		}
 		holders := pool.Holders
 		if holders == nil {
@@ -178,12 +190,13 @@ func mapStatus(encoded []byte, now time.Time) (wire.LocalModelsSnapshot, error) 
 			Holders: holders, ExternalHolders: externalHolders,
 		})
 	}
+	reasoningEfforts := make(map[string][]string)
 	for _, rawModel := range status.Models {
 		model := rawModel.LocalModel
 		model.Storage = sanitizeStorage(rawModel.Storage, model.State)
 		sanitizeModel(&model)
 		if err := checkModel(model); err != nil {
-			return wire.LocalModelsSnapshot{}, err
+			return wire.LocalModelsSnapshot{}, nil, err
 		}
 		model.Description = clip(model.Description, 2000)
 		// Only a loaded model answers at an endpoint; Agents reach it through
@@ -197,9 +210,41 @@ func mapStatus(encoded []byte, now time.Time) (wire.LocalModelsSnapshot, error) 
 		if model.Error != nil {
 			model.Error.Detail = clip(model.Error.Detail, 4000)
 		}
+		if efforts := sanitizeReasoningEfforts(rawModel.ReasoningEfforts); len(efforts) > 0 {
+			reasoningEfforts[model.ID] = efforts
+		}
 		snapshot.Models = append(snapshot.Models, model)
 	}
-	return snapshot, nil
+	return snapshot, reasoningEfforts, nil
+}
+
+func sanitizeReasoningEfforts(raw json.RawMessage) []string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var values []string
+	if err := json.Unmarshal(trimmed, &values); err != nil || len(values) == 0 {
+		return nil
+	}
+	cleaned := make([]string, 0, min(len(values), provider.MaxRuntimeModelReasoningEfforts))
+	for _, value := range values {
+		token := strings.ToLower(strings.TrimSpace(value))
+		if token == "off" {
+			token = "none"
+		}
+		if !provider.ValidRuntimeReasoningEffort(token) || slices.Contains(cleaned, token) {
+			continue
+		}
+		cleaned = append(cleaned, token)
+		if len(cleaned) == provider.MaxRuntimeModelReasoningEfforts {
+			break
+		}
+	}
+	if len(cleaned) == 0 {
+		return nil
+	}
+	return cleaned
 }
 
 func sanitizeStorage(raw json.RawMessage, state string) *wire.LocalModelStorage {
