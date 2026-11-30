@@ -106,7 +106,7 @@ func (d *Daemon) finishOperation(ctx context.Context, command protocol.Command, 
 		"provider", spec.Provider, "status", terminalType, "provider_status", result.Status,
 		"scheduler_yield_requested", yieldRequested, "failure_code", result.FailureCode,
 		"error", receiptReason(redact.Text(result.Error)))
-	includeDetail := d.runtimeFailureDetail.Load()
+	includeDetail := d.runtimeFailureDetail.Load() || (active != nil && active.runtimeFailureDetail)
 	antigravityProvider := d.antigravityUsageProvider.Load()
 	payload := terminalPayloadFor(spec, result, includeDetail, antigravityProvider)
 	if terminalType == protocol.EventOperationCancelled {

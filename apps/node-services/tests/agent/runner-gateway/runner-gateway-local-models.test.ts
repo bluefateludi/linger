@@ -207,6 +207,7 @@ describe("Runner Gateway local models", () => {
         "local_models_concurrency_probe",
         "local_voice_asr",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -231,6 +232,7 @@ describe("Runner Gateway local models", () => {
         "local_models_concurrency_probe",
         "local_voice_asr",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -254,6 +256,7 @@ describe("Runner Gateway local models", () => {
         "local_models_engine",
         "local_models_concurrency_probe",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -277,6 +280,7 @@ describe("Runner Gateway local models", () => {
         "local_models_engine",
         "local_models_concurrency_probe",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -299,6 +303,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_outcomes",
         "local_models_engine",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -321,6 +326,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_outcomes",
         "local_models_engine",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -343,6 +349,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_outcomes",
         "local_models_engine",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -364,6 +371,7 @@ describe("Runner Gateway local models", () => {
         "local_models_diagnostics",
         "model_invoke_outcomes",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -384,6 +392,7 @@ describe("Runner Gateway local models", () => {
         "byok_endpoint",
         "local_models_diagnostics",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -404,6 +413,7 @@ describe("Runner Gateway local models", () => {
         "byok_endpoint",
         "local_models_diagnostics",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -423,6 +433,7 @@ describe("Runner Gateway local models", () => {
         "local_models",
         "byok_endpoint",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -442,6 +453,7 @@ describe("Runner Gateway local models", () => {
         "local_models",
         "byok_endpoint",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -460,6 +472,7 @@ describe("Runner Gateway local models", () => {
       [
         "local_models",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -478,6 +491,7 @@ describe("Runner Gateway local models", () => {
       [
         "local_models",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -1279,6 +1293,51 @@ describe("runner.local_models concurrency probing and ModelQueue wiring", () => 
       expect(parsed.error.failure).toEqual({
         code: "model_gateway_unavailable",
         runtime_type: "codex",
+      });
+    }
+  });
+
+  it("accepts an operation.failed frame carrying local_model_no_room", () => {
+    const parsed = parseDaemonToAgentEnvelope({
+      type: "operation.failed",
+      protocol_version: "2",
+      host_access: "trusted",
+      runner_id: target.computerId,
+      tenant_id: target.tenantId,
+      agent_id: "agent-1",
+      registration_id: "reg-1",
+      assignment_revision: 1,
+      operation_id: "op-1",
+      connection_epoch: 1,
+      runner_revision: 1,
+      generation: 1,
+      execution_lease_id: "lease-1",
+      workspace_grant_id: "grant-1",
+      runtime_type: "pi",
+      execution_context_key: "context-1",
+      runtime_instance_id: "runtime-1",
+      context_view_ref: { view_digest: "a".repeat(64) },
+      seq: 1,
+      stage: "runtime_execution",
+      error: {
+        code: "RUNTIME_EXECUTION_FAILED",
+        message: "Runtime execution failed",
+        retryable: false,
+        failure: {
+          code: "local_model_no_room",
+          runtime_type: "pi",
+          detail:
+            "local model qwen3-4b:Q4_K_M could not be loaded on this Computer (LOAD_NO_ROOM)",
+        },
+      },
+    });
+    expect(parsed.type).toBe("operation.failed");
+    if (parsed.type === "operation.failed") {
+      expect(parsed.error.failure).toEqual({
+        code: "local_model_no_room",
+        runtime_type: "pi",
+        detail:
+          "local model qwen3-4b:Q4_K_M could not be loaded on this Computer (LOAD_NO_ROOM)",
       });
     }
   });

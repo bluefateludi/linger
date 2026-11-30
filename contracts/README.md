@@ -119,11 +119,15 @@ Progress and outcomes travel back only as snapshots:
    features); otherwise the Daemon strips it. `[]` means localmodels found no
    closeable app, while an absent field means not reported.
    `service_features` also declares `local_model_unavailable`,
-   `model_gateway_unavailable`, `dynamic_reasoning_efforts`, and
-   `antigravity_usage_provider` to every Computer that receives the field: a
-   Daemon ignores a feature it does not know, one that knows
-   `local_model_unavailable` reports a Pi Run whose local model it could not
-   load with that Run failure code instead of `model_unavailable`, one that
+   `local_model_no_room`, `model_gateway_unavailable`,
+   `dynamic_reasoning_efforts`, and `antigravity_usage_provider` to every
+   Computer that receives the field: a Daemon ignores a feature it does not
+   know, one that knows `local_model_no_room` reports a Pi Run whose local
+   model load was refused for insufficient memory (`LOAD_NO_ROOM`) with
+   `local_model_no_room` (falling back to `local_model_unavailable` or
+   `model_unavailable` for older Agent Services), one that knows
+   `local_model_unavailable` reports any other Pi Run whose local model it
+   could not load with that Run failure code instead of `model_unavailable`, one that
    knows `model_gateway_unavailable` reports a Run whose local model gateway it
    could not start or reach with `model_gateway_unavailable` instead of
    `execution_failed`, one that knows `dynamic_reasoning_efforts` publishes
