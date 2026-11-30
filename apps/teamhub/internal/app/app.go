@@ -173,6 +173,7 @@ type App struct {
 	collaboration                  *collaboration.Service
 	sessions                       *account.Sessions
 	agents                         *agentregistry.Service
+	agentSkills                    agentOwnSkillService
 	agentMessages                  *agentmessages.Service
 	canvas                         *agentconnectedapps.Canvas
 	mailCanvas                     *mailcanvas.Service
