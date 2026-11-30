@@ -2013,6 +2013,137 @@ describe("EditAgentRuntimeDialog", () => {
       });
     },
   );
+
+  it("scopes recheck and local-action errors to computer and model, and hides the Pi panel on non-Pi runtimes", async () => {
+    const piModels = [
+      { id: "localmodels-library/loaded-20b", label: "Loaded 20B" },
+      { id: "localmodels-library/standby-12b", label: "Standby 12B" },
+    ];
+    const oldComputer = localComputer("computer-old", "Studio Mac", "online");
+    oldComputer.runtimes = [
+      ...oldComputer.runtimes,
+      { models: piModels, status: "ready", type: "pi" },
+    ];
+    const newComputer = localComputer("computer-new", "Office Mac", "online");
+    newComputer.runtimes = [
+      ...newComputer.runtimes,
+      { models: piModels, status: "ready", type: "pi" },
+    ];
+    const registration = localPiAgent("localmodels-library/loaded-20b");
+    const tightView = (computerId: string, displayName: string) => ({
+      available: true,
+      computer: {
+        computer_id: computerId,
+        display_name: displayName,
+        status: "online",
+      },
+      models: [
+        localModelRow({
+          id: "loaded-20b:Q4_K_M",
+          memory_bytes: 20 * 1024 ** 3,
+          name: "Loaded 20B",
+          pi_model: "localmodels-library/loaded-20b",
+          pool: "gpu:0",
+          state: "loaded",
+        }),
+        localModelRow({
+          id: "standby-12b:Q4_K_M",
+          memory_bytes: 12 * 1024 ** 3,
+          name: "Standby 12B",
+          pi_model: "localmodels-library/standby-12b",
+          pool: "gpu:0",
+          state: "idle",
+        }),
+      ],
+      pools: [
+        {
+          gpu_index: 0,
+          holders: [
+            {
+              bytes: 20 * 1024 ** 3,
+              id: "loaded-20b:Q4_K_M",
+              kind: "model",
+              name: "Loaded 20B",
+            },
+          ],
+          id: "gpu:0",
+          kind: "gpu",
+          total_bytes: 24 * 1024 ** 3,
+          used_bytes: 20 * 1024 ** 3,
+        },
+      ],
+      viewer_is_owner: true,
+    });
+    const api = {
+      GET: vi.fn(
+        (
+          _path: string,
+          init?: { params?: { path?: { computerId?: string } } },
+        ) => {
+          const id = init?.params?.path?.computerId ?? "computer-old";
+          return Promise.resolve({
+            data: tightView(
+              id,
+              id === "computer-new" ? "Office Mac" : "Studio Mac",
+            ),
+            response: new Response(null, { status: 200 }),
+          });
+        },
+      ),
+      POST: vi.fn((path: string) => {
+        if (path.endsWith("/local-models")) {
+          return Promise.reject(new Error("Memory probe timed out"));
+        }
+        return Promise.reject(new Error("Load refused on Studio Mac"));
+      }),
+    };
+    renderDialog({
+      api,
+      computersOverride: { items: [oldComputer, newComputer] },
+      field: "computer",
+      onSave: vi.fn(),
+      registration,
+    });
+
+    await waitFor(() =>
+      expect(setting("Model")).toHaveTextContent(/Loaded 20B.*Loaded/),
+    );
+    await choose("Model", "Standby 12B", "Standby");
+    fireEvent.click(screen.getByRole("button", { name: "Recheck memory" }));
+    expect(await screen.findByText("Memory probe timed out")).toBeVisible();
+
+    // Switching to a non-Pi runtime hides the Pi status panel and its recheck error.
+    await choose("Runtime", "Codex", "Ready");
+    expect(screen.queryByText("Memory probe timed out")).toBeNull();
+
+    // Switching back to Pi does not resurrect the stale recheck error.
+    await choose("Runtime", "Pi", "Ready");
+    await waitFor(() =>
+      expect(setting("Model")).toHaveTextContent(/Loaded 20B.*Loaded/),
+    );
+    await choose("Model", "Standby 12B", "Standby");
+    expect(screen.queryByText("Memory probe timed out")).toBeNull();
+
+    // A local-action error and custom unload selection on computer-old do not leak to computer-new with the same model ID.
+    const checkbox = screen.getByRole("checkbox", { name: /Loaded 20B/ });
+    expect(checkbox).toBeChecked();
+    fireEvent.click(checkbox);
+    expect(checkbox).not.toBeChecked();
+    fireEvent.click(checkbox);
+    fireEvent.click(screen.getByRole("button", { name: "Unload & switch" }));
+    expect(await screen.findByText("Load refused on Studio Mac")).toBeVisible();
+    fireEvent.click(checkbox);
+    expect(checkbox).not.toBeChecked();
+
+    await choose("Computer", "Office Mac", "Online");
+    await choose("Runtime", "Pi", "Ready");
+    await waitFor(() =>
+      expect(setting("Model")).toHaveTextContent(/Loaded 20B.*Loaded/),
+    );
+    await choose("Model", "Standby 12B", "Standby");
+    expect(screen.queryByText("Load refused on Studio Mac")).toBeNull();
+    expect(screen.getByRole("checkbox", { name: /Loaded 20B/ })).toBeChecked();
+  });
 });
 
 const settingNames = {

@@ -412,6 +412,95 @@ describe("Direct Agent runtime settings", () => {
     },
   );
 
+  it("suppresses stale readiness indicators when the local computer is offline", async () => {
+    const piAgent: TeamHubTenantAgent = {
+      ...localAgent(),
+      runtime: {
+        model: "localmodels-library/qwen3-coder-30b",
+        placement: {
+          computer_id: "computer-1",
+          runtime_type: "pi",
+          type: "local",
+          workspace_grant_id: "grant-1",
+        },
+      },
+    };
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
+      items: [
+        {
+          computer_id: "computer-1",
+          display_name: "Computer",
+          runtimes: [
+            {
+              models: [
+                {
+                  id: "localmodels-library/qwen3-coder-30b",
+                  label: "Qwen3 Coder 30B",
+                },
+              ],
+              status: "ready",
+              type: "pi",
+            },
+          ],
+          status: "offline",
+          workspace_grants: [
+            {
+              grant_id: "grant-1",
+              label: "Workspace",
+              mode: "workspace-write",
+            },
+          ],
+        },
+      ],
+    }));
+    const baseView = labView();
+    const localModelsHandler = vi.fn(() => ({
+      ...baseView,
+      computer: {
+        ...baseView.computer,
+        computer_id: "computer-1",
+        status: "offline" as const,
+      },
+      models: baseView.models.map((item) =>
+        item.model.pi_model === "localmodels-library/qwen3-coder-30b"
+          ? { ...item, model: { ...item.model, state: "loading" as const } }
+          : item,
+      ),
+    }));
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models",
+      localModelsHandler,
+    );
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider
+          client={
+            new QueryClient({
+              defaultOptions: { queries: { retry: false } },
+            })
+          }
+        >
+          <DirectAgentModelSwitch
+            client={runtime.client}
+            currentActorId="actor-jenny"
+            registration={piAgent}
+            tenantId="tenant-northstar"
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    const trigger = await screen.findByRole("button", {
+      name: "Qwen3 Coder 30B",
+    });
+    await waitFor(() => expect(localModelsHandler).toHaveBeenCalled());
+    expect(trigger.querySelector("[data-local-model-status]")).toBeNull();
+    expect(trigger).not.toHaveAttribute("title");
+  });
+
   it("unloads loaded model and switches Pi agent end to end, and refuses without PATCH on 409", async () => {
     const piAgent: TeamHubTenantAgent = {
       ...localAgent(),

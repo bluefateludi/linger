@@ -100,13 +100,16 @@ export function QuickCreateLocalAgentDialog({
   const [target, setTarget] = useState<LocalAgentTarget>();
   const [unloadSelection, setUnloadSelection] = useState<{
     ids: string[];
-    modelId: string;
+    scopeKey: string;
   } | null>(null);
   const [localActionError, setLocalActionError] = useState<{
     message: string;
-    modelId: string;
+    scopeKey: string;
   } | null>(null);
-  const [recheckError, setRecheckError] = useState<string>();
+  const [recheckError, setRecheckError] = useState<{
+    message: string;
+    scopeKey: string;
+  } | null>(null);
   const desktop = useDesktopComputer();
   const cliInstallAvailable = useCliInstallAvailable();
   const desktopComputerId = desktop?.status?.computerId;
@@ -256,6 +259,10 @@ export function QuickCreateLocalAgentDialog({
     selectedRuntime?.type === "pi" && selectedModel
       ? localModelsByPiModel.get(selectedModel.id)
       : undefined;
+  const localModelScopeKey =
+    selectedRuntime?.type === "pi" && selectedComputerId && selectedLocalEntry
+      ? `${selectedComputerId}:${selectedLocalEntry.model.id}`
+      : undefined;
   const localActionState =
     selectedRuntime?.type === "pi" && selectedModel
       ? resolvePiLocalModelActionState({
@@ -267,16 +274,16 @@ export function QuickCreateLocalAgentDialog({
   const makeRoomCheck =
     localActionState.kind === "make_room" ? localActionState.check : undefined;
   const effectiveUnloadIds = useMemo(() => {
-    if (!makeRoomCheck || !selectedLocalEntry) return [];
+    if (!makeRoomCheck || !localModelScopeKey) return [];
     const loadedIds = new Set(
       makeRoomCheck.loaded.map((item) => item.model.id),
     );
     const raw =
-      unloadSelection && unloadSelection.modelId === selectedLocalEntry.model.id
+      unloadSelection && unloadSelection.scopeKey === localModelScopeKey
         ? unloadSelection.ids
         : makeRoomSelection(makeRoomCheck);
     return raw.filter((id) => loadedIds.has(id));
-  }, [makeRoomCheck, selectedLocalEntry, unloadSelection]);
+  }, [localModelScopeKey, makeRoomCheck, unloadSelection]);
   const makeRoomEnough = makeRoomCheck
     ? makeRoomCheck.needBytes <= makeRoomCheck.pool.total_bytes &&
       makesRoom(makeRoomCheck, new Set(effectiveUnloadIds))
@@ -286,6 +293,7 @@ export function QuickCreateLocalAgentDialog({
       computerId: string;
       modelId: string;
       nextTarget: LocalAgentTarget;
+      scopeKey: string;
       unloadFirst?: string[];
     }) => {
       await actOnLocalComputerModel(client, tenantId, input.computerId, {
@@ -298,7 +306,7 @@ export function QuickCreateLocalAgentDialog({
     onError: (cause, input) => {
       setLocalActionError({
         message: formatLocalModelActionError(cause, t),
-        modelId: input.modelId,
+        scopeKey: input.scopeKey,
       });
       if (
         cause instanceof TeamHubError &&
@@ -313,7 +321,7 @@ export function QuickCreateLocalAgentDialog({
     },
     onMutate: () => {
       setLocalActionError(null);
-      setRecheckError(undefined);
+      setRecheckError(null);
     },
     onSuccess: (input) => {
       void queryClient.invalidateQueries({
@@ -323,33 +331,38 @@ export function QuickCreateLocalAgentDialog({
     },
   });
   const recheckMutation = useMutation({
-    mutationFn: async (targetComputerId: string) => {
-      await refreshLocalComputerModels(client, tenantId, targetComputerId);
-      return targetComputerId;
+    mutationFn: async (input: { computerId: string; scopeKey: string }) => {
+      await refreshLocalComputerModels(client, tenantId, input.computerId);
+      return input;
     },
-    onError: (cause, targetComputerId) => {
-      setRecheckError(formatLocalModelActionError(cause, t));
+    onError: (cause, input) => {
+      setRecheckError({
+        message: formatLocalModelActionError(cause, t),
+        scopeKey: input.scopeKey,
+      });
       if (
         cause instanceof TeamHubError &&
         cause.code === "LOCAL_COMPUTER_OFFLINE"
       ) {
-        void invalidateOfflineComputer(queryClient, tenantId, targetComputerId);
+        void invalidateOfflineComputer(queryClient, tenantId, input.computerId);
       }
     },
     onMutate: () => {
-      setRecheckError(undefined);
+      setRecheckError(null);
     },
-    onSuccess: (targetComputerId) => {
+    onSuccess: (input) => {
       void queryClient.invalidateQueries({
-        queryKey: localModelsQueryKey(tenantId, targetComputerId),
+        queryKey: localModelsQueryKey(tenantId, input.computerId),
       });
     },
   });
   const activeLocalActionError =
-    selectedLocalEntry &&
-    localActionError &&
-    localActionError.modelId === selectedLocalEntry.model.id
+    localModelScopeKey && localActionError?.scopeKey === localModelScopeKey
       ? localActionError.message
+      : undefined;
+  const activeRecheckError =
+    localModelScopeKey && recheckError?.scopeKey === localModelScopeKey
+      ? recheckError.message
       : undefined;
   const createLabel =
     localActionState.kind === "load"
@@ -358,7 +371,13 @@ export function QuickCreateLocalAgentDialog({
         ? t(createAgentMessages.unloadAndCreate)
         : t(createAgentMessages.create);
 
+  function clearLocalModelFeedback() {
+    setLocalActionError(null);
+    setRecheckError(null);
+  }
+
   function selectComputer(value: string) {
+    clearLocalModelFeedback();
     setComputerId(value);
     setRuntimeType(undefined);
     setModelId("");
@@ -395,13 +414,16 @@ export function QuickCreateLocalAgentDialog({
 
   return (
     <ModalDialog
-      onClose={onClose}
+      onClose={() => {
+        if (!loadMutation.isPending) onClose();
+      }}
       size="md"
       title={t(createAgentMessages.title)}
       footer={
         !pending ? (
           <>
             <Button
+              disabled={loadMutation.isPending}
               onClick={connection ? () => setConnection(undefined) : onClose}
             >
               {t(
@@ -452,6 +474,7 @@ export function QuickCreateLocalAgentDialog({
                       computerId: selectedComputer.computer_id,
                       modelId: localActionState.entry.model.id,
                       nextTarget,
+                      scopeKey: `${selectedComputer.computer_id}:${localActionState.entry.model.id}`,
                       unloadFirst:
                         localActionState.kind === "make_room"
                           ? effectiveUnloadIds
@@ -522,6 +545,7 @@ export function QuickCreateLocalAgentDialog({
           <>
             <SettingSelect
               aria-label={t(createAgentMessages.computer)}
+              disabled={loadMutation.isPending}
               label={t(createAgentMessages.computer)}
               onValueChange={selectComputer}
               placeholder={t(createAgentMessages.selectComputer)}
@@ -549,7 +573,8 @@ export function QuickCreateLocalAgentDialog({
               // Starts where the value's text does.
               <p className="pb-1 pl-[calc(7rem+1.5rem+1px)] text-xs">
                 <button
-                  className="inline-flex items-center gap-1 rounded-sm text-app-info hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="inline-flex items-center gap-1 rounded-sm text-app-info hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+                  disabled={loadMutation.isPending}
                   onClick={() =>
                     setConnection({
                       knownIds: new Set(
@@ -570,9 +595,12 @@ export function QuickCreateLocalAgentDialog({
               <>
                 <SettingSelect
                   aria-label={t(createAgentMessages.runtime)}
-                  disabled={!selectedComputer.runtimes.length}
+                  disabled={
+                    !selectedComputer.runtimes.length || loadMutation.isPending
+                  }
                   label={t(createAgentMessages.runtime)}
                   onValueChange={(value) => {
+                    clearLocalModelFeedback();
                     setRuntimeType(value as TeamHubLocalRuntimeType);
                     setModelId("");
                     setEffort(undefined);
@@ -616,6 +644,7 @@ export function QuickCreateLocalAgentDialog({
                   disabled={!modelOptions.length || loadMutation.isPending}
                   label={t(createAgentMessages.model)}
                   onValueChange={(value) => {
+                    clearLocalModelFeedback();
                     setModelId(value);
                     setEffort(undefined);
                   }}
@@ -684,11 +713,17 @@ export function QuickCreateLocalAgentDialog({
                       computerName={selectedComputer.display_name}
                       disabled={loadMutation.isPending}
                       modelsLink={modelsLink}
-                      onRecheck={() =>
-                        recheckMutation.mutate(selectedComputer.computer_id)
+                      onRecheck={
+                        localModelScopeKey
+                          ? () =>
+                              recheckMutation.mutate({
+                                computerId: selectedComputer.computer_id,
+                                scopeKey: localModelScopeKey,
+                              })
+                          : undefined
                       }
                       onToggleUnload={
-                        selectedLocalEntry
+                        localModelScopeKey
                           ? (unloadModelId, checked) =>
                               setUnloadSelection({
                                 ids: checked
@@ -696,11 +731,11 @@ export function QuickCreateLocalAgentDialog({
                                   : effectiveUnloadIds.filter(
                                       (id) => id !== unloadModelId,
                                     ),
-                                modelId: selectedLocalEntry.model.id,
+                                scopeKey: localModelScopeKey,
                               })
                           : undefined
                       }
-                      recheckError={recheckError}
+                      recheckError={activeRecheckError}
                       rechecking={recheckMutation.isPending}
                       selectedUnloadIds={effectiveUnloadIds}
                       view={localModels.data}

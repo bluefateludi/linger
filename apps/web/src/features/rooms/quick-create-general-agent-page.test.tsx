@@ -1292,6 +1292,184 @@ describe("quick Local Agent creation", () => {
     });
   });
 
+  it("locks Quick Create controls and closing while loading a local model, and scopes recheck errors", async () => {
+    const runtime = await testRuntime();
+    const computer = runtime.seed.localComputers[0]!;
+    runtime.seed.localComputers = [
+      {
+        ...computer,
+        runtimes: [
+          {
+            models: [{ id: "codex-default", label: "Codex default" }],
+            status: "ready",
+            type: "codex",
+          },
+          {
+            models: [
+              {
+                id: "localmodels-library/loaded-20b",
+                label: "Loaded 20B",
+              },
+              {
+                id: "localmodels-library/spark-x2.6-4b",
+                label: "Spark X2.6 4B",
+              },
+            ],
+            status: "ready",
+            type: "pi",
+          },
+        ],
+      },
+    ];
+    let resolveLoad!: (value: { outcome: string }) => void;
+    const loadPending = new Promise<{ outcome: string }>((resolve) => {
+      resolveLoad = resolve;
+    });
+    runtime.server.on(
+      "POST",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models",
+      () =>
+        teamHubErrorResponse(
+          503,
+          "LOCAL_COMPUTER_UNAVAILABLE",
+          "Recheck failed",
+        ),
+    );
+    runtime.server.on(
+      "POST",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/{modelId}/actions",
+      () => loadPending,
+    );
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models",
+      () => ({
+        available: true,
+        computer: {
+          computer_id: computer.computer_id,
+          display_name: computer.display_name,
+          status: "online",
+        },
+        models: [
+          {
+            model: {
+              availability: { downloadable: true },
+              context_tokens: 32_768,
+              description: "",
+              download_bytes: 16 * 1024 ** 3,
+              fit: "gpu",
+              id: "loaded-20b:Q4_K_M",
+              memory_bytes: 20 * 1024 ** 3,
+              name: "Loaded 20B",
+              pi_model: "localmodels-library/loaded-20b",
+              pool: "gpu:0",
+              quant: "Q4_K_M",
+              recommended: false,
+              state: "loaded",
+              vision: false,
+            },
+            used_by: [],
+          },
+          {
+            model: {
+              availability: { downloadable: true },
+              context_tokens: 32_768,
+              description: "",
+              download_bytes: 5 * 1024 ** 3,
+              fit: "gpu",
+              id: "spark-x2.6-4b:Q8_0",
+              memory_bytes: 12 * 1024 ** 3,
+              name: "Spark X2.6 4B",
+              pi_model: "localmodels-library/spark-x2.6-4b",
+              pool: "gpu:0",
+              quant: "Q8_0",
+              recommended: false,
+              state: "idle",
+              vision: false,
+            },
+            used_by: [],
+          },
+        ],
+        pools: [
+          {
+            gpu_index: 0,
+            holders: [
+              {
+                bytes: 20 * 1024 ** 3,
+                id: "loaded-20b:Q4_K_M",
+                kind: "model",
+                name: "Loaded 20B",
+              },
+            ],
+            id: "gpu:0",
+            kind: "gpu",
+            total_bytes: 24 * 1024 ** 3,
+            used_bytes: 20 * 1024 ** 3,
+          },
+        ],
+        viewer_is_owner: true,
+      }),
+    );
+
+    const onClose = vi.fn();
+    const router = createMemoryRouter(
+      [
+        {
+          element: (
+            <QuickCreateLocalAgentDialog
+              tenantId="tenant-northstar"
+              onClose={onClose}
+            />
+          ),
+          path: "/create-agent",
+        },
+        {
+          element: <p>Agent chat ready</p>,
+          path: "/t/:tenantId/rooms/:roomId/chat",
+        },
+      ],
+      { initialEntries: ["/create-agent"] },
+    );
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <RouterProvider router={router} />
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    await choose("Runtime", "Pi", "Ready");
+    await waitFor(() =>
+      expect(setting("Model")).toHaveTextContent(/Loaded 20B.*Loaded/),
+    );
+    await choose("Model", "Spark X2.6 4B", "Standby");
+
+    // Failed recheck error clears when switching models.
+    fireEvent.click(screen.getByRole("button", { name: "Recheck memory" }));
+    expect(await screen.findByRole("alert")).toBeVisible();
+    await choose("Model", "Loaded 20B", "Loaded");
+    expect(screen.queryByRole("alert")).toBeNull();
+    await choose("Model", "Spark X2.6 4B", "Standby");
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // While loadMutation is in flight, closing and all pickers/buttons are locked.
+    fireEvent.click(screen.getByRole("button", { name: "Unload & create" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled(),
+    );
+    expect(setting("Local Computer")).toBeDisabled();
+    expect(setting("Runtime")).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Connect new computer" }),
+    ).toBeDisabled();
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(onClose).not.toHaveBeenCalled();
+
+    resolveLoad({ outcome: "accepted" });
+    await screen.findByText("Agent chat ready");
+  });
+
   describe("in the desktop app", () => {
     afterEach(() => {
       delete (window as { lingerDesktop?: unknown }).lingerDesktop;

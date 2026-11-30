@@ -31,9 +31,9 @@ export function localModelReadinessRank(
 }
 
 /**
- * Indexes downloadable/installed local models by their `pi_model` catalog ID,
- * skipping stopped partial downloads and preferring the readiest row if a
- * snapshot ever names the same `pi_model` twice.
+ * Indexes installed local models by their `pi_model` catalog ID, skipping
+ * absent, in-progress, and stopped partial downloads and preferring the
+ * readiest row if a snapshot ever names the same `pi_model` twice.
  */
 export function indexLocalModelsByPiModel(
   view: LocalModelsView | undefined,
@@ -44,7 +44,13 @@ export function indexLocalModelsByPiModel(
     const piModel = item.model.pi_model;
     if (!piModel || downloadStopped(item.model)) continue;
     const status = modelStatus(item.model);
-    if (status === "available" || status === "unavailable") continue;
+    if (
+      status === "available" ||
+      status === "downloading" ||
+      status === "unavailable"
+    ) {
+      continue;
+    }
     const entry: ModelEntry = { ...item, status };
     const previous = index.get(piModel);
     if (

@@ -62,11 +62,13 @@ function RuntimeSettingsEntry({ client, registration, tenantId, busy }: Props) {
     ...localModelsQueryOptions(client, tenantId, piComputerId ?? ""),
     enabled: Boolean(piComputerId),
   });
-  const boundLocalEntry = piComputerId
-    ? indexLocalModelsByPiModel(localModels.data).get(
-        registration.runtime.model,
-      )
-    : undefined;
+  const computerOnline = localModels.data?.computer.status !== "offline";
+  const boundLocalEntry =
+    piComputerId && computerOnline
+      ? indexLocalModelsByPiModel(localModels.data).get(
+          registration.runtime.model,
+        )
+      : undefined;
   const triggerReadiness =
     boundLocalEntry &&
     (boundLocalEntry.status === "loading" ||

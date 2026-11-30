@@ -117,13 +117,16 @@ export function EditAgentRuntimeDialog({
   const queryClient = useQueryClient();
   const [unloadSelection, setUnloadSelection] = useState<{
     ids: string[];
-    modelId: string;
+    scopeKey: string;
   } | null>(null);
   const [localActionError, setLocalActionError] = useState<{
     message: string;
-    modelId: string;
+    scopeKey: string;
   } | null>(null);
-  const [recheckError, setRecheckError] = useState<string>();
+  const [recheckError, setRecheckError] = useState<{
+    message: string;
+    scopeKey: string;
+  } | null>(null);
   const computers = useQuery({
     queryFn: () => client.listTenantLocalComputers(tenantId),
     queryKey: localComputersQueryKey(tenantId),
@@ -170,6 +173,10 @@ export function EditAgentRuntimeDialog({
     selection.runtimeType === "pi" && model
       ? localModelsByPiModel.get(model)
       : undefined;
+  const localModelScopeKey =
+    selection.runtimeType === "pi" && selection.computerId && selectedLocalEntry
+      ? `${selection.computerId}:${selectedLocalEntry.model.id}`
+      : undefined;
   const localActionState =
     selection.runtimeType === "pi" && modelIsAvailable && localReady
       ? resolvePiLocalModelActionState({
@@ -181,16 +188,16 @@ export function EditAgentRuntimeDialog({
   const makeRoomCheck =
     localActionState.kind === "make_room" ? localActionState.check : undefined;
   const effectiveUnloadIds = useMemo(() => {
-    if (!makeRoomCheck || !selectedLocalEntry) return [];
+    if (!makeRoomCheck || !localModelScopeKey) return [];
     const loadedIds = new Set(
       makeRoomCheck.loaded.map((item) => item.model.id),
     );
     const raw =
-      unloadSelection && unloadSelection.modelId === selectedLocalEntry.model.id
+      unloadSelection && unloadSelection.scopeKey === localModelScopeKey
         ? unloadSelection.ids
         : makeRoomSelection(makeRoomCheck);
     return raw.filter((id) => loadedIds.has(id));
-  }, [makeRoomCheck, selectedLocalEntry, unloadSelection]);
+  }, [localModelScopeKey, makeRoomCheck, unloadSelection]);
   const makeRoomEnough = makeRoomCheck
     ? makeRoomCheck.needBytes <= makeRoomCheck.pool.total_bytes &&
       makesRoom(makeRoomCheck, new Set(effectiveUnloadIds))
@@ -200,6 +207,7 @@ export function EditAgentRuntimeDialog({
       computerId: string;
       modelId: string;
       runtime: Runtime;
+      scopeKey: string;
       unloadFirst?: string[];
     }) => {
       if (!client.api) {
@@ -220,7 +228,7 @@ export function EditAgentRuntimeDialog({
     onError: (cause, input) => {
       setLocalActionError({
         message: formatLocalModelActionError(cause, t),
-        modelId: input.modelId,
+        scopeKey: input.scopeKey,
       });
       if (
         cause instanceof TeamHubError &&
@@ -235,7 +243,7 @@ export function EditAgentRuntimeDialog({
     },
     onMutate: () => {
       setLocalActionError(null);
-      setRecheckError(undefined);
+      setRecheckError(null);
     },
     onSuccess: (input) => {
       void queryClient.invalidateQueries({
@@ -245,32 +253,35 @@ export function EditAgentRuntimeDialog({
     },
   });
   const recheckMutation = useMutation({
-    mutationFn: async (computerId: string) => {
+    mutationFn: async (input: { computerId: string; scopeKey: string }) => {
       if (!client.api) {
         throw new Error(t(agentRuntimeMessages.optionsUnavailable));
       }
       await refreshLocalComputerModels(
         client as TeamHubClient,
         tenantId,
-        computerId,
+        input.computerId,
       );
-      return computerId;
+      return input;
     },
-    onError: (cause, computerId) => {
-      setRecheckError(formatLocalModelActionError(cause, t));
+    onError: (cause, input) => {
+      setRecheckError({
+        message: formatLocalModelActionError(cause, t),
+        scopeKey: input.scopeKey,
+      });
       if (
         cause instanceof TeamHubError &&
         cause.code === "LOCAL_COMPUTER_OFFLINE"
       ) {
-        void invalidateOfflineComputer(queryClient, tenantId, computerId);
+        void invalidateOfflineComputer(queryClient, tenantId, input.computerId);
       }
     },
     onMutate: () => {
-      setRecheckError(undefined);
+      setRecheckError(null);
     },
-    onSuccess: (computerId) => {
+    onSuccess: (input) => {
       void queryClient.invalidateQueries({
-        queryKey: localModelsQueryKey(tenantId, computerId),
+        queryKey: localModelsQueryKey(tenantId, input.computerId),
       });
     },
   });
@@ -298,10 +309,12 @@ export function EditAgentRuntimeDialog({
     (localActionState.kind !== "make_room" || makeRoomEnough),
   );
   const activeLocalActionError =
-    selectedLocalEntry &&
-    localActionError &&
-    localActionError.modelId === selectedLocalEntry.model.id
+    localModelScopeKey && localActionError?.scopeKey === localModelScopeKey
       ? localActionError.message
+      : undefined;
+  const activeRecheckError =
+    localModelScopeKey && recheckError?.scopeKey === localModelScopeKey
+      ? recheckError.message
       : undefined;
   const primaryLabel =
     localActionState.kind === "load"
@@ -347,6 +360,11 @@ export function EditAgentRuntimeDialog({
       piModelsState.kind === "no_local_model" ||
       piModelsState.kind === "models_installed");
 
+  function clearLocalModelFeedback() {
+    setLocalActionError(null);
+    setRecheckError(null);
+  }
+
   function submit(event: FormEvent) {
     event.preventDefault();
     if (!canSave || !target || submitting || busy) return;
@@ -360,6 +378,7 @@ export function EditAgentRuntimeDialog({
         computerId: selection.computerId,
         modelId: localActionState.entry.model.id,
         runtime: runtimePayload,
+        scopeKey: `${selection.computerId}:${localActionState.entry.model.id}`,
         unloadFirst:
           localActionState.kind === "make_room"
             ? effectiveUnloadIds
@@ -403,7 +422,10 @@ export function EditAgentRuntimeDialog({
             aria-label={t(agentRuntimeMessages.computerLabel)}
             disabled={placementLocked}
             label={t(agentRuntimeMessages.computer)}
-            onValueChange={selection.selectComputer}
+            onValueChange={(value) => {
+              clearLocalModelFeedback();
+              selection.selectComputer(value);
+            }}
             placeholder={t(agentRuntimeMessages.chooseComputer)}
             value={selection.computerId}
           >
@@ -430,9 +452,10 @@ export function EditAgentRuntimeDialog({
             aria-label={t(agentRuntimeMessages.runtimeLabel)}
             disabled={placementLocked}
             label={t(agentRuntimeMessages.runtime)}
-            onValueChange={(value) =>
-              selection.selectRuntime(value as TeamHubLocalRuntimeType)
-            }
+            onValueChange={(value) => {
+              clearLocalModelFeedback();
+              selection.selectRuntime(value as TeamHubLocalRuntimeType);
+            }}
             placeholder={t(agentRuntimeMessages.chooseRuntime)}
             value={selection.runtimeType}
           >
@@ -471,7 +494,10 @@ export function EditAgentRuntimeDialog({
             aria-label={t(agentRuntimeMessages.modelLabel)}
             disabled={field === "reasoning"}
             label={t(agentRuntimeMessages.model)}
-            onValueChange={selection.selectModel}
+            onValueChange={(value) => {
+              clearLocalModelFeedback();
+              selection.selectModel(value);
+            }}
             placeholder={t(agentRuntimeMessages.noModels)}
             value={model}
           >
@@ -533,7 +559,7 @@ export function EditAgentRuntimeDialog({
             value={selection.reasoningEffort}
           />
           <div className="space-y-3 px-2.5 pb-2 pt-2 empty:hidden">
-            {computer ? (
+            {selection.runtimeType === "pi" && computer ? (
               <PiLocalModelStatusPanel
                 actionError={activeLocalActionError}
                 actionState={localActionState}
@@ -543,22 +569,26 @@ export function EditAgentRuntimeDialog({
                 disabled={submitting || busy}
                 modelsLink={modelsLink}
                 onRecheck={
-                  client.api && selection.computerId
-                    ? () => recheckMutation.mutate(selection.computerId)
+                  client.api && selection.computerId && localModelScopeKey
+                    ? () =>
+                        recheckMutation.mutate({
+                          computerId: selection.computerId,
+                          scopeKey: localModelScopeKey,
+                        })
                     : undefined
                 }
                 onToggleUnload={
-                  selectedLocalEntry
+                  localModelScopeKey
                     ? (modelId, checked) =>
                         setUnloadSelection({
                           ids: checked
                             ? [...effectiveUnloadIds, modelId]
                             : effectiveUnloadIds.filter((id) => id !== modelId),
-                          modelId: selectedLocalEntry.model.id,
+                          scopeKey: localModelScopeKey,
                         })
                     : undefined
                 }
-                recheckError={recheckError}
+                recheckError={activeRecheckError}
                 rechecking={recheckMutation.isPending}
                 selectedUnloadIds={effectiveUnloadIds}
                 view={localModels.data}

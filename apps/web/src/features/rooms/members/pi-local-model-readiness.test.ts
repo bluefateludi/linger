@@ -69,10 +69,25 @@ describe("pi local model readiness helpers", () => {
             state: "failed",
           }),
         ),
+        modelView(
+          localModel({
+            download: {
+              bytes_per_second: 50_000_000,
+              done_bytes: 500,
+              step: "download",
+              total_bytes: 1_000,
+            },
+            id: "downloading:Q4_K_M",
+            name: "Downloading",
+            pi_model: "localmodels-library/downloading",
+            state: "downloading",
+          }),
+        ),
       ],
     });
     const byPi = indexLocalModelsByPiModel(view);
     expect(byPi.has("localmodels-library/stopped")).toBe(false);
+    expect(byPi.has("localmodels-library/downloading")).toBe(false);
 
     const sorted = sortPiModelOptions(
       [
