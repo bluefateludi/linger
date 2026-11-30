@@ -19,7 +19,6 @@ import {
   checkExternalConnection,
   createExternalConnection,
   getExternalConnection,
-  listAgentAvailability,
   listConnectionAgentAccess,
   listExternalApps,
   setConnectionAgentAccess,
@@ -40,7 +39,14 @@ import { describeCadence } from "../../chat/routine-cadence";
 import type { Message } from "../../i18n/messages";
 import { useTranslation } from "../../i18n/use-translation";
 import { agentMessages as m } from "../../screens/agent.messages";
-import { teamHubKey, useIdentity, useTeamHub } from "../../state/queries";
+import {
+  canRunTasks,
+  computerIsDown,
+  teamHubKey,
+  useAgentAvailability,
+  useIdentity,
+  useTeamHub,
+} from "../../state/queries";
 import { colors, radius, space, type } from "../../theme";
 import { AgentAvatar } from "../../ui/avatar";
 import { Button, EmptyState } from "../../ui/controls";
@@ -80,18 +86,6 @@ function useAgent(agentId: string) {
       return null;
     },
   });
-}
-
-function useAvailability(agentId: string) {
-  const teamHub = useTeamHub();
-  const tenantId = useIdentity().data?.tenantId;
-  const query = useQuery({
-    queryKey: teamHubKey(teamHub.hostId, "agent-availability", tenantId),
-    enabled: teamHub.connected && !!tenantId,
-    queryFn: () =>
-      teamHub.run((session) => listAgentAvailability(session, tenantId ?? "")),
-  });
-  return query.data?.items.find((item) => item.actor_id === agentId);
 }
 
 function Segmented(props: {
@@ -437,22 +431,12 @@ export default function AgentSheet() {
     tab?: string;
   }>();
   const agent = useAgent(agentId);
-  const availability = useAvailability(agentId);
+  const availability = useAgentAvailability(agentId);
   const [tab, setTab] = useState<Tab>(
     TABS.some((item) => item.id === openTab) ? (openTab as Tab) : "details",
   );
-  // TeamHub can call an Agent available while the computer that runs it is
-  // offline; the sheet follows the same rule as the chat's status strip.
-  const runtime = availability?.local_runtime_status;
-  const computerDown =
-    runtime?.computer_status === "offline" ||
-    runtime?.connection_status === "offline" ||
-    runtime?.connection_status === "reconnecting";
-  const online =
-    !computerDown &&
-    availability &&
-    availability.availability.status !== "offline" &&
-    availability.availability.status !== "error";
+  const online = canRunTasks(availability) === true;
+  const computerDown = availability ? computerIsDown(availability) : false;
   // A modal is a page sheet below the status bar on iOS, but fills the
   // screen on Android.
   const insets = useSafeAreaInsets();

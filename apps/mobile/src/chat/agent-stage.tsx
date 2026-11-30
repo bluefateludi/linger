@@ -24,7 +24,7 @@ import Reanimated, {
 } from "react-native-reanimated";
 
 import type { ActorRef } from "../api/types";
-import { useAnotherMeCanRunTasks, useRoomMembers } from "../state/queries";
+import { useCanRunTasks, useRoomMembers } from "../state/queries";
 import { colors, radius, space, type } from "../theme";
 import { AgentAvatar } from "../ui/avatar";
 import { Icon } from "../ui/icon";
@@ -283,7 +283,7 @@ export function AgentStage(props: {
   // Not working, the line says why nothing is happening before it falls
   // back to the chat's description: a message sent while the computer cannot
   // run tasks, or a Run that failed, would otherwise just go unanswered.
-  const canRunTasks = useAnotherMeCanRunTasks();
+  const canRunTasks = useCanRunTasks(props.agent.id);
   const problem = working
     ? undefined
     : canRunTasks === false
