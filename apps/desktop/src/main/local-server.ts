@@ -829,6 +829,9 @@ export class LocalServerModule implements Module {
           detached: true,
           // A detached Windows process otherwise opens its own console window.
           windowsHide: true,
+          // It runs after the app quits, maybe during an update's swap, and
+          // Windows refuses to rename a directory that is a process's cwd.
+          cwd: directory,
           stdio: ["ignore", output, output],
           env: { ...this.#daemonEnv(), ELECTRON_RUN_AS_NODE: "1" },
         },
@@ -884,14 +887,17 @@ export class LocalServerModule implements Module {
       !config.computerId
     )
       return;
-    const installerDirectory = path.join(
-      stagedBundle,
-      "Contents",
-      "Resources",
-      "app",
-      "dist",
-      "installer",
-    );
+    const isWindows = (this.#options.platform ?? process.platform) === "win32";
+    const installerDirectory = isWindows
+      ? path.join(stagedBundle, "resources", "app", "dist", "installer")
+      : path.join(
+          stagedBundle,
+          "Contents",
+          "Resources",
+          "app",
+          "dist",
+          "installer",
+        );
     const prepareTool = async (): Promise<void> => {
       const distributionFile = path.join(
         installerDirectory,
@@ -936,12 +942,13 @@ export class LocalServerModule implements Module {
     signal.throwIfAborted();
     const bundle = await this.#bundledRuntime(installerDirectory);
     signal.throwIfAborted();
-    const spec = this.#sharedNodeSpec(bundle, false);
+    const isWindows = (this.#options.platform ?? process.platform) === "win32";
+    const spec = this.#sharedNodeSpec(bundle, isWindows);
     if (!spec) return;
-    const source = this.#sharedBundledNodePath(false, installerDirectory);
+    const source = this.#sharedBundledNodePath(isWindows, installerDirectory);
     if (!source) return;
     const directory = this.#desktopDirectory("node", `v${spec.version}`);
-    const relativeBinary = path.join("bin", "node");
+    const relativeBinary = isWindows ? "node.exe" : path.join("bin", "node");
     if (existsSync(path.join(directory, relativeBinary))) return;
     const startedAt = Date.now();
     const copied = await this.#copySharedNode(
@@ -949,7 +956,7 @@ export class LocalServerModule implements Module {
       directory,
       relativeBinary,
       spec.sha256,
-      false,
+      isWindows,
       signal,
     );
     if (copied) {
@@ -6666,6 +6673,40 @@ export async function unpackArchive(
   const fallback = options.fallback ?? extractArchiveFallback;
   const shouldVerify =
     options.verifySha256 !== undefined || options.verifyBytes !== undefined;
+  // `reason` says why tar was not used; `cause` is tar's own failure.
+  // `verified` skips hashing the archive again when that already happened.
+  const extractWithFallback = async (
+    reason: string,
+    cause?: unknown,
+    verified = false,
+  ): Promise<void> => {
+    if (shouldVerify && !verified) {
+      assertArchiveIntegrity(
+        file,
+        await digestArchiveFile(file, signal),
+        options,
+        cause,
+      );
+    }
+    await removeRetrying(unpacked);
+    await mkdir(unpacked, { recursive: true, mode: 0o700 });
+    try {
+      await fallback(file, unpacked, { strip: 1, signal });
+    } catch (fallbackError) {
+      const detail =
+        fallbackError instanceof Error
+          ? fallbackError.message
+          : String(fallbackError);
+      const hint =
+        platform === "win32"
+          ? "Restore Windows tar.exe or reinstall Linger."
+          : "Install tar or reinstall Linger.";
+      throw new Error(
+        `Failed to unpack ${path.basename(file)}: ${reason} and the built-in extractor failed (${detail}). ${hint}`,
+        { cause: fallbackError },
+      );
+    }
+  };
   await removeRetrying(unpacked);
   await mkdir(unpacked, { recursive: true, mode: 0o700 });
   try {
@@ -6768,6 +6809,19 @@ export async function unpackArchive(
       const realFile = await realpath(file).catch(() => file);
       archiveArg = path.relative(realUnpacked, realFile);
       cwd = realUnpacked;
+      // A non-ASCII path would reach tar.exe mangled, so the slower built-in
+      // extractor takes it; an ASCII path, even absolute across drives, is
+      // fine for tar.exe.
+      if (/\P{ASCII}/u.test(archiveArg)) {
+        options.onFallback?.(command);
+        // The archive was verified just above.
+        await extractWithFallback(
+          `${command} cannot read a non-ASCII archive path`,
+          undefined,
+          true,
+        );
+        return;
+      }
     }
     await runCommand(
       command,
@@ -6778,32 +6832,7 @@ export async function unpackArchive(
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
     options.onFallback?.(command);
-    if (shouldVerify) {
-      assertArchiveIntegrity(
-        file,
-        await digestArchiveFile(file, signal),
-        options,
-        error,
-      );
-    }
-    await removeRetrying(unpacked);
-    await mkdir(unpacked, { recursive: true, mode: 0o700 });
-    try {
-      await fallback(file, unpacked, { strip: 1, signal });
-    } catch (fallbackError) {
-      const detail =
-        fallbackError instanceof Error
-          ? fallbackError.message
-          : String(fallbackError);
-      const hint =
-        platform === "win32"
-          ? "Restore Windows tar.exe or reinstall Linger."
-          : "Install tar or reinstall Linger.";
-      throw new Error(
-        `Failed to unpack ${path.basename(file)}: ${command} was not found (ENOENT) and the built-in extractor failed (${detail}). ${hint}`,
-        { cause: fallbackError },
-      );
-    }
+    await extractWithFallback(`${command} was not found (ENOENT)`, error);
   }
 }
 

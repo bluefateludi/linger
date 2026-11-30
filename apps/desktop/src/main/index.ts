@@ -67,6 +67,7 @@ import { updateNotice } from "./tray-menu.js";
 import { UpdaterModule, updateInstallFor } from "./updater.js";
 import { WindowManagerModule, registerAppScheme } from "./window-manager.js";
 import { WorkspaceGrantsModule } from "./workspace-grants.js";
+import { leaveInstallDir } from "./working-directory.js";
 
 declare const __DESKTOP_VERSION__: string;
 declare const __SOURCE_ARCHIVE__: SourceArchive | null;
@@ -117,6 +118,17 @@ async function main(): Promise<void> {
   const log = fileLogger(path.join(userData, "logs"), {
     stderr: !app.isPackaged,
   });
+  // Before any module spawns a child that would inherit installDir as cwd;
+  // Chromium's helpers already started there but exit with this process.
+  const chdirError = leaveInstallDir({
+    platform: process.platform,
+    directory: userData,
+  });
+  if (chdirError)
+    log.warn("app.chdir_failed", {
+      directory: userData,
+      error: String(chdirError),
+    });
   if (userDataMove?.outcome === "kept")
     log.warn("desktop.legacy_user_data_kept", {
       legacy: userDataMove.legacy,
@@ -315,6 +327,7 @@ async function main(): Promise<void> {
       ? updateInstallFor(process.platform, process.execPath, existsSync)
       : undefined,
     downloadDirectory: path.join(userData, "updates"),
+    logDirectory: path.join(userData, "logs"),
     prepareUpdate: (stagedPath, signal) =>
       localServer.prepareUpdateTool(stagedPath, signal),
     announce: (state) => {
