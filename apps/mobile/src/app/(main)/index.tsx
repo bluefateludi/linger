@@ -4,6 +4,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 import { AgentStage } from "../../chat/agent-stage";
 import { ChatHeader, ChatRoom } from "../../chat/chat-room";
+import { ChatSkeleton, StageSkeleton } from "../../chat/chat-skeleton";
 import { useTranslation } from "../../i18n/use-translation";
 import { roomsMessages as m } from "../../screens/rooms.messages";
 import { useAnotherMe, useDirectAgent, useTeamHub } from "../../state/queries";
@@ -34,12 +35,16 @@ export default function AnotherMeScreen() {
         emptyTitle={t(m.anotherMeEmpty, { name })}
       />
     );
+  const waiting = !teamHub.connected || anotherMe.isPending;
   return (
     <SafeAreaView style={styles.screen} edges={["top", "bottom"]}>
-      <ChatHeader title={name} />
+      {waiting ? <StageSkeleton /> : <ChatHeader title={name} />}
       <StatusStrip />
-      {!teamHub.connected || anotherMe.isPending ? (
-        <EmptyState title={t(m.waiting)} busy={teamHub.connected} />
+      {waiting ? (
+        <ChatSkeleton
+          caption={teamHub.connected ? undefined : t(m.waiting)}
+          showComposer
+        />
       ) : anotherMe.isError ? (
         <EmptyState
           title={t(m.couldNotLoad, { name })}
