@@ -11,6 +11,7 @@ import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
 import { localComputersQueryKey } from "@/features/local-computer/local-computer-queries";
+import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import type {
   TeamHubLocalComputerPage,
   TeamHubTenantAgent,
@@ -1344,6 +1345,674 @@ describe("EditAgentRuntimeDialog", () => {
       screen.getByText("Claude authentication status probe failed"),
     ).toBeVisible();
   });
+
+  it("sorts Pi local models by readiness, shows status badges, and exposes unloaded Spark reasoning efforts", async () => {
+    const computer = localComputer("computer-old", "Studio Mac", "online");
+    computer.runtimes = [
+      ...computer.runtimes,
+      {
+        models: [
+          {
+            allowed_reasoning_effort: ["none", "low", "medium", "high"],
+            default_reasoning_effort: "medium",
+            id: "localmodels-library/failed-model",
+            label: "Failed 7B",
+          },
+          {
+            allowed_reasoning_effort: ["none", "low", "high"],
+            default_reasoning_effort: "high",
+            id: "localmodels-library/spark-x2.6-4b",
+            label: "Spark X2.6 4B",
+          },
+          {
+            allowed_reasoning_effort: ["none", "low", "medium", "high"],
+            default_reasoning_effort: "medium",
+            id: "localmodels-library/loading-model",
+            label: "Loading 14B",
+          },
+          {
+            allowed_reasoning_effort: ["none", "low", "medium", "high"],
+            default_reasoning_effort: "medium",
+            id: "localmodels-library/loaded-model",
+            label: "Loaded 4B",
+          },
+        ],
+        status: "ready",
+        type: "pi",
+      },
+    ];
+    const registration = localPiAgent("localmodels-library/loaded-model");
+    const api = mockLocalModelsApi({
+      models: [
+        localModelRow({
+          error: { code: "ENGINE_START_FAILED" },
+          id: "failed-7b:Q4_K_M",
+          memory_bytes: 5 * 1024 ** 3,
+          name: "Failed 7B",
+          pi_model: "localmodels-library/failed-model",
+          pool: "gpu:0",
+          state: "failed",
+        }),
+        localModelRow({
+          id: "spark-x2.6-4b:Q8_0",
+          memory_bytes: 4 * 1024 ** 3,
+          name: "Spark X2.6 4B",
+          pi_model: "localmodels-library/spark-x2.6-4b",
+          pool: "gpu:0",
+          state: "idle",
+        }),
+        localModelRow({
+          id: "loading-14b:Q4_K_M",
+          memory_bytes: 8 * 1024 ** 3,
+          name: "Loading 14B",
+          pi_model: "localmodels-library/loading-model",
+          pool: "gpu:0",
+          state: "loading",
+        }),
+        localModelRow({
+          id: "loaded-4b:Q4_K_M",
+          memory_bytes: 4 * 1024 ** 3,
+          name: "Loaded 4B",
+          pi_model: "localmodels-library/loaded-model",
+          pool: "gpu:0",
+          state: "loaded",
+        }),
+      ],
+      pools: [
+        {
+          gpu_index: 0,
+          holders: [
+            {
+              bytes: 4 * 1024 ** 3,
+              id: "loaded-4b:Q4_K_M",
+              kind: "model",
+              name: "Loaded 4B",
+            },
+          ],
+          id: "gpu:0",
+          kind: "gpu",
+          total_bytes: 24 * 1024 ** 3,
+          used_bytes: 4 * 1024 ** 3,
+        },
+      ],
+    });
+    const onSave = vi.fn<(input: AgentRuntimeUpdateInput) => void>();
+    renderDialog({
+      api,
+      computersOverride: { items: [computer] },
+      onSave,
+      registration,
+    });
+
+    await waitFor(() =>
+      expect(setting("Model")).toHaveTextContent(/Loaded 4B.*Loaded/),
+    );
+    const list = await openSetting("Model");
+    expect(
+      within(list)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual([
+      "Loaded 4BLoaded",
+      "Loading 14BLoading",
+      "Spark X2.6 4BStandby",
+      "Failed 7BCouldn't load",
+    ]);
+
+    fireEvent.click(
+      within(list).getByRole("option", {
+        name: optionName("Spark X2.6 4B", "Standby"),
+      }),
+    );
+    await waitFor(() => expect(setting("Reasoning")).toHaveTextContent("High"));
+    const efforts = await openSetting("Reasoning");
+    expect(
+      within(efforts)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["None", "Low", "High"]);
+    fireEvent.click(within(efforts).getByRole("option", { name: "Low" }));
+
+    const primary = screen.getByRole("button", { name: "Load & switch" });
+    expect(primary).toBeEnabled();
+    fireEvent.click(primary);
+
+    await waitFor(() =>
+      expect(api.POST).toHaveBeenCalledWith(
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/{modelId}/actions",
+        {
+          body: { action: "load" },
+          params: {
+            path: {
+              computerId: "computer-old",
+              modelId: "spark-x2.6-4b:Q8_0",
+              tenantId: "tenant-northstar",
+            },
+          },
+        },
+      ),
+    );
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith({
+        runtime: {
+          model: "localmodels-library/spark-x2.6-4b",
+          placement: registration.runtime.placement,
+          reasoning_effort: "low",
+        },
+      }),
+    );
+  });
+
+  it("saves loaded and loading Pi models directly without triggering a duplicate load", async () => {
+    const computer = localComputer("computer-old", "Studio Mac", "online");
+    computer.runtimes = [
+      ...computer.runtimes,
+      {
+        models: [
+          {
+            id: "localmodels-library/loaded-model",
+            label: "Loaded 4B",
+          },
+          {
+            id: "localmodels-library/loading-model",
+            label: "Loading 14B",
+          },
+        ],
+        status: "ready",
+        type: "pi",
+      },
+    ];
+    const registration = localPiAgent("localmodels-library/loaded-model");
+    const api = mockLocalModelsApi({
+      models: [
+        localModelRow({
+          id: "loaded-4b:Q4_K_M",
+          name: "Loaded 4B",
+          pi_model: "localmodels-library/loaded-model",
+          pool: "gpu:0",
+          state: "loaded",
+        }),
+        localModelRow({
+          id: "loading-14b:Q4_K_M",
+          name: "Loading 14B",
+          pi_model: "localmodels-library/loading-model",
+          pool: "gpu:0",
+          state: "loading",
+        }),
+      ],
+    });
+    const onSave = vi.fn<(input: AgentRuntimeUpdateInput) => void>();
+    renderDialog({
+      api,
+      computersOverride: { items: [computer] },
+      onSave,
+      registration,
+    });
+
+    await waitFor(() =>
+      expect(setting("Model")).toHaveTextContent(/Loaded 4B.*Loaded/),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save Runtime" }));
+    expect(api.POST).not.toHaveBeenCalled();
+    expect(onSave).toHaveBeenCalledTimes(1);
+
+    await choose("Model", "Loading 14B", "Loading");
+    expect(
+      screen.getByText(
+        "Loading 14B is loading on Studio Mac. Saving reuses the in-flight load.",
+      ),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Save Runtime" }));
+    expect(api.POST).not.toHaveBeenCalled();
+    expect(onSave).toHaveBeenLastCalledWith({
+      runtime: {
+        model: "localmodels-library/loading-model",
+        placement: registration.runtime.placement,
+      },
+    });
+  });
+
+  it("keeps the dialog open with an error and does not mutate Agent config when load is refused", async () => {
+    const computer = localComputer("computer-old", "Studio Mac", "online");
+    computer.runtimes = [
+      ...computer.runtimes,
+      {
+        models: [
+          {
+            id: "localmodels-library/loaded-model",
+            label: "Loaded 4B",
+          },
+          {
+            id: "localmodels-library/standby-model",
+            label: "Standby 8B",
+          },
+        ],
+        status: "ready",
+        type: "pi",
+      },
+    ];
+    const registration = localPiAgent("localmodels-library/loaded-model");
+    const api = mockLocalModelsApi(
+      {
+        models: [
+          localModelRow({
+            id: "loaded-4b:Q4_K_M",
+            memory_bytes: 4 * 1024 ** 3,
+            name: "Loaded 4B",
+            pi_model: "localmodels-library/loaded-model",
+            pool: "gpu:0",
+            state: "loaded",
+          }),
+          localModelRow({
+            id: "standby-8b:Q4_K_M",
+            memory_bytes: 8 * 1024 ** 3,
+            name: "Standby 8B",
+            pi_model: "localmodels-library/standby-model",
+            pool: "gpu:0",
+            state: "idle",
+          }),
+        ],
+        pools: [
+          {
+            gpu_index: 0,
+            holders: [
+              {
+                bytes: 4 * 1024 ** 3,
+                id: "loaded-4b:Q4_K_M",
+                kind: "model",
+                name: "Loaded 4B",
+              },
+            ],
+            id: "gpu:0",
+            kind: "gpu",
+            total_bytes: 24 * 1024 ** 3,
+            used_bytes: 4 * 1024 ** 3,
+          },
+        ],
+      },
+      {
+        POST: vi.fn().mockRejectedValue(
+          new TeamHubError({
+            code: "LOCAL_MODEL_NO_ROOM",
+            details: [
+              { field: "need_bytes", reason: String(8 * 1024 ** 3) },
+              { field: "free_bytes", reason: String(5 * 1024 ** 3) },
+              { field: "shortfall_bytes", reason: String(3 * 1024 ** 3) },
+            ],
+            message: "Not enough free memory",
+            status: 409,
+          }),
+        ),
+      },
+    );
+    const onSave = vi.fn<(input: AgentRuntimeUpdateInput) => void>();
+    renderDialog({
+      api,
+      computersOverride: { items: [computer] },
+      onSave,
+      registration,
+    });
+
+    await waitFor(() =>
+      expect(setting("Model")).toHaveTextContent(/Loaded 4B.*Loaded/),
+    );
+    await choose("Model", "Standby 8B", "Standby");
+    fireEvent.click(screen.getByRole("button", { name: "Load & switch" }));
+
+    expect(
+      await screen.findByText(
+        "Needs 3 GB more free memory (5 GB free, 8 GB minimum required).",
+      ),
+    ).toBeVisible();
+    expect(onSave).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("dialog", { name: "Runtime settings" }),
+    ).toBeVisible();
+  });
+
+  it("offers inline Make room unload-and-switch with affected-Agent warnings when VRAM is tight", async () => {
+    const computer = localComputer("computer-old", "Studio Mac", "online");
+    computer.runtimes = [
+      ...computer.runtimes,
+      {
+        models: [
+          {
+            id: "localmodels-library/loaded-20b",
+            label: "Loaded 20B",
+          },
+          {
+            allowed_reasoning_effort: ["none", "low", "high"],
+            default_reasoning_effort: "high",
+            id: "localmodels-library/spark-x2.6-4b",
+            label: "Spark X2.6 4B",
+          },
+        ],
+        status: "ready",
+        type: "pi",
+      },
+    ];
+    const registration = localPiAgent("localmodels-library/loaded-20b");
+    const api = mockLocalModelsApi({
+      models: [
+        localModelRow(
+          {
+            id: "loaded-20b:Q4_K_M",
+            memory_bytes: 20 * 1024 ** 3,
+            name: "Loaded 20B",
+            pi_model: "localmodels-library/loaded-20b",
+            pool: "gpu:0",
+            state: "loaded",
+          },
+          [
+            { agent_id: "agent-other", name: "Code reviewer" },
+            { agent_id: registration.agent_management_id, name: "Local Pi" },
+          ],
+        ),
+        localModelRow({
+          id: "spark-x2.6-4b:Q8_0",
+          memory_bytes: 12 * 1024 ** 3,
+          name: "Spark X2.6 4B",
+          pi_model: "localmodels-library/spark-x2.6-4b",
+          pool: "gpu:0",
+          state: "idle",
+        }),
+      ],
+      pools: [
+        {
+          gpu_index: 0,
+          holders: [
+            {
+              bytes: 20 * 1024 ** 3,
+              id: "loaded-20b:Q4_K_M",
+              kind: "model",
+              name: "Loaded 20B",
+            },
+          ],
+          id: "gpu:0",
+          kind: "gpu",
+          total_bytes: 24 * 1024 ** 3,
+          used_bytes: 20 * 1024 ** 3,
+        },
+      ],
+    });
+    const onSave = vi.fn<(input: AgentRuntimeUpdateInput) => void>();
+    renderDialog({
+      api,
+      computersOverride: { items: [computer] },
+      onSave,
+      registration,
+    });
+
+    await waitFor(() =>
+      expect(setting("Model")).toHaveTextContent(/Loaded 20B.*Loaded/),
+    );
+    await choose("Model", "Spark X2.6 4B", "Standby");
+
+    expect(
+      screen.getByText("Spark X2.6 4B needs 12 GB on GPU 0; 4 GB is free."),
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        "Code reviewer will move to standby and load on next message once memory is free.",
+      ),
+    ).toBeVisible();
+    const unloadSwitch = screen.getByRole("button", {
+      name: "Unload & switch",
+    });
+    expect(unloadSwitch).toBeEnabled();
+
+    // Unchecking the preselected model blocks switching until enough room is selected.
+    const checkbox = screen.getByRole("checkbox", { name: /Loaded 20B/ });
+    expect(checkbox).toBeChecked();
+    fireEvent.click(checkbox);
+    expect(unloadSwitch).toBeDisabled();
+    fireEvent.click(checkbox);
+    expect(unloadSwitch).toBeEnabled();
+
+    fireEvent.click(unloadSwitch);
+
+    await waitFor(() =>
+      expect(api.POST).toHaveBeenCalledWith(
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/{modelId}/actions",
+        {
+          body: {
+            action: "load",
+            unload_first: ["loaded-20b:Q4_K_M"],
+          },
+          params: {
+            path: {
+              computerId: "computer-old",
+              modelId: "spark-x2.6-4b:Q8_0",
+              tenantId: "tenant-northstar",
+            },
+          },
+        },
+      ),
+    );
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith({
+        runtime: {
+          model: "localmodels-library/spark-x2.6-4b",
+          placement: registration.runtime.placement,
+          reasoning_effort: "high",
+        },
+      }),
+    );
+  });
+
+  it("blocks blind switch and offers Recheck memory + Models link when non-managed memory prevents loading", async () => {
+    const computer = localComputer("computer-old", "Studio Mac", "online");
+    computer.runtimes = [
+      ...computer.runtimes,
+      {
+        models: [
+          {
+            id: "localmodels-library/loaded-4b",
+            label: "Loaded 4B",
+          },
+          {
+            id: "localmodels-library/large-20b",
+            label: "Large 20B",
+          },
+        ],
+        status: "ready",
+        type: "pi",
+      },
+    ];
+    const registration = localPiAgent("localmodels-library/loaded-4b");
+    const api = mockLocalModelsApi({
+      models: [
+        localModelRow({
+          id: "loaded-4b:Q4_K_M",
+          memory_bytes: 4 * 1024 ** 3,
+          name: "Loaded 4B",
+          pi_model: "localmodels-library/loaded-4b",
+          pool: "gpu:0",
+          state: "loaded",
+        }),
+        localModelRow({
+          id: "large-20b:Q4_K_M",
+          memory_bytes: 20 * 1024 ** 3,
+          name: "Large 20B",
+          pi_model: "localmodels-library/large-20b",
+          pool: "gpu:0",
+          state: "idle",
+        }),
+      ],
+      pools: [
+        {
+          external_holders: [{ bytes: 12 * 1024 ** 3, name: "Blender" }],
+          gpu_index: 0,
+          holders: [
+            {
+              bytes: 4 * 1024 ** 3,
+              id: "loaded-4b:Q4_K_M",
+              kind: "model",
+              name: "Loaded 4B",
+            },
+          ],
+          id: "gpu:0",
+          kind: "gpu",
+          total_bytes: 24 * 1024 ** 3,
+          used_bytes: 16 * 1024 ** 3,
+        },
+      ],
+    });
+    const onSave = vi.fn<(input: AgentRuntimeUpdateInput) => void>();
+    renderDialog({
+      api,
+      computersOverride: { items: [computer] },
+      onSave,
+      registration,
+    });
+
+    await waitFor(() =>
+      expect(setting("Model")).toHaveTextContent(/Loaded 4B.*Loaded/),
+    );
+    await choose("Model", "Large 20B", "Standby");
+
+    expect(screen.getByText("Other apps")).toBeVisible();
+    expect(
+      screen.getByText(
+        "Other apps are using 12 GB. Close other apps that use GPU 0, then click Recheck memory.",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Unload & switch" }),
+    ).toBeDisabled();
+
+    const recheck = screen.getByRole("button", { name: "Recheck memory" });
+    fireEvent.click(recheck);
+    await waitFor(() =>
+      expect(api.POST).toHaveBeenCalledWith(
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models",
+        {
+          params: {
+            path: {
+              computerId: "computer-old",
+              tenantId: "tenant-northstar",
+            },
+          },
+        },
+      ),
+    );
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      computerStatus: "offline" as const,
+      expectedNotice:
+        "Studio Mac is offline. Standby 8B will stay on standby until it reconnects.",
+      name: "offline computer",
+      viewerIsOwner: true,
+    },
+    {
+      computerStatus: "online" as const,
+      expectedNotice:
+        "Standby 8B isn't loaded on Studio Mac yet. Only the person who connected Studio Mac can load or unload its models.",
+      name: "non-owner viewer",
+      viewerIsOwner: false,
+    },
+  ])(
+    "degrades gracefully to read-only status without local-model actions for $name",
+    async ({ computerStatus, expectedNotice, viewerIsOwner }) => {
+      const computer = localComputer(
+        "computer-old",
+        "Studio Mac",
+        computerStatus,
+      );
+      computer.runtimes = [
+        ...computer.runtimes,
+        {
+          models: [
+            {
+              id: "localmodels-library/loaded-20b",
+              label: "Loaded 20B",
+            },
+            {
+              id: "localmodels-library/standby-8b",
+              label: "Standby 8B",
+            },
+          ],
+          status: "ready",
+          type: "pi",
+        },
+      ];
+      const registration = localPiAgent("localmodels-library/loaded-20b");
+      const api = mockLocalModelsApi({
+        computer: {
+          computer_id: "computer-old",
+          display_name: "Studio Mac",
+          status: computerStatus,
+        },
+        models: [
+          localModelRow({
+            id: "loaded-20b:Q4_K_M",
+            memory_bytes: 20 * 1024 ** 3,
+            name: "Loaded 20B",
+            pi_model: "localmodels-library/loaded-20b",
+            pool: "gpu:0",
+            state: "loaded",
+          }),
+          localModelRow({
+            id: "standby-8b:Q4_K_M",
+            memory_bytes: 12 * 1024 ** 3,
+            name: "Standby 8B",
+            pi_model: "localmodels-library/standby-8b",
+            pool: "gpu:0",
+            state: "idle",
+          }),
+        ],
+        pools: [
+          {
+            gpu_index: 0,
+            holders: [
+              {
+                bytes: 20 * 1024 ** 3,
+                id: "loaded-20b:Q4_K_M",
+                kind: "model",
+                name: "Loaded 20B",
+              },
+            ],
+            id: "gpu:0",
+            kind: "gpu",
+            total_bytes: 24 * 1024 ** 3,
+            used_bytes: 20 * 1024 ** 3,
+          },
+        ],
+        viewer_is_owner: viewerIsOwner,
+      });
+      const onSave = vi.fn<(input: AgentRuntimeUpdateInput) => void>();
+      renderDialog({
+        api,
+        computersOverride: { items: [computer] },
+        onSave,
+        registration,
+      });
+
+      await waitFor(() =>
+        expect(setting("Model")).toHaveTextContent(/Loaded 20B.*Loaded/),
+      );
+      await choose("Model", "Standby 8B", "Standby");
+
+      expect(screen.getByText(expectedNotice)).toBeVisible();
+      expect(screen.queryByRole("checkbox")).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Recheck memory" }),
+      ).toBeNull();
+      const save = screen.getByRole("button", { name: "Save Runtime" });
+      expect(save).toBeEnabled();
+      fireEvent.click(save);
+      expect(api.POST).not.toHaveBeenCalled();
+      expect(onSave).toHaveBeenCalledWith({
+        runtime: {
+          model: "localmodels-library/standby-8b",
+          placement: registration.runtime.placement,
+        },
+      });
+    },
+  );
 });
 
 const settingNames = {
@@ -1387,7 +2056,10 @@ async function choose(label: Setting, name: string, status?: string) {
   await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
 }
 
-function mockLocalModelsApi(overrides: Record<string, unknown>) {
+function mockLocalModelsApi(
+  overrides: Record<string, unknown>,
+  handlers?: { POST?: ReturnType<typeof vi.fn> },
+) {
   return {
     GET: vi.fn().mockResolvedValue({
       data: {
@@ -1404,6 +2076,57 @@ function mockLocalModelsApi(overrides: Record<string, unknown>) {
       },
       response: new Response(null, { status: 200 }),
     }),
+    POST:
+      handlers?.POST ??
+      vi.fn().mockResolvedValue({
+        data: { outcome: "accepted" },
+        response: new Response(null, { status: 202 }),
+      }),
+  };
+}
+
+function localModelRow(
+  overrides: Record<string, unknown>,
+  usedBy: { agent_id: string; name: string }[] = [],
+) {
+  return {
+    model: {
+      availability: { downloadable: true },
+      context_tokens: 32768,
+      description: "Test local model.",
+      download_bytes: 4 * 1024 ** 3,
+      fit: "gpu",
+      id: "model-1:Q4_K_M",
+      memory_bytes: 4 * 1024 ** 3,
+      name: "Model 1",
+      pool: "gpu:0",
+      quant: "Q4_K_M",
+      recommended: false,
+      state: "idle",
+      vision: false,
+      ...overrides,
+    },
+    used_by: usedBy,
+  };
+}
+
+function localPiAgent(model: string): TeamHubTenantAgent {
+  const base = localCodexAgent();
+  return {
+    ...base,
+    actor: {
+      ...base.actor,
+      display_name: "Local Pi",
+    },
+    runtime: {
+      model,
+      placement: {
+        computer_id: "computer-old",
+        runtime_type: "pi",
+        type: "local",
+        workspace_grant_id: "grant-workspace",
+      },
+    },
   };
 }
 
@@ -1419,7 +2142,7 @@ function renderDialog({
     defaultOptions: { queries: { retry: false } },
   }),
 }: {
-  api?: { GET: ReturnType<typeof vi.fn> };
+  api?: { GET: ReturnType<typeof vi.fn>; POST?: ReturnType<typeof vi.fn> };
   queryClient?: QueryClient;
   field?: AgentRuntimeField;
   onClose?: () => void;

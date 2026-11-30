@@ -1,6 +1,6 @@
 import { Add01Icon, ArrowLeft01Icon } from "@hugeicons/core-free-icons";
-import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 
 import { Button } from "@/components/ui/button";
@@ -31,7 +31,18 @@ import {
 } from "@/features/local-computer/pi-runtime-setup-guidance";
 import { RuntimeLogo } from "@/features/local-computer/runtime-logo";
 import { ServerConnection } from "@/features/local-computer/server-connection";
-import { localModelsQueryOptions } from "@/features/local-models/local-models-queries";
+import {
+  actOnLocalComputerModel,
+  invalidateOfflineComputer,
+  localModelsQueryKey,
+  localModelsQueryOptions,
+  refreshLocalComputerModels,
+} from "@/features/local-models/local-models-queries";
+import {
+  makeRoomSelection,
+  makesRoom,
+} from "@/features/local-models/local-models-rules";
+import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubAgentReasoningEffort,
@@ -46,6 +57,16 @@ import {
 } from "./quick-create-general-agent-page";
 import { AgentCreationProgress } from "./agent-creation-progress";
 import { createAgentMessages } from "./create-agent.messages";
+import {
+  LocalModelOptionStatus,
+  PiLocalModelStatusPanel,
+} from "./members/pi-local-model-panel";
+import {
+  formatLocalModelActionError,
+  indexLocalModelsByPiModel,
+  resolvePiLocalModelActionState,
+  sortPiModelOptions,
+} from "./members/pi-local-model-readiness";
 import { runtimeModelLabel } from "./members/runtime-model-label";
 import {
   ComputerStatus,
@@ -71,11 +92,21 @@ export function QuickCreateLocalAgentDialog({
 }) {
   const { client } = useTeamHubRuntime();
   const t = useT();
+  const queryClient = useQueryClient();
   const [computerId, setComputerId] = useState("");
   const [runtimeType, setRuntimeType] = useState<TeamHubLocalRuntimeType>();
   const [modelId, setModelId] = useState("");
   const [effort, setEffort] = useState<TeamHubAgentReasoningEffort>();
   const [target, setTarget] = useState<LocalAgentTarget>();
+  const [unloadSelection, setUnloadSelection] = useState<{
+    ids: string[];
+    modelId: string;
+  } | null>(null);
+  const [localActionError, setLocalActionError] = useState<{
+    message: string;
+    modelId: string;
+  } | null>(null);
+  const [recheckError, setRecheckError] = useState<string>();
   const desktop = useDesktopComputer();
   const cliInstallAvailable = useCliInstallAvailable();
   const desktopComputerId = desktop?.status?.computerId;
@@ -141,21 +172,6 @@ export function QuickCreateLocalAgentDialog({
       (runtime) => runtime.status === "ready" && runtime.models.length > 0,
     ) ??
     selectedComputer?.runtimes[0];
-  const modelOptions =
-    selectedComputer?.workspace_grants.length &&
-    selectedRuntime?.status === "ready"
-      ? selectedRuntime.models
-      : [];
-  const selectedModel =
-    modelOptions.find((model) => model.id === modelId) ?? modelOptions[0];
-  const allowedEfforts = selectedModel?.allowed_reasoning_effort ?? [];
-  const selectedEffort =
-    effort && allowedEfforts.includes(effort)
-      ? effort
-      : selectedModel?.default_reasoning_effort &&
-          allowedEfforts.includes(selectedModel.default_reasoning_effort)
-        ? selectedModel.default_reasoning_effort
-        : allowedEfforts[0];
   const pending =
     computers.isPending ||
     (!computers.isFetchedAfterMount && computers.isFetching);
@@ -191,18 +207,156 @@ export function QuickCreateLocalAgentDialog({
       : undefined;
   const localModels = useQuery({
     ...localModelsQueryOptions(client, tenantId, selectedComputerId),
-    // The Runtime list words Pi's status from its local models, so they load
-    // whenever Pi waits on them, not only once Pi is the chosen Runtime.
+    // Load local-models whenever Pi is selected (for readiness badges and
+    // load/Make room) or waiting on a model.
     enabled: Boolean(
       !setupOpen &&
       selectedComputerId &&
-      selectedComputer?.runtimes.some(
-        (runtime) =>
-          runtime.type === "pi" && runtime.status === "authentication_required",
-      ),
+      (selectedRuntime?.type === "pi" ||
+        selectedComputer?.runtimes.some(
+          (runtime) =>
+            runtime.type === "pi" &&
+            runtime.status === "authentication_required",
+        )),
     ),
   });
   const piModelsState = classifyPiLocalModelsState(localModels.data);
+  const localModelsByPiModel = useMemo(
+    () =>
+      selectedRuntime?.type === "pi"
+        ? indexLocalModelsByPiModel(localModels.data)
+        : new Map(),
+    [localModels.data, selectedRuntime?.type],
+  );
+  const modelOptions = useMemo(() => {
+    const raw =
+      selectedComputer?.workspace_grants.length &&
+      selectedRuntime?.status === "ready"
+        ? selectedRuntime.models
+        : [];
+    return selectedRuntime?.type === "pi"
+      ? sortPiModelOptions(raw, localModelsByPiModel)
+      : raw;
+  }, [
+    localModelsByPiModel,
+    selectedComputer?.workspace_grants.length,
+    selectedRuntime,
+  ]);
+  const selectedModel =
+    modelOptions.find((model) => model.id === modelId) ?? modelOptions[0];
+  const allowedEfforts = selectedModel?.allowed_reasoning_effort ?? [];
+  const selectedEffort =
+    effort && allowedEfforts.includes(effort)
+      ? effort
+      : selectedModel?.default_reasoning_effort &&
+          allowedEfforts.includes(selectedModel.default_reasoning_effort)
+        ? selectedModel.default_reasoning_effort
+        : allowedEfforts[0];
+  const selectedLocalEntry =
+    selectedRuntime?.type === "pi" && selectedModel
+      ? localModelsByPiModel.get(selectedModel.id)
+      : undefined;
+  const localActionState =
+    selectedRuntime?.type === "pi" && selectedModel
+      ? resolvePiLocalModelActionState({
+          computerOnline: selectedComputer?.status !== "offline",
+          entry: selectedLocalEntry,
+          view: localModels.data,
+        })
+      : { kind: "none" as const };
+  const makeRoomCheck =
+    localActionState.kind === "make_room" ? localActionState.check : undefined;
+  const effectiveUnloadIds = useMemo(() => {
+    if (!makeRoomCheck || !selectedLocalEntry) return [];
+    const loadedIds = new Set(
+      makeRoomCheck.loaded.map((item) => item.model.id),
+    );
+    const raw =
+      unloadSelection && unloadSelection.modelId === selectedLocalEntry.model.id
+        ? unloadSelection.ids
+        : makeRoomSelection(makeRoomCheck);
+    return raw.filter((id) => loadedIds.has(id));
+  }, [makeRoomCheck, selectedLocalEntry, unloadSelection]);
+  const makeRoomEnough = makeRoomCheck
+    ? makeRoomCheck.needBytes <= makeRoomCheck.pool.total_bytes &&
+      makesRoom(makeRoomCheck, new Set(effectiveUnloadIds))
+    : true;
+  const loadMutation = useMutation({
+    mutationFn: async (input: {
+      computerId: string;
+      modelId: string;
+      nextTarget: LocalAgentTarget;
+      unloadFirst?: string[];
+    }) => {
+      await actOnLocalComputerModel(client, tenantId, input.computerId, {
+        action: "load",
+        modelId: input.modelId,
+        unloadFirst: input.unloadFirst,
+      });
+      return input;
+    },
+    onError: (cause, input) => {
+      setLocalActionError({
+        message: formatLocalModelActionError(cause, t),
+        modelId: input.modelId,
+      });
+      if (
+        cause instanceof TeamHubError &&
+        cause.code === "LOCAL_COMPUTER_OFFLINE"
+      ) {
+        void invalidateOfflineComputer(queryClient, tenantId, input.computerId);
+      } else {
+        void queryClient.invalidateQueries({
+          queryKey: localModelsQueryKey(tenantId, input.computerId),
+        });
+      }
+    },
+    onMutate: () => {
+      setLocalActionError(null);
+      setRecheckError(undefined);
+    },
+    onSuccess: (input) => {
+      void queryClient.invalidateQueries({
+        queryKey: localModelsQueryKey(tenantId, input.computerId),
+      });
+      setTarget(input.nextTarget);
+    },
+  });
+  const recheckMutation = useMutation({
+    mutationFn: async (targetComputerId: string) => {
+      await refreshLocalComputerModels(client, tenantId, targetComputerId);
+      return targetComputerId;
+    },
+    onError: (cause, targetComputerId) => {
+      setRecheckError(formatLocalModelActionError(cause, t));
+      if (
+        cause instanceof TeamHubError &&
+        cause.code === "LOCAL_COMPUTER_OFFLINE"
+      ) {
+        void invalidateOfflineComputer(queryClient, tenantId, targetComputerId);
+      }
+    },
+    onMutate: () => {
+      setRecheckError(undefined);
+    },
+    onSuccess: (targetComputerId) => {
+      void queryClient.invalidateQueries({
+        queryKey: localModelsQueryKey(tenantId, targetComputerId),
+      });
+    },
+  });
+  const activeLocalActionError =
+    selectedLocalEntry &&
+    localActionError &&
+    localActionError.modelId === selectedLocalEntry.model.id
+      ? localActionError.message
+      : undefined;
+  const createLabel =
+    localActionState.kind === "load"
+      ? t(createAgentMessages.loadAndCreate)
+      : localActionState.kind === "make_room"
+        ? t(createAgentMessages.unloadAndCreate)
+        : t(createAgentMessages.create);
 
   function selectComputer(value: string) {
     setComputerId(value);
@@ -271,23 +425,44 @@ export function QuickCreateLocalAgentDialog({
             ) : !setupOpen ? (
               <Button
                 tone="primary"
+                loading={loadMutation.isPending}
                 disabled={
-                  !selectedComputer || !selectedRuntime || !selectedModel
+                  !selectedComputer ||
+                  !selectedRuntime ||
+                  !selectedModel ||
+                  loadMutation.isPending ||
+                  (localActionState.kind === "make_room" && !makeRoomEnough)
                 }
                 onClick={() => {
                   if (!selectedComputer || !selectedRuntime || !selectedModel)
                     return;
-                  setTarget({
+                  const nextTarget: LocalAgentTarget = {
                     computerId: selectedComputer.computer_id,
                     workspaceGrantId:
                       selectedComputer.workspace_grants[0]!.grant_id,
                     runtimeType: selectedRuntime.type,
                     model: selectedModel.id,
                     reasoningEffort: selectedEffort,
-                  });
+                  };
+                  if (
+                    localActionState.kind === "load" ||
+                    localActionState.kind === "make_room"
+                  ) {
+                    loadMutation.mutate({
+                      computerId: selectedComputer.computer_id,
+                      modelId: localActionState.entry.model.id,
+                      nextTarget,
+                      unloadFirst:
+                        localActionState.kind === "make_room"
+                          ? effectiveUnloadIds
+                          : undefined,
+                    });
+                    return;
+                  }
+                  setTarget(nextTarget);
                 }}
               >
-                {t(createAgentMessages.create)}
+                {createLabel}
               </Button>
             ) : null}
           </>
@@ -438,7 +613,7 @@ export function QuickCreateLocalAgentDialog({
                 </SettingSelect>
                 <SettingSelect
                   aria-label={t(createAgentMessages.model)}
-                  disabled={!modelOptions.length}
+                  disabled={!modelOptions.length || loadMutation.isPending}
                   label={t(createAgentMessages.model)}
                   onValueChange={(value) => {
                     setModelId(value);
@@ -447,11 +622,37 @@ export function QuickCreateLocalAgentDialog({
                   placeholder={t(createAgentMessages.noModels)}
                   value={selectedModel?.id ?? ""}
                 >
-                  {modelOptions.map((model) => (
-                    <SelectItem key={model.id} value={model.id}>
-                      {runtimeModelLabel(model, t)}
-                    </SelectItem>
-                  ))}
+                  {modelOptions.map((model) => {
+                    const label = runtimeModelLabel(model, t);
+                    const localEntry = localModelsByPiModel.get(model.id);
+                    return (
+                      <SelectItem
+                        key={model.id}
+                        triggerLabel={
+                          localEntry ? (
+                            <ChoiceLabel
+                              name={label}
+                              status={
+                                <LocalModelOptionStatus entry={localEntry} />
+                              }
+                            />
+                          ) : undefined
+                        }
+                        value={model.id}
+                      >
+                        {localEntry ? (
+                          <ChoiceLabel
+                            name={label}
+                            status={
+                              <LocalModelOptionStatus entry={localEntry} />
+                            }
+                          />
+                        ) : (
+                          label
+                        )}
+                      </SelectItem>
+                    );
+                  })}
                 </SettingSelect>
                 {selectedRuntime?.type === "pi" && modelOptions.length > 0 ? (
                   <p className="pb-1 pl-[calc(7rem+0.75rem)] text-xs text-muted-foreground">
@@ -463,7 +664,7 @@ export function QuickCreateLocalAgentDialog({
                 ) : null}
                 <SettingSelect
                   aria-label={t(createAgentMessages.thinkingEffort)}
-                  disabled={!allowedEfforts.length}
+                  disabled={!allowedEfforts.length || loadMutation.isPending}
                   label={t(createAgentMessages.thinkingEffort)}
                   onValueChange={(value) => setEffort(value)}
                   placeholder={t(createAgentMessages.effortNotSupported)}
@@ -475,6 +676,37 @@ export function QuickCreateLocalAgentDialog({
                     </SelectItem>
                   ))}
                 </SettingSelect>
+                {selectedRuntime?.type === "pi" ? (
+                  <div className="px-2.5 pt-1 empty:hidden">
+                    <PiLocalModelStatusPanel
+                      actionError={activeLocalActionError}
+                      actionState={localActionState}
+                      computerName={selectedComputer.display_name}
+                      disabled={loadMutation.isPending}
+                      modelsLink={modelsLink}
+                      onRecheck={() =>
+                        recheckMutation.mutate(selectedComputer.computer_id)
+                      }
+                      onToggleUnload={
+                        selectedLocalEntry
+                          ? (unloadModelId, checked) =>
+                              setUnloadSelection({
+                                ids: checked
+                                  ? [...effectiveUnloadIds, unloadModelId]
+                                  : effectiveUnloadIds.filter(
+                                      (id) => id !== unloadModelId,
+                                    ),
+                                modelId: selectedLocalEntry.model.id,
+                              })
+                          : undefined
+                      }
+                      recheckError={recheckError}
+                      rechecking={recheckMutation.isPending}
+                      selectedUnloadIds={effectiveUnloadIds}
+                      view={localModels.data}
+                    />
+                  </div>
+                ) : null}
                 {!selectedModel && !loginRuntime ? (
                   selectedComputer &&
                   selectedRuntime?.status === "incompatible" ? (

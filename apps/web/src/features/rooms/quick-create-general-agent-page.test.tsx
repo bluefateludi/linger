@@ -1144,6 +1144,154 @@ describe("quick Local Agent creation", () => {
     expect(screen.getByRole("button", { name: "Create" })).toBeDisabled();
   });
 
+  it("sorts Pi local models by readiness and supports load-and-create and Make room unload-and-create", async () => {
+    const runtime = await testRuntime();
+    const computer = runtime.seed.localComputers[0]!;
+    runtime.seed.localComputers = [
+      {
+        ...computer,
+        runtimes: [
+          {
+            models: [
+              {
+                allowed_reasoning_effort: ["none", "low", "high"],
+                default_reasoning_effort: "high",
+                id: "localmodels-library/spark-x2.6-4b",
+                label: "Spark X2.6 4B",
+              },
+              {
+                allowed_reasoning_effort: ["none", "low", "medium", "high"],
+                default_reasoning_effort: "medium",
+                id: "localmodels-library/loaded-20b",
+                label: "Loaded 20B",
+              },
+            ],
+            status: "ready",
+            type: "pi",
+          },
+        ],
+      },
+    ];
+    const actionHandler = vi.fn(() => ({ outcome: "accepted" }));
+    runtime.server.on(
+      "POST",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/{modelId}/actions",
+      actionHandler,
+    );
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models",
+      () => ({
+        available: true,
+        computer: {
+          computer_id: computer.computer_id,
+          display_name: computer.display_name,
+          status: "online",
+        },
+        models: [
+          {
+            model: {
+              availability: { downloadable: true },
+              context_tokens: 32_768,
+              description: "",
+              download_bytes: 16 * 1024 ** 3,
+              fit: "gpu",
+              id: "loaded-20b:Q4_K_M",
+              memory_bytes: 20 * 1024 ** 3,
+              name: "Loaded 20B",
+              pi_model: "localmodels-library/loaded-20b",
+              pool: "gpu:0",
+              quant: "Q4_K_M",
+              recommended: false,
+              state: "loaded",
+              vision: false,
+            },
+            used_by: [],
+          },
+          {
+            model: {
+              availability: { downloadable: true },
+              context_tokens: 32_768,
+              description: "",
+              download_bytes: 5 * 1024 ** 3,
+              fit: "gpu",
+              id: "spark-x2.6-4b:Q8_0",
+              memory_bytes: 12 * 1024 ** 3,
+              name: "Spark X2.6 4B",
+              pi_model: "localmodels-library/spark-x2.6-4b",
+              pool: "gpu:0",
+              quant: "Q8_0",
+              recommended: false,
+              state: "idle",
+              vision: false,
+            },
+            used_by: [],
+          },
+        ],
+        pools: [
+          {
+            gpu_index: 0,
+            holders: [
+              {
+                bytes: 20 * 1024 ** 3,
+                id: "loaded-20b:Q4_K_M",
+                kind: "model",
+                name: "Loaded 20B",
+              },
+            ],
+            id: "gpu:0",
+            kind: "gpu",
+            total_bytes: 24 * 1024 ** 3,
+            used_bytes: 20 * 1024 ** 3,
+          },
+        ],
+        viewer_is_owner: true,
+      }),
+    );
+
+    const create = agentCreations(runtime);
+    renderCreation(runtime, "local");
+    // Loaded 20B is sorted ahead of standby Spark X2.6 4B and selected by default.
+    await waitFor(() =>
+      expect(setting("Model")).toHaveTextContent(/Loaded 20B.*Loaded/),
+    );
+    expect(screen.getByRole("button", { name: "Create" })).toBeEnabled();
+
+    await choose("Model", "Spark X2.6 4B", "Standby");
+    expect(
+      screen.getByText("Spark X2.6 4B needs 12 GB on GPU 0; 4 GB is free."),
+    ).toBeVisible();
+    const unloadCreate = screen.getByRole("button", {
+      name: "Unload & create",
+    });
+    expect(unloadCreate).toBeEnabled();
+    fireEvent.click(unloadCreate);
+
+    await screen.findByText("Agent chat ready");
+    expect(actionHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: {
+          action: "load",
+          unload_first: ["loaded-20b:Q4_K_M"],
+        },
+        params: {
+          computerId: computer.computer_id,
+          modelId: "spark-x2.6-4b:Q8_0",
+          tenantId: "tenant-northstar",
+        },
+      }),
+    );
+    expect(await create.call(0)).toEqual({
+      tenantId: "tenant-northstar",
+      body: expect.objectContaining({
+        runtime: expect.objectContaining({
+          model: "localmodels-library/spark-x2.6-4b",
+          reasoning_effort: "high",
+        }),
+      }),
+    });
+  });
+
   describe("in the desktop app", () => {
     afterEach(() => {
       delete (window as { lingerDesktop?: unknown }).lingerDesktop;

@@ -9,9 +9,11 @@ import { agentRuntimeMessages } from "./agent-runtime.messages";
 /* The pieces Runtime settings and Create local agent share: a row per
    setting with the product's Select, and the status shown beside a choice. */
 
-export type StatusTone = "ok" | "off" | "warn";
+export type StatusTone = "ok" | "off" | "warn" | "info" | "danger";
 
 const statusDotClass: Record<StatusTone, string> = {
+  danger: "bg-app-danger",
+  info: "bg-app-info",
   off: "bg-muted-foreground/50",
   ok: "bg-[var(--app-status-success-text)]",
   warn: "bg-[var(--app-status-warning-text)]",

@@ -1,15 +1,21 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useState } from "react";
-import { tenantLocalModelsQueryKey } from "@/features/local-models/local-models-queries";
+import { localModelsMessages } from "@/features/local-models/local-models.messages";
+import {
+  localModelsQueryOptions,
+  tenantLocalModelsQueryKey,
+} from "@/features/local-models/local-models-queries";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { type TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type { TeamHubTenantAgent } from "@/features/teamhub/teamhub-types";
 import { useT } from "@/i18n/use-translation";
+import { cn } from "@/lib/cn";
 import type { AgentRuntimeUpdateInput } from "../members/edit-agent-runtime-dialog";
 const EditAgentRuntimeDialog = lazy(async () => ({
   default: (await import("../members/edit-agent-runtime-dialog"))
     .EditAgentRuntimeDialog,
 }));
+import { indexLocalModelsByPiModel } from "../members/pi-local-model-readiness";
 import {
   reasoningEffortLabel,
   useResolvedAgentModelLabel,
@@ -47,6 +53,39 @@ function RuntimeSettingsEntry({ client, registration, tenantId, busy }: Props) {
     tenantId,
     registration.runtime,
   );
+  const placement = registration.runtime.placement;
+  const piComputerId =
+    placement?.type === "local" && placement.runtime_type === "pi"
+      ? placement.computer_id
+      : undefined;
+  const localModels = useQuery({
+    ...localModelsQueryOptions(client, tenantId, piComputerId ?? ""),
+    enabled: Boolean(piComputerId),
+  });
+  const boundLocalEntry = piComputerId
+    ? indexLocalModelsByPiModel(localModels.data).get(
+        registration.runtime.model,
+      )
+    : undefined;
+  const triggerReadiness =
+    boundLocalEntry &&
+    (boundLocalEntry.status === "loading" ||
+      boundLocalEntry.status === "idle" ||
+      boundLocalEntry.status === "failed")
+      ? boundLocalEntry.status
+      : undefined;
+  const triggerReadinessTitle =
+    triggerReadiness === "loading"
+      ? t(
+          boundLocalEntry?.model.concurrency_probing
+            ? localModelsMessages.statusProbingConcurrency
+            : localModelsMessages.statusLoading,
+        )
+      : triggerReadiness === "idle"
+        ? t(localModelsMessages.statusIdle)
+        : triggerReadiness === "failed"
+          ? t(localModelsMessages.statusFailed)
+          : undefined;
   const update = useMutation({
     mutationFn: (input: AgentRuntimeUpdateInput) =>
       teamHubData(
@@ -98,11 +137,26 @@ function RuntimeSettingsEntry({ client, registration, tenantId, busy }: Props) {
         type="button"
         aria-haspopup="dialog"
         aria-expanded={open}
+        title={triggerReadinessTitle}
         onClick={() => {
           update.reset();
           setOpen(true);
         }}
       >
+        {triggerReadiness ? (
+          <span
+            aria-hidden="true"
+            className={cn(
+              "mr-1.5 size-1.5 shrink-0 rounded-full",
+              triggerReadiness === "loading"
+                ? "bg-app-info animate-pulse motion-reduce:animate-none"
+                : triggerReadiness === "failed"
+                  ? "bg-app-danger"
+                  : "bg-muted-foreground/60",
+            )}
+            data-local-model-status={triggerReadiness}
+          />
+        ) : null}
         <span className="agent-model-switch-trigger-label">{label}</span>
         {/* A long model label shortens with an ellipsis; the effort stays. */}
         {effort ? (

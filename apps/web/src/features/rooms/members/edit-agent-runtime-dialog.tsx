@@ -1,5 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useId } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type FormEvent,
+  type ReactNode,
+  useId,
+  useMemo,
+  useState,
+} from "react";
 import { Link } from "react-router";
 
 import { Button } from "@/components/ui/button";
@@ -23,7 +29,18 @@ import {
   type PiLocalModelsState,
   PiRuntimeSetupGuidance,
 } from "@/features/local-computer/pi-runtime-setup-guidance";
-import { localModelsQueryOptions } from "@/features/local-models/local-models-queries";
+import {
+  actOnLocalComputerModel,
+  invalidateOfflineComputer,
+  localModelsQueryKey,
+  localModelsQueryOptions,
+  refreshLocalComputerModels,
+} from "@/features/local-models/local-models-queries";
+import {
+  makeRoomSelection,
+  makesRoom,
+} from "@/features/local-models/local-models-rules";
+import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type {
   TeamHubAgentReasoningEffort,
@@ -43,6 +60,16 @@ import {
   runtimeLabels,
 } from "./agent-move-target";
 import { agentRuntimeMessages } from "./agent-runtime.messages";
+import {
+  LocalModelOptionStatus,
+  PiLocalModelStatusPanel,
+} from "./pi-local-model-panel";
+import {
+  formatLocalModelActionError,
+  indexLocalModelsByPiModel,
+  resolvePiLocalModelActionState,
+  sortPiModelOptions,
+} from "./pi-local-model-readiness";
 import {
   ComputerStatus,
   ChoiceLabel,
@@ -87,6 +114,16 @@ export function EditAgentRuntimeDialog({
 }) {
   const t = useT();
   const formId = useId();
+  const queryClient = useQueryClient();
+  const [unloadSelection, setUnloadSelection] = useState<{
+    ids: string[];
+    modelId: string;
+  } | null>(null);
+  const [localActionError, setLocalActionError] = useState<{
+    message: string;
+    modelId: string;
+  } | null>(null);
+  const [recheckError, setRecheckError] = useState<string>();
   const computers = useQuery({
     queryFn: () => client.listTenantLocalComputers(tenantId),
     queryKey: localComputersQueryKey(tenantId),
@@ -115,12 +152,135 @@ export function EditAgentRuntimeDialog({
     ),
   });
   const piModelsState = classifyPiLocalModelsState(localModels.data);
+  const localModelsByPiModel = useMemo(
+    () =>
+      selection.runtimeType === "pi"
+        ? indexLocalModelsByPiModel(localModels.data)
+        : new Map(),
+    [localModels.data, selection.runtimeType],
+  );
+  const displayedModelOptions = useMemo(
+    () =>
+      selection.runtimeType === "pi"
+        ? sortPiModelOptions(selection.modelOptions, localModelsByPiModel)
+        : selection.modelOptions,
+    [localModelsByPiModel, selection.modelOptions, selection.runtimeType],
+  );
+  const selectedLocalEntry =
+    selection.runtimeType === "pi" && model
+      ? localModelsByPiModel.get(model)
+      : undefined;
+  const localActionState =
+    selection.runtimeType === "pi" && modelIsAvailable && localReady
+      ? resolvePiLocalModelActionState({
+          computerOnline: computer?.status !== "offline",
+          entry: selectedLocalEntry,
+          view: localModels.data,
+        })
+      : { kind: "none" as const };
+  const makeRoomCheck =
+    localActionState.kind === "make_room" ? localActionState.check : undefined;
+  const effectiveUnloadIds = useMemo(() => {
+    if (!makeRoomCheck || !selectedLocalEntry) return [];
+    const loadedIds = new Set(
+      makeRoomCheck.loaded.map((item) => item.model.id),
+    );
+    const raw =
+      unloadSelection && unloadSelection.modelId === selectedLocalEntry.model.id
+        ? unloadSelection.ids
+        : makeRoomSelection(makeRoomCheck);
+    return raw.filter((id) => loadedIds.has(id));
+  }, [makeRoomCheck, selectedLocalEntry, unloadSelection]);
+  const makeRoomEnough = makeRoomCheck
+    ? makeRoomCheck.needBytes <= makeRoomCheck.pool.total_bytes &&
+      makesRoom(makeRoomCheck, new Set(effectiveUnloadIds))
+    : true;
+  const loadMutation = useMutation({
+    mutationFn: async (input: {
+      computerId: string;
+      modelId: string;
+      runtime: Runtime;
+      unloadFirst?: string[];
+    }) => {
+      if (!client.api) {
+        throw new Error(t(agentRuntimeMessages.optionsUnavailable));
+      }
+      await actOnLocalComputerModel(
+        client as TeamHubClient,
+        tenantId,
+        input.computerId,
+        {
+          action: "load",
+          modelId: input.modelId,
+          unloadFirst: input.unloadFirst,
+        },
+      );
+      return input;
+    },
+    onError: (cause, input) => {
+      setLocalActionError({
+        message: formatLocalModelActionError(cause, t),
+        modelId: input.modelId,
+      });
+      if (
+        cause instanceof TeamHubError &&
+        cause.code === "LOCAL_COMPUTER_OFFLINE"
+      ) {
+        void invalidateOfflineComputer(queryClient, tenantId, input.computerId);
+      } else {
+        void queryClient.invalidateQueries({
+          queryKey: localModelsQueryKey(tenantId, input.computerId),
+        });
+      }
+    },
+    onMutate: () => {
+      setLocalActionError(null);
+      setRecheckError(undefined);
+    },
+    onSuccess: (input) => {
+      void queryClient.invalidateQueries({
+        queryKey: localModelsQueryKey(tenantId, input.computerId),
+      });
+      onSave({ runtime: input.runtime });
+    },
+  });
+  const recheckMutation = useMutation({
+    mutationFn: async (computerId: string) => {
+      if (!client.api) {
+        throw new Error(t(agentRuntimeMessages.optionsUnavailable));
+      }
+      await refreshLocalComputerModels(
+        client as TeamHubClient,
+        tenantId,
+        computerId,
+      );
+      return computerId;
+    },
+    onError: (cause, computerId) => {
+      setRecheckError(formatLocalModelActionError(cause, t));
+      if (
+        cause instanceof TeamHubError &&
+        cause.code === "LOCAL_COMPUTER_OFFLINE"
+      ) {
+        void invalidateOfflineComputer(queryClient, tenantId, computerId);
+      }
+    },
+    onMutate: () => {
+      setRecheckError(undefined);
+    },
+    onSuccess: (computerId) => {
+      void queryClient.invalidateQueries({
+        queryKey: localModelsQueryKey(tenantId, computerId),
+      });
+    },
+  });
   const unavailableModelLabel =
     (localModels.data?.available
       ? localModels.data.models.find((item) => item.model.pi_model === model)
           ?.model.name
       : undefined) ?? model;
   const loading = computers.isPending;
+  const submitting = isPending || loadMutation.isPending;
   const placementLocked = field === "model" || field === "reasoning";
   const reboundGrant =
     !moving &&
@@ -131,7 +291,28 @@ export function EditAgentRuntimeDialog({
   const noWritableGrant = Boolean(computer) && !grant;
   const unavailable =
     (computers.isError && !computers.data) || (!loading && !computer);
-  const canSave = Boolean(modelIsAvailable && localReady && target);
+  const canSave = Boolean(
+    modelIsAvailable &&
+    localReady &&
+    target &&
+    (localActionState.kind !== "make_room" || makeRoomEnough),
+  );
+  const activeLocalActionError =
+    selectedLocalEntry &&
+    localActionError &&
+    localActionError.modelId === selectedLocalEntry.model.id
+      ? localActionError.message
+      : undefined;
+  const primaryLabel =
+    localActionState.kind === "load"
+      ? t(agentRuntimeMessages.loadAndSwitch)
+      : localActionState.kind === "make_room"
+        ? t(agentRuntimeMessages.unloadAndSwitch)
+        : t(
+            moving
+              ? agentRuntimeMessages.moveAgent
+              : agentRuntimeMessages.saveRuntime,
+          );
 
   const modelsLink = (text: string) =>
     selection.computerId ? (
@@ -168,38 +349,56 @@ export function EditAgentRuntimeDialog({
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!canSave || !target || isPending || busy) return;
-    onSave({ runtime: agentRuntimeUpdate(target) });
+    if (!canSave || !target || submitting || busy) return;
+    const runtimePayload = agentRuntimeUpdate(target);
+    if (
+      (localActionState.kind === "load" ||
+        localActionState.kind === "make_room") &&
+      selection.computerId
+    ) {
+      loadMutation.mutate({
+        computerId: selection.computerId,
+        modelId: localActionState.entry.model.id,
+        runtime: runtimePayload,
+        unloadFirst:
+          localActionState.kind === "make_room"
+            ? effectiveUnloadIds
+            : undefined,
+      });
+      return;
+    }
+    onSave({ runtime: runtimePayload });
   }
 
   return (
     <ModalDialog
-      onClose={onClose}
+      onClose={() => {
+        if (!submitting) onClose();
+      }}
       size="md"
       title={t(agentRuntimeMessages.title)}
       footer={
         <>
-          <Button onClick={onClose} type="button">
+          <Button disabled={submitting} onClick={onClose} type="button">
             {t(commonMessages.cancel)}
           </Button>
           <Button
-            disabled={busy || isPending || loading || unavailable || !canSave}
+            disabled={busy || submitting || loading || unavailable || !canSave}
             form={formId}
-            loading={isPending}
+            loading={submitting}
             tone="primary"
             type="submit"
           >
-            {t(
-              moving
-                ? agentRuntimeMessages.moveAgent
-                : agentRuntimeMessages.saveRuntime,
-            )}
+            {primaryLabel}
           </Button>
         </>
       }
     >
       <form id={formId} onSubmit={submit}>
-        <fieldset className="min-w-0 px-3 pb-1" disabled={isPending || loading}>
+        <fieldset
+          className="min-w-0 px-3 pb-1"
+          disabled={submitting || loading}
+        >
           <SettingSelect
             aria-label={t(agentRuntimeMessages.computerLabel)}
             disabled={placementLocked}
@@ -287,18 +486,39 @@ export function EditAgentRuntimeDialog({
                     })}
               </SelectItem>
             ) : null}
-            {selection.modelOptions.map((item) => (
-              <SelectItem key={item.id} value={item.id}>
-                {item.label}
-              </SelectItem>
-            ))}
+            {displayedModelOptions.map((item) => {
+              const localEntry = localModelsByPiModel.get(item.id);
+              return (
+                <SelectItem
+                  key={item.id}
+                  triggerLabel={
+                    localEntry ? (
+                      <ChoiceLabel
+                        name={item.label}
+                        status={<LocalModelOptionStatus entry={localEntry} />}
+                      />
+                    ) : undefined
+                  }
+                  value={item.id}
+                >
+                  {localEntry ? (
+                    <ChoiceLabel
+                      name={item.label}
+                      status={<LocalModelOptionStatus entry={localEntry} />}
+                    />
+                  ) : (
+                    item.label
+                  )}
+                </SelectItem>
+              );
+            })}
           </SettingSelect>
           {selection.runtimeType === "pi" &&
           selection.computerId &&
           !loading &&
           !unavailable &&
           localReady &&
-          selection.modelOptions.length > 0 ? (
+          displayedModelOptions.length > 0 ? (
             <p className="pb-1 pl-[calc(7rem+0.75rem)] text-xs text-muted-foreground">
               <RichMessage
                 message={createAgentMessages.manageModels}
@@ -313,6 +533,37 @@ export function EditAgentRuntimeDialog({
             value={selection.reasoningEffort}
           />
           <div className="space-y-3 px-2.5 pb-2 pt-2 empty:hidden">
+            {computer ? (
+              <PiLocalModelStatusPanel
+                actionError={activeLocalActionError}
+                actionState={localActionState}
+                computerName={computer.display_name}
+                currentAgentManagementId={registration.agent_management_id}
+                currentModel={registration.runtime.model}
+                disabled={submitting || busy}
+                modelsLink={modelsLink}
+                onRecheck={
+                  client.api && selection.computerId
+                    ? () => recheckMutation.mutate(selection.computerId)
+                    : undefined
+                }
+                onToggleUnload={
+                  selectedLocalEntry
+                    ? (modelId, checked) =>
+                        setUnloadSelection({
+                          ids: checked
+                            ? [...effectiveUnloadIds, modelId]
+                            : effectiveUnloadIds.filter((id) => id !== modelId),
+                          modelId: selectedLocalEntry.model.id,
+                        })
+                    : undefined
+                }
+                recheckError={recheckError}
+                rechecking={recheckMutation.isPending}
+                selectedUnloadIds={effectiveUnloadIds}
+                view={localModels.data}
+              />
+            ) : null}
             <EditAgentRuntimeFeedback
               busy={busy}
               computer={computer}
