@@ -32,10 +32,10 @@ info.setStringValues(
   { lang: 1033, codepage: 1200 },
   {
     CompanyName: "Linger",
-    FileDescription: "Linger",
-    InternalName: "Linger",
+    FileDescription: "Linger Mobile",
+    InternalName: "Linger Mobile",
     OriginalFilename: "Linger.exe",
-    ProductName: "Linger",
+    ProductName: "Linger Mobile",
     FileVersion: version,
     ProductVersion: version,
   },

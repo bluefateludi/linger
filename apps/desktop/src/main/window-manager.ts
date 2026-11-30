@@ -312,7 +312,7 @@ export class WindowManagerModule implements Module {
       minWidth: 800,
       minHeight: 560,
       show: false,
-      title: "Linger",
+      title: "Linger Mobile",
       backgroundColor: CANVAS,
       icon: nativeImage.createFromBuffer(Buffer.from(iconPng)),
       ...chrome(process.platform),
