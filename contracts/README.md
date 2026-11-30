@@ -120,7 +120,7 @@ Progress and outcomes travel back only as snapshots:
    hub/verification error codes, `execute` `local_models_custom` `search`/`probe`,
    and `local_models` `custom_download`/`smoke_test`/`load` `force`+`context_tokens`)
    are gated on `local_models_custom`
-   (`FIRST_LOCAL_MODELS_CUSTOM_COMPUTER_VERSION`, `0.71.0`); a Daemon talking to
+   (`FIRST_LOCAL_MODELS_CUSTOM_COMPUTER_VERSION`, `0.72.0`); a Daemon talking to
    an older Agent Service strips those fields and downgrades new codes, while
    TeamHub serves `POST .../local-models/custom/{search,probe,download}` and
    returns HTTP 200 for classified `probe` outcomes (including `gated` with

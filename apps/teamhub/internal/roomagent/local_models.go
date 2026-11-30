@@ -24,7 +24,7 @@ var (
 	// model library on this connection, so it cannot take the action.
 	ErrLocalModelsUnsupported = errors.New("Local Computer does not report a model library")
 	// ErrLocalModelsCustomUnsupported: the connected Computer release predates
-	// custom local model support (0.71.0).
+	// custom local model support (0.72.0).
 	ErrLocalModelsCustomUnsupported = errors.New("Local Computer does not support custom local models")
 	// ErrLocalModelsTimeout: the Computer did not answer the action in time.
 	ErrLocalModelsTimeout = errors.New("Local Computer did not answer the local-models action")

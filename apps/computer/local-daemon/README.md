@@ -416,7 +416,7 @@ downloaded model that Run's Agent names.
   `engine_done` progress fields or status row), `engine: "mlx"`,
   `host.supported_formats`, and
   hub/verification error codes) are sent only when `runner.welcome`'s
-  `service_features` names `local_models_custom` (Computer 0.71.0 or later) and
+  `service_features` names `local_models_custom` (Computer 0.72.0 or later) and
   are stripped/downgraded otherwise. Custom `search`, `probe`, and
   `custom_download` pass transient hub tokens to `localmodels` exclusively over
   stdin (`--config-stdin`, never argv), redact `hf_` and `ms_`/`ms-` tokens

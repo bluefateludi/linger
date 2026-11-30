@@ -218,10 +218,11 @@ describe("Runner Gateway local models", () => {
         "antigravity_usage_provider",
         "local_models_admission_v2",
         "local_model_loading_status",
+        "browser_pairing",
       ],
     ],
     [
-      "0.71.0",
+      "0.72.0",
       [
         "local_models",
         "byok_endpoint",
@@ -242,6 +243,31 @@ describe("Runner Gateway local models", () => {
         "antigravity_usage_provider",
         "local_models_admission_v2",
         "local_model_loading_status",
+        "browser_pairing",
+      ],
+    ],
+    [
+      "0.71.0",
+      [
+        "local_models",
+        "byok_endpoint",
+        "local_models_diagnostics",
+        "model_invoke_outcomes",
+        "local_models_engine",
+        "local_models_concurrency_probe",
+        "local_voice_asr",
+        "local_model_unavailable",
+        "model_gateway_unavailable",
+        "local_models_external_holders",
+        "local_models_storage",
+        "runtime_failure_detail",
+        "operation_background_wait",
+        "dynamic_reasoning_efforts",
+        "antigravity_history",
+        "antigravity_usage_provider",
+        "local_models_admission_v2",
+        "local_model_loading_status",
+        "browser_pairing",
       ],
     ],
     [
@@ -1405,41 +1431,56 @@ describe("runner.local_models concurrency probing and ModelQueue wiring", () => 
     ).rejects.toBeInstanceOf(LocalComputerCapabilityError);
   });
 
-  it("rejects custom model RPCs and smoke_test on Computers below 0.71.0", async () => {
-    const { gateway, connection } = await connectWithPi("0.70.0");
-    await connection.receive({
-      type: "runner.local_models",
-      protocol_version: "2",
-      runner_id: target.computerId,
-      sent_at: new Date().toISOString(),
-      revision: 1,
-      local_models: snapshot("v1"),
-    });
-    await expect(
-      gateway.probeCustomLocalModel({
-        ...target,
-        input: { target: "bartowski/Qwen2.5-7B-Instruct-GGUF" },
-      }),
-    ).rejects.toMatchObject({ name: "LocalModelsCustomUnsupportedError" });
-    await expect(
-      gateway.searchCustomLocalModels({
-        ...target,
-        input: { query: "qwen" },
-      }),
-    ).rejects.toMatchObject({ name: "LocalModelsCustomUnsupportedError" });
-    await expect(
-      gateway.actOnLocalModels({
-        ...target,
-        action: "smoke_test",
-        modelId: "custom.hf.bartowski--qwen:Q4_K_M",
-        contextTokens: 4096,
-        expiresAt: new Date(Date.now() + 10_000).toISOString(),
-      }),
-    ).rejects.toMatchObject({ name: "LocalModelsCustomUnsupportedError" });
+  it("rejects custom model RPCs, custom_download, and smoke_test on Computers below 0.72.0 including shipped 0.71.0", async () => {
+    for (const version of ["0.70.0", "0.71.0"]) {
+      const { gateway, connection, sent } = await connectWithPi(version);
+      await connection.receive({
+        type: "runner.local_models",
+        protocol_version: "2",
+        runner_id: target.computerId,
+        sent_at: new Date().toISOString(),
+        revision: 1,
+        local_models: snapshot("v1"),
+      });
+      const sentBefore = sent.length;
+      await expect(
+        gateway.probeCustomLocalModel({
+          ...target,
+          input: { target: "bartowski/Qwen2.5-7B-Instruct-GGUF" },
+        }),
+      ).rejects.toMatchObject({ name: "LocalModelsCustomUnsupportedError" });
+      await expect(
+        gateway.searchCustomLocalModels({
+          ...target,
+          input: { query: "qwen" },
+        }),
+      ).rejects.toMatchObject({ name: "LocalModelsCustomUnsupportedError" });
+      await expect(
+        gateway.downloadCustomLocalModel({
+          ...target,
+          customDownload: {
+            hub: "huggingface",
+            repo_id: "bartowski/Qwen2.5-7B-Instruct-GGUF",
+            variant_id: "Q4_K_M",
+          },
+          expiresAt: new Date(Date.now() + 10_000).toISOString(),
+        }),
+      ).rejects.toMatchObject({ name: "LocalModelsCustomUnsupportedError" });
+      await expect(
+        gateway.actOnLocalModels({
+          ...target,
+          action: "smoke_test",
+          modelId: "custom.hf.bartowski--qwen:Q4_K_M",
+          contextTokens: 4096,
+          expiresAt: new Date(Date.now() + 10_000).toISOString(),
+        }),
+      ).rejects.toMatchObject({ name: "LocalModelsCustomUnsupportedError" });
+      expect(sent.slice(sentBefore)).toEqual([]);
+    }
   });
 
-  it("relays custom search, probe, download, and smoke_test on Computers 0.71.0+", async () => {
-    const { gateway, connection, sent } = await connectWithPi("0.71.0");
+  it("relays custom search, probe, download, and smoke_test on Computers 0.72.0+", async () => {
+    const { gateway, connection, sent } = await connectWithPi("0.72.0");
     await connection.receive({
       type: "runner.local_models",
       protocol_version: "2",

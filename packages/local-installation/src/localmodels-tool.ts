@@ -1307,9 +1307,6 @@ actions, _ = gateway_bifrost.plan_tools({}, sys.platform, arch, False, str(tools
 bifrost_action = next((a for a in actions if a["tool"] == "bifrost"), None)
 if bifrost_action is None:
     raise harness.HarnessError("Bifrost plan did not return a bifrost action")
-fetch_artifact = getattr(harness, "fetch_artifact", None)
-if fetch_artifact is None:
-    fetch_artifact = getattr(harness, "_fetch")
 archive = Path(harness.archive_files(tools_dir, artifact)[0])
 already_cached = (
     bifrost_action["action"] == "reuse"

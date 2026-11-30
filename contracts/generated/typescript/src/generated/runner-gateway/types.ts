@@ -195,7 +195,7 @@ export type CapabilityLocalAsrTranscribeExecute = LocalSkillCommandIdentity & {
   audio_wav_base64: string;
 };
 /**
- * Synchronous custom hub search or zero-download probe on the Computer. Sent only to Computer 0.71.0 and later.
+ * Synchronous custom hub search or zero-download probe on the Computer. Sent only to Computer 0.72.0 and later.
  */
 export type CapabilityLocalModelsCustom = LocalSkillCommandIdentity & {
   type: "execute";

@@ -104,7 +104,7 @@ info:
     custom_download and smoke_test actions on local_models, and custom/
     verification/shard/mlx/supported_formats snapshot fields) travel only after
     a runner.welcome whose service_features names local_models_custom,
-    advertised to Computer 0.71.0 and later.
+    advertised to Computer 0.72.0 and later.
     execute with kind model_source reads or switches the Computer's model
     source. A BYOK input names its address as base_url, path and endpoint
     with an explicit protocol, and the Computer sends one request there; the

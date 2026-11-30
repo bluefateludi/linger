@@ -113,11 +113,11 @@ export class LocalModelsActionTimeoutError extends Error {
   }
 }
 
-/** The connected Computer release predates custom local models (0.71.0). */
+/** The connected Computer release predates custom local models (0.72.0). */
 export class LocalModelsCustomUnsupportedError extends LocalComputerCapabilityError {
   constructor() {
     super(
-      "Local Computer must be updated to 0.71.0 or later for custom local models",
+      "Local Computer must be updated to 0.72.0 or later for custom local models",
     );
     this.name = "LocalModelsCustomUnsupportedError";
   }

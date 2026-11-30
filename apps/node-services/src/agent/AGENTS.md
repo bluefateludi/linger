@@ -236,7 +236,7 @@ take precedence.
 - Custom hub local models (`local_models_custom` in `runner.welcome`'s
   `service_features`, `execute` `local_models_custom` `search`/`probe`, and
   `local_models` `custom_download`, `smoke_test`, and `load` `force`/`context_tokens`)
-  are sent only to Computer 0.71.0 or later
+  are sent only to Computer 0.72.0 or later
   (`FIRST_LOCAL_MODELS_CUSTOM_COMPUTER_VERSION`); older Computers answer `409`
   `LOCAL_MODELS_CUSTOM_UNSUPPORTED`, and a Daemon talking to an older Agent
   Service strips custom snapshot fields and downgrades new hub/verification

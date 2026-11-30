@@ -4006,7 +4006,7 @@ export const runnerGatewayEnvelopeSchema = {
     },
     CapabilityLocalModelsCustom: {
       description:
-        "Synchronous custom hub search or zero-download probe on the Computer. Sent only to Computer 0.71.0 and later.",
+        "Synchronous custom hub search or zero-download probe on the Computer. Sent only to Computer 0.72.0 and later.",
       type: "object",
       unevaluatedProperties: false,
       allOf: [

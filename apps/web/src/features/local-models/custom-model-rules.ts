@@ -12,7 +12,7 @@ import type {
   LocalModelsView,
   LocalModelView,
 } from "./local-models-queries";
-import { downloadStopped, memorySummary } from "./local-models-rules";
+import { downloadStopped } from "./local-models-rules";
 
 const GIB = 1024 ** 3;
 const MEMORY_MULTIPLIER = 1.2;
@@ -110,6 +110,12 @@ export interface CustomHostHeadroom {
   supportsMlx: boolean;
 }
 
+function hostPoolTotalBytes(view: LocalModelsView): number {
+  const gpus = view.pools.filter((pool) => pool.kind === "gpu");
+  const pools = gpus.length ? gpus : view.pools;
+  return pools.reduce((sum, pool) => sum + pool.total_bytes, 0);
+}
+
 /**
  * Derives disk and memory headroom for custom-model preflight from a real
  * Computer snapshot, preferring fresher probe host figures when available.
@@ -119,7 +125,9 @@ export function deriveCustomHostHeadroom(
   probeHost?: CustomModelProbeHost,
 ): CustomHostHeadroom {
   const host = view.computer.host;
-  const summary = view.available ? memorySummary(view) : undefined;
+  const fallbackPoolTotalBytes = view.available
+    ? hostPoolTotalBytes(view)
+    : undefined;
   const supportedFormats: readonly CustomModelFormat[] = probeHost
     ?.supported_formats?.length
     ? probeHost.supported_formats
@@ -129,7 +137,7 @@ export function deriveCustomHostHeadroom(
   const maxUsableMemoryBytes =
     probeHost?.pool_hard_ceiling_bytes ??
     probeHost?.pool_total_bytes ??
-    summary?.totalBytes ??
+    fallbackPoolTotalBytes ??
     0;
   const softMemoryBudgetBytes =
     probeHost?.pool_soft_budget_bytes ??

@@ -126,7 +126,7 @@ export const FIRST_LOCAL_MODELS_FORCE_LOAD_COMPUTER_VERSION = "0.70.0";
 // The first release that understands the `local_models_custom` welcome feature
 // and handles `execute` kind `local_models_custom` plus `custom_download` and
 // `smoke_test` actions on `local_models`.
-export const FIRST_LOCAL_MODELS_CUSTOM_COMPUTER_VERSION = "0.71.0";
+export const FIRST_LOCAL_MODELS_CUSTOM_COMPUTER_VERSION = "0.72.0";
 
 // The first release that accepts start_pairing and cancel_pairing browser
 // connection commands and emits optional pairing fields on status.
