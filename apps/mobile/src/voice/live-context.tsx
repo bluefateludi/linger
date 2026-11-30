@@ -16,7 +16,7 @@ import { useOutbox } from "../chat/outbox-context";
 import { useTeamHub } from "../state/queries";
 import type { LiveLine } from "./live-turns";
 import { startLive, type LiveRun, type LiveStatus } from "./live-run";
-import { useSessionSource } from "./use-session-source";
+import { useHostSessions } from "./use-session-source";
 
 export interface LiveCall {
   /** The computer the call started with; it never moves to another. */
@@ -51,7 +51,9 @@ const LiveContext = createContext<LiveControls | undefined>(undefined);
 
 export function LiveProvider(props: { readonly children: ReactNode }) {
   const teamHub = useTeamHub();
-  const sessions = useSessionSource();
+  // The provider mounts before the active computer loads, so each call takes
+  // the sessions of the computer it starts on, never one fixed at mount.
+  const sessionsFor = useHostSessions();
   const outbox = useOutbox();
   const latestOutbox = useRef(outbox);
   useEffect(() => {
@@ -94,7 +96,7 @@ export function LiveProvider(props: { readonly children: ReactNode }) {
         const started = startLive({
           roomId,
           hostId: host,
-          sessions,
+          sessions: sessionsFor(host),
           save: (turnId, text, marker) => {
             const key = `voice-mode:${turnId}`;
             void latestOutbox.current
@@ -136,7 +138,7 @@ export function LiveProvider(props: { readonly children: ReactNode }) {
       },
       current: () => call,
     };
-  }, [sessions]);
+  }, [sessionsFor]);
 
   // A call belongs to the computer it started with: switching computers, or
   // the provider going away, ends it.

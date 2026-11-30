@@ -1,54 +1,28 @@
 // Voice outlives a single session: when the connection manager reconnects,
-// the Bridge stream and the events stream resume on the next session. This
-// hook hands them the open session, or waits for the next one.
-import { useCallback, useEffect, useRef } from "react";
+// the Bridge stream and the events stream resume on the next session. These
+// hooks hand them the open session of their computer, or wait for the next.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useComputer } from "../computer/computer-context";
-import type { PhoneSession } from "../session/session";
+import { HostSessions, type SessionSource } from "./host-sessions";
 
-export type SessionSource = (signal: AbortSignal) => Promise<PhoneSession>;
+export type { SessionSource } from "./host-sessions";
 
-export function useSessionSource(): SessionSource {
+/** Session sources for any computer, resolved when the call starts. */
+export function useHostSessions(): (hostId: string) => SessionSource {
   const { session, active } = useComputer();
-  // A voice task belongs to the computer it started with; after a switch,
-  // another computer's session must never carry its audio or credential.
-  const hostId = useRef(active?.hostId);
-  const mine = active?.hostId === hostId.current ? session : undefined;
-  const current = useRef(mine);
-  const waiters = useRef(new Set<(session: PhoneSession) => void>());
-
+  const hostId = active?.hostId;
+  const [current] = useState(() => new HostSessions());
   useEffect(() => {
-    current.current = mine;
-    const session = mine;
-    if (!session || session.closed) return;
-    const waiting = [...waiters.current];
-    waiters.current.clear();
-    for (const wake of waiting) wake(session);
-  }, [mine]);
+    current.update(hostId, session);
+  }, [current, hostId, session]);
+  return useCallback((host: string) => current.forHost(host), [current]);
+}
 
-  return useCallback(
-    (signal) =>
-      new Promise<PhoneSession>((resolve, reject) => {
-        const open = current.current;
-        if (open && !open.closed) {
-          resolve(open);
-          return;
-        }
-        const onAbort = () => {
-          waiters.current.delete(wake);
-          reject(new Error("aborted"));
-        };
-        const wake = (next: PhoneSession) => {
-          signal.removeEventListener("abort", onAbort);
-          resolve(next);
-        };
-        if (signal.aborted) {
-          reject(new Error("aborted"));
-          return;
-        }
-        waiters.current.add(wake);
-        signal.addEventListener("abort", onAbort, { once: true });
-      }),
-    [],
-  );
+/** Sessions of the computer that was active when the caller mounted. */
+export function useSessionSource(): SessionSource {
+  const { active } = useComputer();
+  const forHost = useHostSessions();
+  const hostId = useRef(active?.hostId);
+  return useMemo(() => forHost(hostId.current ?? ""), [forHost]);
 }
