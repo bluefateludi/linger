@@ -1,12 +1,14 @@
 import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import {
   isByokProtocol,
   validByokPath,
   type ByokProtocol,
 } from "@linger/service-kit/byok-endpoint";
 import { atomicPrivate, readPrivate } from "./instance.js";
+import { redactLocalmodelsOutput } from "./localmodels-failure.js";
 import {
   localmodelsBaseDirectory,
   localmodelsStateDirectory,
@@ -217,16 +219,134 @@ function byokStdin(config: ByokEndpoint & Partial<ByokConfiguration>): string {
   });
 }
 
+const MAX_FAILURE_MESSAGE_LENGTH = 300;
+// Short placeholder keys (for example "k" or "local" for unauthenticated local
+// servers) must not mangle ordinary English words when echoed nowhere; header,
+// assignment, and URL redaction still strip them everywhere credentials appear.
+const MIN_BARE_SECRET_REDACTION_LENGTH = 6;
+
+function redactByokText(text: string, secret?: string): string {
+  const trimmedSecret = secret?.trim();
+  let sanitized = text;
+  if (
+    trimmedSecret &&
+    trimmedSecret.length >= MIN_BARE_SECRET_REDACTION_LENGTH
+  ) {
+    sanitized = sanitized.replaceAll(trimmedSecret, "[REDACTED]");
+    const encoded = encodeURIComponent(trimmedSecret);
+    if (encoded !== trimmedSecret)
+      sanitized = sanitized.replaceAll(encoded, "[REDACTED]");
+  }
+  return redactLocalmodelsOutput(sanitized);
+}
+
+function cleanFailureLine(raw: string, secret?: string): string | undefined {
+  const cleaned = redactByokText(raw, secret).replace(/\s+/g, " ").trim();
+  if (!cleaned) return undefined;
+  return cleaned.length > MAX_FAILURE_MESSAGE_LENGTH
+    ? `${cleaned.slice(0, MAX_FAILURE_MESSAGE_LENGTH - 1)}\u2026`
+    : cleaned;
+}
+
+function isTelemetryJsonEvent(record: Record<string, unknown>): boolean {
+  return (
+    record.kind === "progress" ||
+    record.kind === "stage" ||
+    record.event === "progress" ||
+    record.event === "stage"
+  );
+}
+
+function isStructuredErrorJsonEvent(record: Record<string, unknown>): boolean {
+  return (
+    record.kind === "error" ||
+    record.event === "error" ||
+    record.ok === false ||
+    (typeof record.schema === "string" &&
+      /^localmodels\.[a-z-]+-error\/v1$/.test(record.schema))
+  );
+}
+
+function hasStructuredJsonAnswer(
+  parsed: Record<string, unknown> | undefined,
+): parsed is Record<string, unknown> {
+  return parsed !== undefined && !isTelemetryJsonEvent(parsed);
+}
+
+/**
+ * Extracts a redacted single-line diagnostic from stderr when localmodels
+ * fails without emitting a structured JSON answer on stdout (for example
+ * "error: Runtime state has a foreign or unreadable owner"). Skips JSONL
+ * progress/stage telemetry and ignores non-error JSON objects so neither
+ * telemetry nor echoed config payloads surface.
+ */
+function stderrSummary(
+  stderr: string | undefined,
+  secret?: string,
+): string | undefined {
+  const lines = (stderr ?? "")
+    .split(/\r?\n/)
+    .map((line) => stripVTControlCharacters(line).trim())
+    .filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i]!;
+    if (line.startsWith("{")) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        parsed = undefined;
+      }
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const record = parsed as Record<string, unknown>;
+        if (isTelemetryJsonEvent(record)) continue;
+        if (isStructuredErrorJsonEvent(record)) {
+          for (const key of ["message", "detail", "error"] as const) {
+            if (typeof record[key] !== "string") continue;
+            const message = cleanFailureLine(record[key], secret);
+            if (message) return message;
+          }
+        }
+        continue;
+      }
+    }
+    return cleanFailureLine(line.replace(/^error:\s*/i, ""), secret);
+  }
+  return undefined;
+}
+
+function resolveFailureMessage(
+  parsed: Record<string, unknown> | undefined,
+  fallback: string,
+  stderr?: string,
+  secret?: string,
+): string {
+  if (hasStructuredJsonAnswer(parsed)) {
+    if (typeof parsed.message === "string") {
+      const message = cleanFailureLine(parsed.message, secret);
+      if (message) return message;
+    }
+    // A structured JSON answer owns the outcome even when it omits message;
+    // unrelated stderr warnings must not override it.
+    return fallback;
+  }
+  return stderrSummary(stderr, secret) ?? fallback;
+}
+
 function endpointFailure(
   parsed: Record<string, unknown> | undefined,
   fallback: string,
   fallbackCode: string,
+  stderr?: string,
+  secret?: string,
 ): Error {
-  const message =
-    typeof parsed?.message === "string" && parsed.message
-      ? parsed.message
-      : fallback;
-  const code = typeof parsed?.code === "string" ? parsed.code : fallbackCode;
+  const message = resolveFailureMessage(parsed, fallback, stderr, secret);
+  const code =
+    hasStructuredJsonAnswer(parsed) &&
+    typeof parsed.code === "string" &&
+    parsed.code.trim()
+      ? parsed.code.trim()
+      : fallbackCode;
   return Object.assign(new Error(message), { code });
 }
 
@@ -320,6 +440,8 @@ export async function checkByokEndpoint(
       parsed,
       "Could not verify the BYOK endpoint. Check the URL, API key, model ID and network.",
       "BYOK_CHECK_FAILED",
+      result.code !== 0 ? result.stderr : undefined,
+      validated.apiKey,
     );
   return {
     ok: true,
@@ -359,6 +481,8 @@ export async function listByokModels(
       parsed,
       "Could not list the endpoint's models. Check the URL, API key and network.",
       "BYOK_MODELS_FAILED",
+      result.code !== 0 ? result.stderr : undefined,
+      validated.apiKey,
     );
   const models: ByokModelListing["models"] = [];
   for (const row of parsed.models as unknown[]) {
@@ -598,17 +722,17 @@ function sourceApplyFailure(
   stdout: string,
   message: string,
   code: string,
+  stderr?: string,
+  secret?: string,
 ): InstallOutcome {
-  let detail = message;
-  let detailCode = code;
   const errDoc = lastJsonObject(stdout);
-  if (typeof errDoc?.message === "string" && errDoc.message)
-    detail = errDoc.message;
-  if (
-    typeof errDoc?.code === "string" &&
+  const detail = resolveFailureMessage(errDoc, message, stderr, secret);
+  const detailCode =
+    hasStructuredJsonAnswer(errDoc) &&
+    typeof errDoc.code === "string" &&
     SOURCE_ERROR_CODE_PATTERN.test(errDoc.code)
-  )
-    detailCode = errDoc.code;
+      ? errDoc.code
+      : code;
   return {
     code: 1,
     state: "failed",
@@ -767,6 +891,8 @@ export async function prepareByokRuntime(
       result.stdout,
       "BYOK gateway configuration failed. Check the endpoint settings and retry.",
       "BYOK_GATEWAY_FAILED",
+      result.stderr,
+      validated.apiKey,
     );
   options.onEvent({
     kind: "stage",
@@ -815,6 +941,7 @@ export async function applyNativeSource(
         result.stdout,
         "Could not set the model source. Retry setup.",
         "MODEL_SOURCE_FAILED",
+        result.stderr,
       );
 }
 
@@ -961,6 +1088,7 @@ export async function mountSavedByokSource(
         result.stdout,
         fallback,
         "BYOK_GATEWAY_FAILED",
+        result.stderr,
       );
   } catch (error) {
     options.signal.throwIfAborted();

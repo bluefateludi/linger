@@ -335,7 +335,14 @@ local model stack stopped while `model-source.json` names `byok` or
 `subscription` (omitting `--main-plan` from `prepareFoundationServices`, and
 keeping the active BYOK or subscription runtime for `prepareModelGateway`).
 The installer reads `model-source.json` (`readByokEnvironment`) but never
-writes it. When a deployed local-model stack's binding reports a stopped
+writes it. When `localmodels source` commands (`checkByokEndpoint`,
+`listByokModels`, `prepareByokRuntime`, `applyNativeSource`,
+`mountSavedByokSource`) fail without a structured JSON answer on stdout, they
+preserve a redacted single-line diagnostic from stderr (skipping JSONL
+progress/stage lines and non-error JSON objects, and redacting submitted BYOK
+API keys and credentials) rather than replacing it with a generic fallback; a
+structured JSON answer on stdout always takes precedence over stderr. When a
+deployed local-model stack's binding reports a stopped
 service or gateway (`deployment-unavailable` or `gateway-unavailable`) and its
 saved plan inputs still match, `prepareLocalModels` starts the installed stack
 in place with `localmodels stack up` first (no re-plan against a newer

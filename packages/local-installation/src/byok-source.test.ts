@@ -1297,3 +1297,488 @@ describe("runtime_paths persistence across model-source apply", () => {
     expect(resolveEnv).not.toHaveBeenCalled();
   });
 });
+
+describe("BYOK and model-source stderr diagnostics", () => {
+  const endpoint = {
+    baseUrl: "https://api.deepseek.com",
+    path: "/v1",
+    endpoint: "/chat/completions",
+    protocol: "openai-chat" as const,
+  };
+
+  it("preserves plain-text stderr from listByokModels when stdout has no JSON", async () => {
+    await expect(
+      listByokModels(await makeHome(), endpoint, new AbortController().signal, {
+        localmodels: vi.fn(async () => ({
+          code: 1,
+          stdout: "",
+          stderr: "error: Runtime state has a foreign or unreadable owner\n",
+        })),
+      }),
+    ).rejects.toMatchObject({
+      code: "BYOK_MODELS_FAILED",
+      message: "Runtime state has a foreign or unreadable owner",
+    });
+  });
+
+  it("lets a structured JSON answer from listByokModels win over stderr noise", async () => {
+    await expect(
+      listByokModels(await makeHome(), endpoint, new AbortController().signal, {
+        localmodels: vi.fn(async () => ({
+          code: 1,
+          stdout: JSON.stringify({
+            ok: false,
+            code: "BYOK_AUTH_FAILED",
+            message:
+              "https://api.deepseek.com/v1/models rejected the API key (HTTP 401).",
+          }),
+          stderr: "warning: something unrelated\n",
+        })),
+      }),
+    ).rejects.toMatchObject({
+      code: "BYOK_AUTH_FAILED",
+      message:
+        "https://api.deepseek.com/v1/models rejected the API key (HTTP 401).",
+    });
+  });
+
+  it("does not let stderr override a structured JSON answer without a message", async () => {
+    for (const payload of [
+      { ok: false, code: "INVALID_REQUEST" },
+      { ok: false, code: "INVALID_REQUEST", message: "   " },
+    ]) {
+      await expect(
+        listByokModels(
+          await makeHome(),
+          endpoint,
+          new AbortController().signal,
+          {
+            localmodels: vi.fn(async () => ({
+              code: 1,
+              stdout: JSON.stringify(payload),
+              stderr: "warning: something unrelated\n",
+            })),
+          },
+        ),
+      ).rejects.toMatchObject({
+        code: "INVALID_REQUEST",
+        message:
+          "Could not list the endpoint's models. Check the URL, API key and network.",
+      });
+    }
+  });
+
+  it("keeps the generic fallback when stderr has no usable diagnostic or exit code is zero", async () => {
+    const cases = [
+      { code: 1, stdout: "", stderr: "" },
+      { code: 1, stdout: "", stderr: "error:   \r\n" },
+      {
+        code: 1,
+        stdout: "",
+        stderr:
+          '{"kind":"stage","stage":"download","state":"connecting","host":"registry.npmmirror.com"}\n{"kind":"progress","unit":"bytes","completed":10,"total":100}\n',
+      },
+      {
+        code: 1,
+        stdout: "",
+        stderr:
+          '{"baseUrl":"https://api.deepseek.com","apiKey":"opaque-echo-secret"}\n',
+      },
+      {
+        code: 0,
+        stdout: "",
+        stderr: "warning: unrelated deprecation notice\n",
+      },
+    ];
+    for (const response of cases) {
+      await expect(
+        listByokModels(
+          await makeHome(),
+          { ...endpoint, apiKey: "opaque-echo-secret" },
+          new AbortController().signal,
+          { localmodels: vi.fn(async () => response) },
+        ),
+      ).rejects.toMatchObject({
+        code: "BYOK_MODELS_FAILED",
+        message:
+          "Could not list the endpoint's models. Check the URL, API key and network.",
+      });
+    }
+  });
+
+  it("redacts submitted API keys, credentials, query strings, and control bytes from stderr", async () => {
+    const opaqueKey = "ds_live+opaque/key=9999";
+    const encodedKey = encodeURIComponent(opaqueKey);
+    const err = await listByokModels(
+      await makeHome(),
+      { ...endpoint, apiKey: opaqueKey },
+      new AbortController().signal,
+      {
+        localmodels: vi.fn(async () => ({
+          code: 1,
+          stdout: "",
+          stderr: [
+            "Traceback (most recent call last):",
+            `error: \u001b[31mfailed\u001b[0m key=${opaqueKey} enc=${encodedKey} OPENAI_API_KEY=env-secret-val Bearer header-secret-123 https://user:pw@proxy.local/v1?sig=signed-secret sk-proj-0123456789abcdefghij\u0007`,
+          ].join("\r\n"),
+        })),
+      },
+    ).catch((error: Error & { code?: string }) => error);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error & { code?: string }).code).toBe("BYOK_MODELS_FAILED");
+    const message = (err as Error).message;
+    for (const secret of [
+      opaqueKey,
+      encodedKey,
+      "env-secret-val",
+      "header-secret-123",
+      "user:pw",
+      "signed-secret",
+      "sk-proj-0123456789abcdefghij",
+      "\u001b",
+      "\u0007",
+    ])
+      expect(message).not.toContain(secret);
+    expect(message).toContain("[REDACTED]");
+  });
+
+  it("does not corrupt ordinary error wording for short placeholder keys while still redacting labeled headers", async () => {
+    await expect(
+      listByokModels(
+        await makeHome(),
+        { ...endpoint, apiKey: "k" },
+        new AbortController().signal,
+        {
+          localmodels: vi.fn(async () => ({
+            code: 1,
+            stdout: "",
+            stderr:
+              "error: DeepSeek network check failed with Authorization: Bearer k and api_key=k\n",
+          })),
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: "BYOK_MODELS_FAILED",
+      message:
+        "DeepSeek network check failed with Authorization: [REDACTED] and api_key=[REDACTED]",
+    });
+  });
+
+  it("preserves redacted stderr diagnostics in checkByokEndpoint and caps length", async () => {
+    const config = {
+      ...endpoint,
+      apiKey: "opaque-check-secret-123",
+      modelId: "deepseek-chat",
+    };
+
+    await expect(
+      checkByokEndpoint(
+        await makeHome(),
+        config,
+        new AbortController().signal,
+        {
+          localmodels: vi.fn(async () => ({
+            code: 1,
+            stdout: "",
+            stderr:
+              "\u001b[31merror:\u001b[0m Runtime state has a foreign or unreadable owner\r\n",
+          })),
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: "BYOK_CHECK_FAILED",
+      message: "Runtime state has a foreign or unreadable owner",
+    });
+
+    const longErr = await checkByokEndpoint(
+      await makeHome(),
+      config,
+      new AbortController().signal,
+      {
+        localmodels: vi.fn(async () => ({
+          code: 1,
+          stdout: "",
+          stderr: `error: opaque-check-secret-123 ${"x".repeat(400)}\n`,
+        })),
+      },
+    ).catch((error: Error) => error);
+    expect(longErr).toBeInstanceOf(Error);
+    expect((longErr as Error).message).not.toContain("opaque-check-secret-123");
+    expect((longErr as Error).message.length).toBe(300);
+    expect((longErr as Error).message.endsWith("\u2026")).toBe(true);
+
+    await expect(
+      checkByokEndpoint(
+        await makeHome(),
+        config,
+        new AbortController().signal,
+        {
+          localmodels: vi.fn(async () => ({
+            code: 1,
+            stdout: JSON.stringify({ ok: false, code: "BYOK_MODEL_UNKNOWN" }),
+            stderr: "warning: unrelated stderr line\n",
+          })),
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: "BYOK_MODEL_UNKNOWN",
+      message:
+        "Could not verify the BYOK endpoint. Check the URL, API key, model ID and network.",
+    });
+  });
+
+  it("preserves redacted stderr in prepareByokRuntime when source apply emits no structured answer", async () => {
+    const config = {
+      ...endpoint,
+      apiKey: "opaque-apply-secret-456",
+      modelId: "deepseek-chat",
+      runtime: "pi" as const,
+    };
+    const prepareNative = async () => ({
+      code: 0,
+      state: "ready" as const,
+      message: "ok",
+    });
+
+    const ownershipFailure = await prepareByokRuntime(
+      config,
+      {
+        home: await makeHome(),
+        signal: new AbortController().signal,
+        onEvent: () => {},
+      },
+      {
+        prepareNative,
+        localmodels: vi.fn(async () => ({
+          code: 1,
+          stdout: '{"kind":"stage","stage":"gateway","state":"starting"}\n',
+          stderr:
+            '{"kind":"progress","unit":"bytes","completed":12,"total":24}\nerror: Runtime state has a foreign or unreadable owner\n',
+        })),
+      },
+    );
+    expect(ownershipFailure).toEqual({
+      code: 1,
+      state: "failed",
+      message: "Runtime state has a foreign or unreadable owner",
+      details: { code: "BYOK_GATEWAY_FAILED" },
+    });
+
+    const redactedFailure = await prepareByokRuntime(
+      config,
+      {
+        home: await makeHome(),
+        signal: new AbortController().signal,
+        onEvent: () => {},
+      },
+      {
+        prepareNative,
+        localmodels: vi.fn(async () => ({
+          code: 1,
+          stdout: "",
+          stderr: "error: rejected opaque-apply-secret-456 on gateway\n",
+        })),
+      },
+    );
+    expect(redactedFailure).toEqual({
+      code: 1,
+      state: "failed",
+      message: "rejected [REDACTED] on gateway",
+      details: { code: "BYOK_GATEWAY_FAILED" },
+    });
+
+    const structuredNoMessage = await prepareByokRuntime(
+      config,
+      {
+        home: await makeHome(),
+        signal: new AbortController().signal,
+        onEvent: () => {},
+      },
+      {
+        prepareNative,
+        localmodels: vi.fn(async () => ({
+          code: 1,
+          stdout: JSON.stringify({ ok: false, code: "GATEWAY_PORT_BUSY" }),
+          stderr: "warning: unrelated stderr\n",
+        })),
+      },
+    );
+    expect(structuredNoMessage).toEqual({
+      code: 1,
+      state: "failed",
+      message:
+        "BYOK gateway configuration failed. Check the endpoint settings and retry.",
+      details: { code: "GATEWAY_PORT_BUSY" },
+    });
+
+    const telemetryOnly = await prepareByokRuntime(
+      config,
+      {
+        home: await makeHome(),
+        signal: new AbortController().signal,
+        onEvent: () => {},
+      },
+      {
+        prepareNative,
+        localmodels: vi.fn(async () => ({
+          code: 1,
+          stdout: "",
+          stderr:
+            '{"kind":"stage","stage":"download","state":"connecting","host":"registry.npmmirror.com"}\n',
+        })),
+      },
+    );
+    expect(telemetryOnly).toEqual({
+      code: 1,
+      state: "failed",
+      message:
+        "BYOK gateway configuration failed. Check the endpoint settings and retry.",
+      details: { code: "BYOK_GATEWAY_FAILED" },
+    });
+  });
+
+  it("preserves redacted stderr in applyNativeSource and restoreByokSource without overriding structured JSON", async () => {
+    const nativeOutcome = await applyNativeSource(
+      await makeHome(),
+      "local",
+      "pi",
+      { signal: new AbortController().signal },
+      {
+        localmodels: vi.fn(async () => ({
+          code: 1,
+          stdout: '{"kind":"stage","stage":"gateway","state":"starting"}\n',
+          stderr: "error: Runtime state has a foreign or unreadable owner\n",
+        })),
+      },
+    );
+    expect(nativeOutcome).toEqual({
+      code: 1,
+      state: "failed",
+      message: "Runtime state has a foreign or unreadable owner",
+      details: { code: "MODEL_SOURCE_FAILED" },
+    });
+
+    const nativeStructured = await applyNativeSource(
+      await makeHome(),
+      "subscription",
+      "codex",
+      { signal: new AbortController().signal },
+      {
+        localmodels: vi.fn(async () => ({
+          code: 1,
+          stdout: JSON.stringify({ ok: false, code: "SOURCE_LOCKED" }),
+          stderr: "warning: unrelated\n",
+        })),
+      },
+    );
+    expect(nativeStructured).toEqual({
+      code: 1,
+      state: "failed",
+      message: "Could not set the model source. Retry setup.",
+      details: { code: "SOURCE_LOCKED" },
+    });
+
+    const home = await makeHome();
+    await writeSource(home, byokSource(null));
+    const events: { kind: string; message: string }[] = [];
+    const restoreFailure = await restoreByokSource(
+      home,
+      {
+        signal: new AbortController().signal,
+        onEvent: (event) => events.push(event),
+      },
+      {
+        localmodels: vi.fn(async () => ({
+          code: 1,
+          stdout: "",
+          stderr:
+            "error: Runtime state has a foreign or unreadable owner: Bearer secret-resume-tok\n",
+        })),
+      },
+    );
+    expect(restoreFailure).toEqual({
+      code: "BYOK_GATEWAY_FAILED",
+      message:
+        "Runtime state has a foreign or unreadable owner: Bearer [REDACTED]",
+    });
+    const logText = events.map((event) => event.message).join("\n");
+    expect(logText).toContain(
+      "Runtime state has a foreign or unreadable owner",
+    );
+    expect(logText).not.toContain("secret-resume-tok");
+  });
+
+  it("extracts redacted messages from Python tracebacks, stderr error JSON, and structured stdout messages", async () => {
+    await expect(
+      checkByokEndpoint(
+        await makeHome(),
+        {
+          ...endpoint,
+          apiKey: "opaque-trace-secret-789",
+          modelId: "deepseek-chat",
+        },
+        new AbortController().signal,
+        {
+          localmodels: vi.fn(async () => ({
+            code: 1,
+            stdout: "",
+            stderr: [
+              "Traceback (most recent call last):",
+              '  File "runtime_windows_acl.py", line 201, in verify_owner',
+              '    raise RuntimeError("Runtime state has a foreign or unreadable owner")',
+              "RuntimeError: Runtime state has a foreign or unreadable owner",
+            ].join("\n"),
+          })),
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: "BYOK_CHECK_FAILED",
+      message: "RuntimeError: Runtime state has a foreign or unreadable owner",
+    });
+
+    await expect(
+      listByokModels(
+        await makeHome(),
+        { ...endpoint, apiKey: "opaque-stderr-json-key" },
+        new AbortController().signal,
+        {
+          localmodels: vi.fn(async () => ({
+            code: 1,
+            stdout: "",
+            stderr: `${JSON.stringify({
+              kind: "error",
+              message: "Rejected opaque-stderr-json-key by state guard",
+            })}\n`,
+          })),
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: "BYOK_MODELS_FAILED",
+      message: "Rejected [REDACTED] by state guard",
+    });
+
+    await expect(
+      listByokModels(
+        await makeHome(),
+        { ...endpoint, apiKey: "opaque-stdout-json-key" },
+        new AbortController().signal,
+        {
+          localmodels: vi.fn(async () => ({
+            code: 1,
+            stdout: JSON.stringify({
+              ok: false,
+              code: "BYOK_AUTH_FAILED",
+              message:
+                "Rejected opaque-stdout-json-key at https://api.deepseek.com/v1/models?key=secret-q",
+            }),
+            stderr: "warning: unrelated stderr\n",
+          })),
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: "BYOK_AUTH_FAILED",
+      message:
+        "Rejected [REDACTED] at https://api.deepseek.com/v1/models?[REDACTED]",
+    });
+  });
+});
