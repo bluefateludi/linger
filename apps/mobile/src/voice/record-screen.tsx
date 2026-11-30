@@ -9,8 +9,10 @@ import { File } from "expo-file-system";
 import { router } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import {
+  ActivityIndicator,
   BackHandler,
   ScrollView,
+  StatusBar,
   StyleSheet,
   View,
   type ScrollViewInstance,
@@ -34,7 +36,10 @@ import { t as translate } from "../i18n/language";
 import { useTranslation } from "../i18n/use-translation";
 import type { PhoneSession } from "../session/session";
 import { useAnotherMe, useAnotherMeName, useTeamHub } from "../state/queries";
-import { colors, space, touchTarget, type } from "../theme";
+import { colors, night, space, touchTarget, type } from "../theme";
+import { AgentAvatar } from "../ui/avatar";
+import { Icon, type IconName } from "../ui/icon";
+import { PressScale } from "../ui/press-scale";
 import { tap, thud } from "../ui/haptics";
 import { ConfirmDialog } from "../ui/confirm-dialog";
 import { Button, EmptyState } from "../ui/controls";
@@ -43,7 +48,7 @@ import {
   hideRecordingNotification,
   showRecordingNotification,
 } from "./audio";
-import { ListeningBuddy } from "./listening-buddy";
+import { RecordWave } from "./record-wave";
 import { FRAME_MS } from "./pcm";
 import { voiceRecordMessages as m } from "./record-screen.messages";
 import { useSessionSource, type SessionSource } from "./use-session-source";
@@ -537,7 +542,7 @@ export function RecordScreen() {
 
   if (!roomId)
     return (
-      <SafeAreaView style={styles.screen} edges={["top", "bottom"]}>
+      <SafeAreaView style={styles.waiting} edges={["top", "bottom"]}>
         <EmptyState
           title={
             teamHub.connected
@@ -559,16 +564,39 @@ export function RecordScreen() {
     done: t(m.headingDone),
     failed: t(m.headingFailed),
   };
+  const agentId = anotherMe.data?.agent_actor_id;
+  const capturing = phase === "recording" && !interrupted;
 
+  // Live's family on Live's dark ground, laid out as a recorder: the
+  // Linger avatar small at the top with a REC light, the time and the
+  // waveform as the stage, and the transcript running below like a page.
   return (
     <SafeAreaView style={styles.screen} edges={["top", "bottom"]}>
+      <StatusBar barStyle="light-content" />
       <View style={styles.topBar}>
-        {phase === "idle" ? (
-          <Button label={t(m.close)} variant="quiet" compact onPress={leave} />
+        {phase === "idle" || phase === "done" || phase === "failed" ? (
+          <PressScale
+            accessibilityRole="button"
+            accessibilityLabel={t(m.close)}
+            hitSlop={8}
+            onPress={leave}
+            scale={0.9}
+            style={styles.topButton}
+          >
+            <Icon name="close" size={24} color={night.ink} />
+          </PressScale>
         ) : null}
       </View>
       <View style={styles.header}>
-        <Text style={type.headline} accessibilityRole="header">
+        <View>
+          {agentId ? (
+            <AgentAvatar actorId={agentId} size={phase === "idle" ? 96 : 48} />
+          ) : null}
+          {phase !== "idle" ? (
+            <View style={[styles.recLight, !capturing && styles.recLightOff]} />
+          ) : null}
+        </View>
+        <Text style={styles.headerTitle} accessibilityRole="header">
           {heading[phase]}
         </Text>
         {startedAt && phase !== "idle" ? (
@@ -584,20 +612,13 @@ export function RecordScreen() {
       </View>
       {phase === "idle" ? (
         <View style={styles.intro}>
-          <ListeningBuddy level={0} size={150} />
-          <Text style={[type.body, styles.center]}>
+          <Text style={styles.introText}>
             {t(m.intro, { name: agentName })}
           </Text>
         </View>
       ) : (
         <>
-          <View style={styles.meter}>
-            <ListeningBuddy
-              level={active ? level : 0}
-              sleeping={!active || interrupted}
-              size={104}
-            />
-          </View>
+          <RecordWave level={level} active={capturing} />
           <ScrollView
             ref={scroll}
             style={styles.transcript}
@@ -608,12 +629,12 @@ export function RecordScreen() {
             accessibilityLabel={t(m.liveTranscript)}
           >
             {lines.length === 0 && !partial ? (
-              <Text style={[type.small, styles.center]}>
+              <Text style={styles.hint}>
                 {phase === "recording" ? t(m.transcriptHint) : ""}
               </Text>
             ) : null}
             {lines.map((line) => (
-              <Text key={line.id} style={type.body}>
+              <Text key={line.id} style={styles.line}>
                 {line.speaker ? (
                   <Text style={styles.speaker}>{`${line.speaker}  `}</Text>
                 ) : null}
@@ -621,65 +642,49 @@ export function RecordScreen() {
               </Text>
             ))}
             {partial ? (
-              <Text style={[type.body, styles.partial]}>{partial}</Text>
+              <Text style={[styles.line, styles.partial]}>{partial}</Text>
             ) : null}
           </ScrollView>
         </>
       )}
       {notice ? (
-        <Text
-          style={[type.small, styles.notice]}
-          accessibilityLiveRegion="polite"
-        >
+        <Text style={styles.notice} accessibilityLiveRegion="polite">
           {notice}
         </Text>
       ) : null}
-      {result ? <Text style={[type.body, styles.center]}>{result}</Text> : null}
+      {result ? <Text style={styles.result}>{result}</Text> : null}
       {error && phase === "failed" ? (
-        <Text style={[type.body, styles.error]} accessibilityRole="alert">
+        <Text style={styles.error} accessibilityRole="alert">
           {error}
         </Text>
       ) : null}
       <View style={styles.controls}>
         {phase === "idle" ? (
-          <Button
+          <RoundControl
             label={t(m.startRecording)}
             disabled={!teamHub.connected}
             onPress={start}
-            style={styles.control}
+            tone="record"
           />
         ) : phase === "starting" || phase === "recording" ? (
-          <Button
+          <RoundControl
             label={t(m.stop)}
-            variant="danger"
             disabled={phase !== "recording"}
             onPress={confirmStop}
-            style={styles.control}
+            tone="stop"
           />
         ) : busy ? (
           // Stopping always saves; the screen waits for it instead of
           // offering a way out that reads as discarding the meeting.
-          <Button
-            label={t(m.saving)}
-            variant="secondary"
-            busy
-            disabled
-            onPress={() => undefined}
-            style={styles.control}
+          <RoundControl label={t(m.saving)} busy tone="stop" />
+        ) : phase === "failed" && resendable ? (
+          <RoundControl
+            label={t(m.sendAgain)}
+            onPress={() => void run.current?.retrySend()}
+            tone="plain"
+            icon="upload"
           />
-        ) : (
-          <>
-            {phase === "failed" && resendable ? (
-              <Button
-                label={t(m.sendAgain)}
-                variant="secondary"
-                onPress={() => void run.current?.retrySend()}
-                style={styles.control}
-              />
-            ) : null}
-            <Button label={t(m.close)} onPress={leave} style={styles.control} />
-          </>
-        )}
+        ) : null}
       </View>
       <ConfirmDialog
         visible={confirming}
@@ -698,13 +703,64 @@ export function RecordScreen() {
   );
 }
 
+/**
+ * Live's round button with its label under it: a red dot starts, a square
+ * stops, as on a recorder.
+ */
+function RoundControl(props: {
+  readonly label: string;
+  readonly tone: "record" | "stop" | "plain";
+  readonly icon?: IconName;
+  readonly onPress?: () => void;
+  readonly disabled?: boolean;
+  readonly busy?: boolean;
+}) {
+  return (
+    <View style={styles.control}>
+      <PressScale
+        accessibilityRole="button"
+        accessibilityLabel={props.label}
+        accessibilityState={{
+          disabled: !!props.disabled,
+          busy: !!props.busy,
+        }}
+        disabled={props.disabled || props.busy || !props.onPress}
+        onPress={props.onPress}
+        scale={0.94}
+        style={[
+          styles.round,
+          props.tone !== "plain" && styles.roundRed,
+          props.disabled && styles.roundDisabled,
+        ]}
+      >
+        {props.busy ? (
+          <ActivityIndicator color={night.ink} />
+        ) : props.tone === "record" ? (
+          <View style={styles.recordDot} />
+        ) : props.tone === "stop" ? (
+          <View style={styles.stopSquare} />
+        ) : props.icon ? (
+          <Icon name={props.icon} size={24} color={night.ink} />
+        ) : null}
+      </PressScale>
+      <Text style={styles.controlLabel}>{props.label}</Text>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   screen: {
+    flex: 1,
+    backgroundColor: night.canvas,
+    paddingHorizontal: space.xl,
+    paddingBottom: space.lg,
+    gap: space.lg,
+  },
+  waiting: {
     flex: 1,
     backgroundColor: colors.canvas,
     paddingHorizontal: space.xl,
     paddingBottom: space.lg,
-    gap: space.md,
   },
   topBar: {
     minHeight: touchTarget,
@@ -712,27 +768,94 @@ const styles = StyleSheet.create({
     justifyContent: "flex-end",
     marginRight: -space.sm,
   },
-  header: { alignItems: "center", gap: space.xs },
-  elapsed: {
-    fontSize: 44,
-    fontWeight: "300",
-    color: colors.ink,
-    fontVariant: ["tabular-nums"],
-  },
-  intro: {
-    flex: 1,
+  topButton: {
+    width: 40,
+    height: 40,
     alignItems: "center",
     justifyContent: "center",
-    gap: space.xl,
   },
-  center: { textAlign: "center", color: colors.secondary },
-  meter: { alignItems: "center" },
-  transcript: { flex: 1 },
+  header: { alignItems: "center", gap: space.sm },
+  headerTitle: { ...StyleSheet.flatten(type.headline), color: night.ink },
+  recLight: {
+    position: "absolute",
+    right: -3,
+    top: -3,
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    backgroundColor: colors.danger,
+    borderWidth: 2,
+    borderColor: night.canvas,
+  },
+  recLightOff: { backgroundColor: night.muted },
+  elapsed: {
+    fontSize: 48,
+    fontWeight: "300",
+    color: night.ink,
+    fontVariant: ["tabular-nums"],
+  },
+  intro: { flex: 1, justifyContent: "center" },
+  introText: {
+    ...StyleSheet.flatten(type.body),
+    color: night.body,
+    textAlign: "center",
+  },
+  transcript: {
+    flex: 1,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: night.ring,
+  },
   transcriptContent: { gap: space.sm, paddingVertical: space.md },
-  speaker: { color: colors.muted, fontWeight: "600" },
-  partial: { color: colors.muted },
-  notice: { color: colors.warning, textAlign: "center" },
-  error: { color: colors.danger, textAlign: "center" },
-  controls: { flexDirection: "row", gap: space.md },
-  control: { flex: 1 },
+  hint: {
+    ...StyleSheet.flatten(type.small),
+    color: night.muted,
+    textAlign: "center",
+  },
+  line: { ...StyleSheet.flatten(type.body), color: night.body },
+  speaker: { color: night.muted, fontWeight: "600" },
+  partial: { color: night.faint },
+  notice: {
+    ...StyleSheet.flatten(type.small),
+    color: colors.brand,
+    textAlign: "center",
+  },
+  result: {
+    ...StyleSheet.flatten(type.body),
+    color: night.body,
+    textAlign: "center",
+  },
+  error: {
+    ...StyleSheet.flatten(type.body),
+    color: night.danger,
+    textAlign: "center",
+  },
+  controls: { flexDirection: "row", justifyContent: "center", minHeight: 96 },
+  control: { alignItems: "center", gap: space.sm },
+  round: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    backgroundColor: night.fill,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  roundRed: {
+    backgroundColor: "transparent",
+    borderWidth: 3,
+    borderColor: night.ink,
+  },
+  roundDisabled: { opacity: 0.4 },
+  recordDot: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    backgroundColor: colors.danger,
+  },
+  stopSquare: {
+    width: 26,
+    height: 26,
+    borderRadius: 5,
+    backgroundColor: colors.danger,
+  },
+  controlLabel: { ...StyleSheet.flatten(type.small), color: night.muted },
 });
