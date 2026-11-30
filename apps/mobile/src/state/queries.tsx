@@ -19,7 +19,12 @@ import {
   listRooms,
   listTenantAgents,
 } from "../api/teamhub";
-import type { ActorRef, RoomListItem, RoomMember } from "../api/types";
+import type {
+  ActorRef,
+  RoomListItem,
+  RoomMember,
+  TenantAgentAvailabilitySnapshot,
+} from "../api/types";
 import { useComputer } from "../computer/computer-context";
 import type { PhoneSession } from "../session/session";
 
@@ -149,12 +154,12 @@ export function useAnotherMe() {
   });
 }
 
-/** Whether Another Me's Computer can run tasks; undefined while unknown. */
-export function useAnotherMeCanRunTasks(): boolean | undefined {
+/** One Agent's availability snapshot; undefined while unknown. */
+export function useAgentAvailability(
+  agentId: string | undefined,
+): TenantAgentAvailabilitySnapshot | undefined {
   const teamHub = useTeamHub();
-  const identity = useIdentity();
-  const anotherMe = useAnotherMe();
-  const tenantId = identity.data?.tenantId;
+  const tenantId = useIdentity().data?.tenantId;
   const availability = useQuery({
     queryKey: teamHubKey(teamHub.hostId, "agent-availability", tenantId),
     enabled: teamHub.connected && !!tenantId,
@@ -162,23 +167,48 @@ export function useAnotherMeCanRunTasks(): boolean | undefined {
     queryFn: () =>
       teamHub.run((session) => listAgentAvailability(session, tenantId ?? "")),
   });
-  const agentId = anotherMe.data?.agent_actor_id;
-  if (!agentId || !availability.data) return undefined;
-  const snapshot = availability.data.items.find(
-    (item) => item.actor_id === agentId,
-  );
-  if (!snapshot) return undefined;
+  if (!agentId) return undefined;
+  return availability.data?.items.find((item) => item.actor_id === agentId);
+}
+
+/** Whether the computer that runs this Agent is offline or reconnecting. */
+export function computerIsDown(
+  snapshot: TenantAgentAvailabilitySnapshot,
+): boolean {
   const runtime = snapshot.local_runtime_status;
-  if (runtime?.computer_status === "offline") return false;
-  if (
+  return (
+    runtime?.computer_status === "offline" ||
     runtime?.connection_status === "offline" ||
     runtime?.connection_status === "reconnecting"
-  )
-    return false;
+  );
+}
+
+/**
+ * Whether the computer behind an Agent can run its tasks; undefined while
+ * unknown. TeamHub can call an Agent available while that computer is
+ * offline, so the computer's status wins over the availability status.
+ */
+export function canRunTasks(
+  snapshot: TenantAgentAvailabilitySnapshot | undefined,
+): boolean | undefined {
+  if (!snapshot) return undefined;
+  if (computerIsDown(snapshot)) return false;
   return (
     snapshot.availability.status !== "offline" &&
     snapshot.availability.status !== "error"
   );
+}
+
+/** Whether this Agent's computer can run tasks; undefined while unknown. */
+export function useCanRunTasks(
+  agentId: string | undefined,
+): boolean | undefined {
+  return canRunTasks(useAgentAvailability(agentId));
+}
+
+/** Whether Another Me's computer can run tasks; undefined while unknown. */
+export function useAnotherMeCanRunTasks(): boolean | undefined {
+  return useCanRunTasks(useAnotherMe().data?.agent_actor_id);
 }
 
 export function useRooms() {
