@@ -10,11 +10,12 @@ import {
 } from "./voice-window.js";
 
 // Electron stand-ins: only what the module touches.
-function fakes() {
+function fakes(options?: { readonly withContentsDestroy?: boolean }) {
   const childContents = Object.assign(new EventEmitter(), {
     setWindowOpenHandler: vi.fn(),
     isDestroyed: vi.fn(() => false),
     close: vi.fn(),
+    ...(options?.withContentsDestroy ? { destroy: vi.fn() } : {}),
     opener: undefined as unknown,
   });
   const child = Object.assign(new EventEmitter(), {
@@ -237,8 +238,50 @@ describe("adoptVoiceWindow", () => {
     f.child.emit("page-title-updated", event, "  ");
     expect(f.child.setTitle).toHaveBeenCalledOnce();
   });
-  it("notifies onUserClose and closes lingering popup WebContents on direct close, never on teardown", () => {
-    const userClosed = fakes();
+
+  it("intercepts WM/user close to notify opener once and force-destroy the window and guest WebContents", () => {
+    const wmClosed = fakes({ withContentsDestroy: true });
+    const onUserClose = vi.fn();
+    adoptVoiceWindow(
+      wmClosed.child as never,
+      wmClosed.opener as never,
+      "linux",
+      [],
+      onUserClose,
+    );
+    const closeEvent = { preventDefault: vi.fn() };
+    wmClosed.child.emit("close", closeEvent);
+
+    expect(closeEvent.preventDefault).toHaveBeenCalledOnce();
+    expect(onUserClose).toHaveBeenCalledOnce();
+    expect(wmClosed.child.destroy).toHaveBeenCalledOnce();
+    expect(wmClosed.childContents.destroy).toHaveBeenCalledOnce();
+    expect(wmClosed.childContents.close).not.toHaveBeenCalled();
+    expect(wmClosed.opener.setBackgroundThrottling).toHaveBeenLastCalledWith(
+      true,
+    );
+    expect(wmClosed.childContents.listenerCount("destroyed")).toBe(0);
+
+    // Falls back to WebContents.close() when destroy() is unavailable.
+    const fallback = fakes();
+    const onFallbackClose = vi.fn();
+    adoptVoiceWindow(
+      fallback.child as never,
+      fallback.opener as never,
+      "linux",
+      [],
+      onFallbackClose,
+    );
+    const fallbackEvent = { preventDefault: vi.fn() };
+    fallback.child.emit("close", fallbackEvent);
+    expect(fallbackEvent.preventDefault).toHaveBeenCalledOnce();
+    expect(onFallbackClose).toHaveBeenCalledOnce();
+    expect(fallback.child.destroy).toHaveBeenCalledOnce();
+    expect(fallback.childContents.close).toHaveBeenCalledOnce();
+  });
+
+  it("notifies onUserClose and destroys lingering popup WebContents on direct closed or contents destroyed, never on teardown", () => {
+    const userClosed = fakes({ withContentsDestroy: true });
     const onUserClose = vi.fn();
     adoptVoiceWindow(
       userClosed.child as never,
@@ -249,7 +292,25 @@ describe("adoptVoiceWindow", () => {
     );
     userClosed.child.emit("closed");
     expect(onUserClose).toHaveBeenCalledOnce();
-    expect(userClosed.childContents.close).toHaveBeenCalledOnce();
+    expect(userClosed.childContents.destroy).toHaveBeenCalledOnce();
+    expect(userClosed.childContents.close).not.toHaveBeenCalled();
+
+    // Direct WebContents destruction (without prior BrowserWindow close) still
+    // notifies the opener once and tears down the native window.
+    const contentsDestroyed = fakes({ withContentsDestroy: true });
+    const onContentsClose = vi.fn();
+    adoptVoiceWindow(
+      contentsDestroyed.child as never,
+      contentsDestroyed.opener as never,
+      "linux",
+      [],
+      onContentsClose,
+    );
+    contentsDestroyed.childContents.isDestroyed.mockReturnValue(true);
+    contentsDestroyed.childContents.emit("destroyed");
+    expect(onContentsClose).toHaveBeenCalledOnce();
+    expect(contentsDestroyed.child.destroy).toHaveBeenCalledOnce();
+    expect(contentsDestroyed.childContents.destroy).not.toHaveBeenCalled();
 
     // Direct close after opener is already destroyed does not notify opener.
     const openerGone = fakes();
@@ -269,7 +330,7 @@ describe("adoptVoiceWindow", () => {
 
     // Teardown (explicit close(), navigation, crash, replacement) never notifies.
     for (const trigger of ["teardown", "navigate", "crash"] as const) {
-      const f = fakes();
+      const f = fakes({ withContentsDestroy: true });
       const onClose = vi.fn();
       const teardown = adoptVoiceWindow(
         f.child as never,
@@ -287,6 +348,8 @@ describe("adoptVoiceWindow", () => {
       else f.opener.emit("render-process-gone");
       expect(onClose).not.toHaveBeenCalled();
       expect(f.childContents.close).not.toHaveBeenCalled();
+      expect(f.childContents.destroy).not.toHaveBeenCalled();
+      expect(f.childContents.listenerCount("destroyed")).toBe(0);
     }
   });
 });

@@ -1326,6 +1326,9 @@ describe("WindowManagerModule", () => {
         opener: content.mainFrame,
         setWindowOpenHandler: vi.fn(),
         isDestroyed: vi.fn(() => false),
+        destroy: vi.fn(() => {
+          childContents.isDestroyed.mockReturnValue(true);
+        }),
         close: vi.fn(() => {
           childContents.isDestroyed.mockReturnValue(true);
         }),
@@ -1347,17 +1350,23 @@ describe("WindowManagerModule", () => {
       return { child, childContents };
     };
 
-    // Direct user/WM close emits IPC.voiceWindowClosed with the exact frameName.
+    // Direct user/WM `close` prevents Electron's default unload wait, emits
+    // IPC.voiceWindowClosed once with the exact frameName, and destroys both
+    // the child window and its guest WebContents.
     const first = makeVoiceChild();
     content.emit("did-create-window", first.child, {
       frameName: "linger-voice-window-1",
     });
-    first.child.emit("closed");
+    const wmCloseEvent = { preventDefault: vi.fn() };
+    first.child.emit("close", wmCloseEvent);
+    expect(wmCloseEvent.preventDefault).toHaveBeenCalledOnce();
+    expect(content.send).toHaveBeenCalledTimes(1);
     expect(content.send).toHaveBeenCalledWith(
       IPC.voiceWindowClosed,
       "linger-voice-window-1",
     );
-    expect(first.childContents.close).toHaveBeenCalledOnce();
+    expect(first.child.destroy).toHaveBeenCalledOnce();
+    expect(first.childContents.destroy).toHaveBeenCalledOnce();
 
     // Replacing a floating window destroys the old one without sending IPC.
     content.send.mockClear();

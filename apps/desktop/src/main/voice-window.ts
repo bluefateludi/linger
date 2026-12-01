@@ -163,6 +163,26 @@ export function adoptVoiceWindow(
   // `pagehide` into a still-alive opener page as if the user clicked the
   // floating window's close button; Electron still emits `closed` on `child`.
   let closingByTeardown = false;
+  let userCloseNotified = false;
+  let cleanedUp = false;
+  let contentsDestroyRequested = false;
+  const destroyContents = (): void => {
+    if (contentsDestroyRequested) return;
+    contentsDestroyRequested = true;
+    try {
+      if (contents.isDestroyed()) return;
+      const destroyable = contents as WebContents & { destroy?: () => void };
+      if (typeof destroyable.destroy === "function") destroyable.destroy();
+      else contents.close();
+    } catch {
+      // The guest WebContents is already tearing down.
+    }
+  };
+  const notifyUserClose = (): void => {
+    if (closingByTeardown || userCloseNotified) return;
+    userCloseNotified = true;
+    if (!opener.isDestroyed()) onUserClose?.();
+  };
   const close = (): void => {
     closingByTeardown = true;
     if (!child.isDestroyed()) child.destroy();
@@ -173,22 +193,41 @@ export function adoptVoiceWindow(
   }): void => {
     if (details.isMainFrame && !details.isSameDocument) close();
   };
-  opener.on("did-start-navigation", onNavigate);
-  opener.on("render-process-gone", close);
-  child.on("closed", () => {
+  const onContentsDestroyed = (): void => {
+    if (!closingByTeardown) notifyUserClose();
+    if (!child.isDestroyed()) child.destroy();
+  };
+  const cleanup = (): void => {
+    if (cleanedUp) return;
+    cleanedUp = true;
     for (const [source, events] of sources)
       for (const event of events) source.off(event, raise);
     opener.off("did-start-navigation", onNavigate);
     opener.off("render-process-gone", close);
+    contents.off("destroyed", onContentsDestroyed);
     hold(opener, -1);
-    // On Linux X11, closing an initial `about:blank` popup via the WM can leave
-    // its WebContents alive while the opener still holds the WindowProxy and
-    // portal, and skip DOM `pagehide`. On direct user/WM closes only (never
-    // main-process teardown), close any lingering WebContents and notify the
-    // opener so Voice Mode exits cleanly.
+  };
+  opener.on("did-start-navigation", onNavigate);
+  opener.on("render-process-gone", close);
+  contents.on("destroyed", onContentsDestroyed);
+  // On Linux X11 (Electron 44), letting BrowserWindow's default close flow
+  // delegate to an unnavigated `window.open("about:blank")` popup WebContents
+  // can leave the popup WebContents alive in CDP while skipping `closed` and
+  // DOM `pagehide`. Intercept direct user/WM `close` immediately: cancel the
+  // default unload wait, notify the opener over IPC, and destroy both the
+  // native window and its guest WebContents.
+  child.on("close", (event) => {
+    if (closingByTeardown) return;
+    event.preventDefault();
+    notifyUserClose();
+    if (!child.isDestroyed()) child.destroy();
+    destroyContents();
+  });
+  child.on("closed", () => {
+    cleanup();
     if (!closingByTeardown) {
-      if (!contents.isDestroyed()) contents.close();
-      if (!opener.isDestroyed()) onUserClose?.();
+      notifyUserClose();
+      destroyContents();
     }
   });
   return close;

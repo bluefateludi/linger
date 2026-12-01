@@ -743,9 +743,11 @@ Gateway and runs Agents. The daemon exits with the app.
   page. The window is always on top (on every macOS Space), has no
   parent so it stays up when the main window is minimized or closed to the
   tray, and closes with the page (reload, crash, main window closed). On a
-  direct user/WM close (never main-process teardown), it closes any lingering
-  popup WebContents and notifies the opener over `voice-window.closed` with the
-  window's frame name so Voice Mode exits even when Linux skips DOM `pagehide`.
+  direct user/WM `close` (never main-process teardown), it cancels Electron's
+  default `beforeunload`/graceful-close wait on the `about:blank` popup,
+  notifies the opener once over `voice-window.closed` with the window's frame
+  name, and destroys both the child window and its guest `WebContents` so
+  Linux X11 never leaves a lingering CDP target or traps Voice Mode open.
   While it is open the page is not background-throttled. Only a window the main
   page
   itself opened is kept; one from a frame in it is destroyed. It opens at the
