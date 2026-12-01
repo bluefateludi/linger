@@ -1520,11 +1520,30 @@ function extractStructuredFieldsFromText(text, state) {
   }
 }
 
+function isPlainRecord(value) {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function extractProviderStreamErrorEvent(streamEvent) {
+  if (!isPlainRecord(streamEvent)) {
+    return undefined;
+  }
+  if (streamEvent.type === "error") {
+    return isPlainRecord(streamEvent.error) ? streamEvent.error : streamEvent;
+  }
+  if (streamEvent.type === "response.failed") {
+    return isPlainRecord(streamEvent.response?.error)
+      ? streamEvent.response.error
+      : undefined;
+  }
+  return undefined;
+}
+
 /**
  * Classifies a compaction failure strictly from structured fields (stopReason,
  * HTTP status codes, and API/runtime error codes) without matching error prose.
  */
-export function classifyCompactionError(response, error, signal) {
+export function classifyCompactionError(response, error, signal, streamError) {
   if (
     signal?.aborted ||
     response?.stopReason === "aborted" ||
@@ -1559,6 +1578,13 @@ export function classifyCompactionError(response, error, signal) {
         state.tokens.add(entry.type);
       }
     }
+  }
+
+  if (isPlainRecord(streamError)) {
+    if (isPlainRecord(streamError.error)) {
+      collectStructuredFieldsFromObject(streamError.error, state);
+    }
+    collectStructuredFieldsFromObject(streamError, state);
   }
 
   extractStructuredFieldsFromText(response?.errorMessage, state);
@@ -1654,6 +1680,7 @@ export async function runGuardedCompaction({
       outcome?.response,
       outcome?.error,
       signal,
+      outcome?.streamError,
     );
     lastKind = classified.kind;
     if (typeof outcome?.detail === "string" && outcome.detail.trim()) {
@@ -1712,11 +1739,25 @@ export function registerCompactionGuard(pi, { compactFn = compact } = {}) {
     }
 
     let lastResponse;
+    let lastStreamError;
     const wrappedStreamFn = async (model, context, options) => {
+      const priorOnProviderStreamEvent = options?.onProviderStreamEvent;
+      const wrappedOptions = {
+        ...options,
+        onProviderStreamEvent: async (streamEvent, streamModel) => {
+          const extracted = extractProviderStreamErrorEvent(streamEvent);
+          if (extracted) {
+            lastStreamError = extracted;
+          }
+          if (typeof priorOnProviderStreamEvent === "function") {
+            await priorOnProviderStreamEvent(streamEvent, streamModel);
+          }
+        },
+      };
       const stream = await ctx.modelRegistry.streamSimple(
         model,
         context,
-        options,
+        wrappedOptions,
       );
       return {
         [Symbol.asyncIterator]: () => stream[Symbol.asyncIterator](),
@@ -1730,6 +1771,7 @@ export function registerCompactionGuard(pi, { compactFn = compact } = {}) {
 
     const conductCompress = async (prep) => {
       lastResponse = undefined;
+      lastStreamError = undefined;
       try {
         const result = await compactFn(
           prep,
@@ -1749,6 +1791,7 @@ export function registerCompactionGuard(pi, { compactFn = compact } = {}) {
           return {
             ok: false,
             response: lastResponse,
+            streamError: lastStreamError,
             detail: "Compaction aborted",
           };
         }
@@ -1760,6 +1803,7 @@ export function registerCompactionGuard(pi, { compactFn = compact } = {}) {
         return {
           ok: false,
           response: lastResponse,
+          streamError: lastStreamError,
           error,
           detail,
         };

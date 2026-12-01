@@ -2965,6 +2965,7 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
       response?: unknown,
       error?: unknown,
       signal?: AbortSignal,
+      streamError?: unknown,
     ) => { kind: string };
     registerCompactionGuard: (
       pi: unknown,
@@ -3035,6 +3036,18 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
       errorMessage: '400 {"error":{"code":"model_not_found"}}',
     }).kind,
   ).toBe("fatal");
+  expect(
+    classifyCompactionError(
+      {
+        stopReason: "error",
+        errorMessage:
+          "Your input exceeds the context window of this model. Please adjust your input and try again.",
+      },
+      undefined,
+      undefined,
+      { code: "context_length_exceeded", type: "invalid_request_error" },
+    ).kind,
+  ).toBe("too_long");
 
   const smallPrep = {
     firstKeptEntryId: "entry-kept",
@@ -3345,4 +3358,105 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
   expect(statuses).toEqual([]);
   await beforeAgentStart({ type: "before_agent_start" }, makeCtx(65536));
   expect(abortCount).toBe(0);
+
+  // OpenAI Responses SSE error strips status/code from formatted errorMessage;
+  // onProviderStreamEvent captures `context_length_exceeded` so Attempt 0
+  // clips at level=1 and succeeds on Attempt 1.
+  const observedStreamLengths: number[] = [];
+  const streamCapturePi = {
+    on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+      handlers.set(`sse:${event}`, handler);
+    },
+  };
+  let sseCalls = 0;
+  registerCompactionGuard(streamCapturePi, {
+    compactFn: async (prep, _model, _k, _h, _ci, _sig, _tl, streamFn) => {
+      sseCalls += 1;
+      const typed = prep as {
+        messagesToSummarize: Array<{ content: Array<{ text: string }> }>;
+      };
+      observedStreamLengths.push(
+        typed.messagesToSummarize.reduce(
+          (sum, m) => sum + (m.content[0]?.text.length ?? 0),
+          0,
+        ),
+      );
+      const sf = streamFn as (
+        model: unknown,
+        context: unknown,
+        options: unknown,
+      ) => Promise<{ result: () => Promise<unknown> }>;
+      const s = await sf(_model, {}, {});
+      const msg = (await s.result()) as {
+        stopReason: string;
+        errorMessage?: string;
+      };
+      if (msg.stopReason === "error") {
+        throw new Error(msg.errorMessage ?? "failed");
+      }
+      return {
+        summary: "sse-recovered-summary",
+        firstKeptEntryId: "entry-kept",
+        tokensBefore: 2000,
+        details: { readFiles: [], modifiedFiles: [] },
+      };
+    },
+  });
+  const sseBeforeCompact = handlers.get("sse:session_before_compact")!;
+  statuses.length = 0;
+  const sseRecovered = await sseBeforeCompact(
+    { reason: "threshold", preparation: smallPrep },
+    {
+      ...makeCtx(65536),
+      modelRegistry: {
+        streamSimple: async (
+          model: unknown,
+          _context: unknown,
+          options?: {
+            onProviderStreamEvent?: (
+              event: unknown,
+              model: unknown,
+            ) => Promise<void> | void;
+          },
+        ) => {
+          if (sseCalls === 1) {
+            await options?.onProviderStreamEvent?.(
+              {
+                type: "response.failed",
+                response: {
+                  error: {
+                    code: "context_length_exceeded",
+                    type: "invalid_request_error",
+                  },
+                },
+              },
+              model,
+            );
+          }
+          return {
+            [Symbol.asyncIterator]: async function* () {},
+            result: async () =>
+              sseCalls === 1
+                ? {
+                    stopReason: "error",
+                    errorMessage:
+                      "Your input exceeds the context window of this model. Please adjust your input and try again.",
+                  }
+                : { stopReason: "stop", content: [] },
+          };
+        },
+      },
+    },
+  );
+  expect(sseRecovered).toEqual({
+    compaction: {
+      summary: "sse-recovered-summary",
+      firstKeptEntryId: "entry-kept",
+      tokensBefore: 2000,
+      details: { readFiles: [], modifiedFiles: [] },
+    },
+  });
+  expect(sseCalls).toBe(2);
+  expect(observedStreamLengths[1]!).toBeLessThan(observedStreamLengths[0]!);
+  expect(statuses).toEqual([]);
 });
