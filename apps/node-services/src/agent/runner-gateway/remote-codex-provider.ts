@@ -7,6 +7,7 @@ import {
   type RunnerCapacityPermit,
 } from "./runner-operation.js";
 import { codexAgentInstructions } from "../codex-agent-instructions.js";
+import type { InstructionTier } from "../prompt/instruction-tier.js";
 import { randomUUID } from "node:crypto";
 import { setTimeout as waitForAdmission } from "node:timers/promises";
 import { LocalComputerOfflineError } from "./local-computer-management.js";
@@ -110,8 +111,8 @@ export interface RemoteRuntimeProviderOptions {
   readonly logger?: AgentLogger;
   readonly target: RemoteRuntimeTarget;
   readonly runtime: RuntimeConfig;
-  /** Codex wraps the compact developer instructions in its compact rules. */
-  readonly compactInstructions?: true;
+  /** Selected prompt sizing tier for Runtime wrappers. */
+  readonly instructionTier?: InstructionTier;
   /** Enables Runtime stop-hook checks on this Context's Runs and prepares. */
   readonly stopHook?: true;
   readonly contextRunResources: RemoteContextRunResourceResolver;
@@ -145,7 +146,7 @@ export class RemoteRuntimeProvider implements AgentProvider {
   readonly #logger?: AgentLogger;
   readonly #target: RemoteRuntimeTarget;
   readonly #runtime: RuntimeConfig;
-  readonly #compactInstructions: boolean;
+  readonly #instructionTier?: InstructionTier;
   readonly #stopHook: boolean;
   readonly #contextRunResources: RemoteContextRunResourceResolver;
   readonly #debugInspector?: RunnerContextDebugInspector;
@@ -199,7 +200,7 @@ export class RemoteRuntimeProvider implements AgentProvider {
     this.#logger = options.logger;
     this.#target = options.target;
     this.#runtime = options.runtime;
-    this.#compactInstructions = options.compactInstructions === true;
+    this.#instructionTier = options.instructionTier;
     this.#stopHook = options.stopHook === true;
     this.#contextRunResources = options.contextRunResources;
     this.#debugInspector = options.debugInspector;
@@ -372,7 +373,9 @@ export class RemoteRuntimeProvider implements AgentProvider {
             ...options,
             ...codexAgentInstructions({
               ...options,
-              compactInstructions: this.#compactInstructions,
+              ...(this.#instructionTier
+                ? { instructionTier: this.#instructionTier }
+                : {}),
             }),
           }
         : options,
@@ -418,7 +421,9 @@ export class RemoteRuntimeProvider implements AgentProvider {
             ...options,
             ...codexAgentInstructions({
               ...options,
-              compactInstructions: this.#compactInstructions,
+              ...(this.#instructionTier
+                ? { instructionTier: this.#instructionTier }
+                : {}),
             }),
           }
         : options,
@@ -519,7 +524,17 @@ export class RemoteRuntimeProvider implements AgentProvider {
       }
       iterator = operation.events[Symbol.asyncIterator]();
       try {
-        first = await this.#firstRunEvent(operation, iterator, signal);
+        for (;;) {
+          first = await this.#firstRunEvent(operation, iterator, signal);
+          if (!first.done && first.value.type === "status.changed") {
+            const mapped = toRunEvent(first.value);
+            if (mapped?.type === "status.changed") {
+              spec.onPreStartStatus?.(mapped);
+            }
+            continue;
+          }
+          break;
+        }
         if (first.done || first.value.type !== "run.started") {
           await operation.result;
           throw new Error("Local Runtime did not start a steerable run");
@@ -779,9 +794,14 @@ export class RemoteRuntimeProvider implements AgentProvider {
       priority = new RunPriority(runPriorities[runKind ?? "chat"]),
       beforeYieldResume,
       preemptSignal,
+      onQueueWait,
     }: Pick<
       ExecutionSpec,
-      "runKind" | "priority" | "beforeYieldResume" | "preemptSignal"
+      | "runKind"
+      | "priority"
+      | "beforeYieldResume"
+      | "preemptSignal"
+      | "onQueueWait"
     > = {},
   ): Promise<RunnerOperation> {
     if (this.#closePromise) {
@@ -792,6 +812,7 @@ export class RemoteRuntimeProvider implements AgentProvider {
       (await this.#dispatcher.acquireOperationCapacity?.(
         this.#target,
         preemptSignal ? AbortSignal.any([signal, preemptSignal]) : signal,
+        onQueueWait,
       ));
     try {
       const operation = await this.#dispatcher.startOperation({
@@ -802,6 +823,7 @@ export class RemoteRuntimeProvider implements AgentProvider {
         ...(beforeYieldResume ? { beforeYieldResume } : {}),
         signal,
         ...(preemptSignal ? { preemptSignal } : {}),
+        ...(onQueueWait ? { onQueueWait } : {}),
         contextViewRef: this.#contextRunResources.currentContextViewRef(),
         request,
         ...(permit ? { capacityPermit: permit } : {}),
@@ -1266,6 +1288,13 @@ const toRunEvent = (event: WireRunEvent): RunEvent | null => {
     case "run.started":
       throw new Error("Local Runtime emitted run.started twice");
     case "status.changed":
+      if (event.status === "queued") {
+        return {
+          type: event.type,
+          status: event.status,
+          ...(event.stage === undefined ? {} : { stage: event.stage }),
+        };
+      }
       if (event.status === "working") {
         return { type: event.type, status: event.status };
       }

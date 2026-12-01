@@ -1,17 +1,30 @@
-import { mkdtemp, readFile, rm, realpath } from "node:fs/promises";
+import {
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  realpath,
+  stat,
+} from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { readSetupChoice } from "./setup-selection.js";
-import { privateDirectory } from "./instance.js";
-import { runLocalmodels } from "./localmodels-tool.js";
+import { readLinkedRuntimes, readSetupChoice } from "./setup-selection.js";
+import { privateDirectory, readPrivate } from "./instance.js";
+import {
+  localmodelsStateDirectory,
+  pinnedToolSource,
+  runLocalmodels,
+} from "./localmodels-tool.js";
 import { runProcess } from "./process.js";
 import { localmodelsFailure } from "./localmodels-failure.js";
 import type { InstallOutcome, InstallerEvent } from "./events.js";
 import type { PreparationOptions } from "./dependencies.js";
 import {
+  compareSemver,
   ensureStableBundledPi,
   findHigherPrecedencePi,
   resolveBundledPi,
+  semverAtLeast,
 } from "./bundled-pi.js";
 import {
   probeRuntimesWithDaemon,
@@ -27,6 +40,7 @@ export interface RuntimeDependencies {
   probeRuntimes?: typeof probeRuntimesWithDaemon;
   daemonExecutable?: string;
   resolveBundledPi?: typeof resolveBundledPi;
+  runtimeBaselines?: Partial<Record<NativeRuntime, string>>;
 }
 export interface RuntimeDescriptor {
   configFingerprint?: string | null;
@@ -247,7 +261,146 @@ function isStableBundledPiExecutable(
   return isWithinRoot(bundledPiRoot(home), executable);
 }
 
-function descriptorFromDaemonObservation(
+const PROFILE_ENV_KEY: Record<NativeRuntime, string> = {
+  codex: "CODEX_HOME",
+  claude: "CLAUDE_CONFIG_DIR",
+  pi: "PI_CODING_AGENT_DIR",
+};
+
+export interface ModelSourceRuntimeHints {
+  readonly environment: Record<string, string>;
+  readonly runtimePaths: Partial<Record<NativeRuntime, string>>;
+}
+
+/**
+ * Returns only the saved profile environment variable belonging to `runtime`,
+ * preventing unselected runtimes' profile directories from leaking into probes.
+ */
+export function runtimeProfileEnvFor(
+  runtime: NativeRuntime,
+  environment: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const key = PROFILE_ENV_KEY[runtime];
+  const value = environment[key];
+  return value ? { [key]: value } : {};
+}
+
+/**
+ * Reads saved runtime profile environment variables and explicit runtime paths
+ * from `<home>/.../model-source.json` without spawning Python.
+ */
+export async function readModelSourceRuntimeHints(
+  home: string,
+): Promise<ModelSourceRuntimeHints> {
+  try {
+    const raw = await readPrivate(
+      path.join(localmodelsStateDirectory(home), "model-source.json"),
+    );
+    if (!raw) return { environment: {}, runtimePaths: {} };
+    const parsed = JSON.parse(raw) as {
+      schema?: unknown;
+      environment?: unknown;
+      runtime_paths?: unknown;
+    };
+    if (parsed.schema !== "localmodels.model-source/v1") {
+      return { environment: {}, runtimePaths: {} };
+    }
+    const environment: Record<string, string> = {};
+    if (parsed.environment && typeof parsed.environment === "object") {
+      for (const key of [
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "PI_CODING_AGENT_DIR",
+      ]) {
+        const val = (parsed.environment as Record<string, unknown>)[key];
+        if (typeof val === "string" && path.isAbsolute(val)) {
+          environment[key] = val;
+        }
+      }
+    }
+    const runtimePaths: Partial<Record<NativeRuntime, string>> = {};
+    if (parsed.runtime_paths && typeof parsed.runtime_paths === "object") {
+      for (const runtime of ["codex", "claude", "pi"] as const) {
+        const val = (parsed.runtime_paths as Record<string, unknown>)[runtime];
+        if (typeof val === "string" && path.isAbsolute(val)) {
+          runtimePaths[runtime] = val;
+        }
+      }
+    }
+    return { environment, runtimePaths };
+  } catch {
+    return { environment: {}, runtimePaths: {} };
+  }
+}
+
+async function isExistingFile(candidate: string): Promise<boolean> {
+  try {
+    return (await stat(candidate)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Fast filesystem lookup for a managed runtime binary under `<home>/runtime`,
+ * mirroring the daemon's harness layout so `probe-runtimes` can verify managed
+ * installs without spawning Python `localmodels harness status`.
+ */
+export async function discoverManagedRuntimeExecutable(
+  home: string,
+  runtime: NativeRuntime,
+  platform: NodeJS.Platform = process.platform,
+  runtimePaths?: Partial<Record<NativeRuntime, string>>,
+): Promise<string | undefined> {
+  const configured = runtimePaths?.[runtime];
+  if (configured && (await isExistingFile(configured))) {
+    return configured;
+  }
+  const names =
+    platform === "win32"
+      ? [
+          `${runtime}.exe`,
+          `${runtime}.cmd`,
+          `${runtime}.bat`,
+          `${runtime}.ps1`,
+          runtime,
+        ]
+      : [runtime];
+  const harnessRoot = root(home);
+  for (const name of names) {
+    const candidate = path.join(harnessRoot, "bin", name);
+    if (await isExistingFile(candidate)) return candidate;
+  }
+  const toolDir = path.join(harnessRoot, "tools", runtime);
+  try {
+    const entries = await readdir(toolDir, { withFileTypes: true });
+    const versions = entries
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort((a, b) => compareSemver(b, a));
+    for (const version of versions) {
+      for (const name of names) {
+        const direct = path.join(toolDir, version, name);
+        if (await isExistingFile(direct)) return direct;
+        const nested = path.join(toolDir, version, "bin", name);
+        if (await isExistingFile(nested)) return nested;
+      }
+    }
+  } catch {
+    // Managed tools directory absent or unreadable.
+  }
+  if (runtime === "pi") {
+    const bundledCandidate = path.join(
+      bundledPiRoot(home),
+      "bin",
+      platform === "win32" ? "pi.exe" : "pi",
+    );
+    if (await isExistingFile(bundledCandidate)) return bundledCandidate;
+  }
+  return undefined;
+}
+
+export function descriptorFromDaemonObservation(
   runtime: NativeRuntime,
   obs: DaemonRuntimeObservation,
   existing?: RuntimeDescriptor,
@@ -448,7 +601,11 @@ export async function inspectRuntimeDescriptors(
     throw unavailable();
   }
 }
-/** Only the instance's chosen Harness is an explicit Computer binding. */
+/**
+ * Only the instance's chosen Harness is an explicit Computer binding, with
+ * the subscription runtimes setup linked beside it (linked-runtimes.json)
+ * once they are installed. The chosen runtime's row comes first.
+ */
 export async function inspectSelectedRuntimeDescriptors(
   home: string,
   instanceRoot: string,
@@ -456,12 +613,44 @@ export async function inspectSelectedRuntimeDescriptors(
 ): Promise<RuntimeDescriptor[]> {
   const choice = await readSetupChoice({ root: instanceRoot });
   if (!choice || choice === "local-models") return [];
+  const linked = await inspectLinkedRuntimeDescriptors(
+    home,
+    instanceRoot,
+    dependencies,
+  );
   const rows = await inspectRuntimeDescriptors(
     home,
     { runtime: choice },
     dependencies,
   );
-  return rows.filter((row) => row.runtime === choice);
+  return [
+    ...rows.filter((row) => row.runtime === choice),
+    ...linked.filter((row) => row.runtime !== choice),
+  ];
+}
+/** The installed runtimes setup linked beside the chosen one. */
+export async function inspectLinkedRuntimeDescriptors(
+  home: string,
+  instanceRoot: string,
+  dependencies: Pick<RuntimeDependencies, "localmodels"> = {},
+): Promise<RuntimeDescriptor[]> {
+  const choice = await readSetupChoice({ root: instanceRoot });
+  if (choice !== "codex" && choice !== "claude") return [];
+  const linked = (await readLinkedRuntimes({ root: instanceRoot })).filter(
+    (runtime) => runtime !== choice,
+  );
+  const rows: RuntimeDescriptor[] = [];
+  for (const runtime of linked) {
+    const found = await inspectRuntimeDescriptors(
+      home,
+      { runtime },
+      dependencies,
+    );
+    rows.push(
+      ...found.filter((row) => row.runtime === runtime && row.installed),
+    );
+  }
+  return rows;
 }
 export function runtimeEnvironmentFromDescriptors(
   descriptors: RuntimeDescriptor[],
@@ -589,6 +778,11 @@ export async function installNativeRuntime(
     const fastBound = await tryFastBindBundledPi(options, dependencies);
     if (fastBound) return fastBound;
   }
+  const effectiveEnv =
+    options.env ??
+    (options.resolveEnv ? await options.resolveEnv() : undefined);
+  const effectiveOptions: RuntimePreparationOptions =
+    effectiveEnv !== undefined ? { ...options, env: effectiveEnv } : options;
   const tool = dependencies.localmodels ?? runLocalmodels;
   const plans = path.join(path.resolve(options.home), "setup", "harness-plans");
   await privateDirectory(plans);
@@ -614,7 +808,7 @@ export async function installNativeRuntime(
       ],
       {
         signal: options.signal,
-        env: options.env,
+        env: effectiveEnv,
         timeoutMs: 120000,
         onEvent: options.onEvent,
       },
@@ -643,9 +837,10 @@ export async function installNativeRuntime(
         ["harness", "apply", file, "--approve", plan.id, "--jsonl"],
         {
           signal: options.signal,
-          env: options.env,
+          env: effectiveEnv,
           timeoutMs: 20 * 60000,
           onEvent: options.onEvent,
+          progressName: runtime,
         },
       );
       if (applied.code !== 0)
@@ -690,7 +885,7 @@ export async function installNativeRuntime(
           await reconcileDescriptorsWithDaemon(
             options.home,
             [appliedRow],
-            options,
+            effectiveOptions,
             dependencies,
           )
         )[0]
@@ -701,7 +896,7 @@ export async function installNativeRuntime(
           reconciledAppliedRow,
           options.platform,
         )
-      : await inspectRuntime(runtime, options, dependencies);
+      : await inspectRuntime(runtime, effectiveOptions, dependencies);
     if (!state.installed) throw unavailable();
     return {
       code: 0,
@@ -730,11 +925,69 @@ export interface RuntimeInspection {
   loginInstructions?: string;
   descriptor: RuntimeDescriptor;
 }
+/**
+ * Codex or Claude Code exactly as Local Computer sees it: the
+ * local-computer daemon's discovery, version floor and sign-in check
+ * (`probe-runtimes`), with nothing from localmodels. Undefined when no daemon
+ * binary is available.
+ */
+export async function inspectRuntimeWithDaemon(
+  runtime: NativeRuntime,
+  options: Omit<RuntimePreparationOptions, "onEvent">,
+  dependencies: RuntimeDependencies = {},
+): Promise<RuntimeInspection | undefined> {
+  const probe = dependencies.probeRuntimes ?? probeRuntimesWithDaemon;
+  const observations = await probe({
+    runtimes: [runtime],
+    includeBundled: true,
+    env: { ...process.env, ...options.env },
+    daemonExecutable: dependencies.daemonExecutable,
+    platform: options.platform,
+    signal: options.signal,
+  });
+  if (!observations) return undefined;
+  const obs = observations.find((item) => item.type === runtime);
+  const descriptor: RuntimeDescriptor = obs
+    ? descriptorFromDaemonObservation(runtime, obs)
+    : {
+        runtime,
+        executable: null,
+        argvPrefix: [],
+        installed: false,
+        authenticated: false,
+        authMode: null,
+        status: "not_installed",
+        loginCommand: null,
+      };
+  return inspectionFromDescriptor(runtime, descriptor, options.platform);
+}
+
+/**
+ * Whether localmodels ever installed a Harness under this home. Only such a
+ * computer has a private Codex or Claude Code (and its sign-in) that the
+ * daemon cannot find by itself.
+ */
+async function hasManagedHarness(home: string): Promise<boolean> {
+  return stat(root(home)).then(
+    (info) => info.isDirectory(),
+    () => false,
+  );
+}
+
+/**
+ * Codex and Claude Code come from the daemon alone unless localmodels
+ * installed a private copy here before; then its descriptor is read and
+ * reconciled with the daemon as before. Pi keeps its bundled path.
+ */
 export async function inspectRuntime(
   runtime: NativeRuntime,
   options: Omit<RuntimePreparationOptions, "onEvent">,
   dependencies: RuntimeDependencies = {},
 ): Promise<RuntimeInspection> {
+  if (runtime !== "pi" && !(await hasManagedHarness(options.home))) {
+    const seen = await inspectRuntimeWithDaemon(runtime, options, dependencies);
+    if (seen) return seen;
+  }
   let row: RuntimeDescriptor | undefined;
   try {
     const rows = await inspectRuntimeDescriptors(
@@ -766,31 +1019,8 @@ export async function inspectRuntime(
     if (runtimeVersionFailure(error)) throw error;
     // When localmodels no longer provides harness status (or is unavailable),
     // local-daemon still supplies authoritative host runtime discovery and auth.
-    const probe = dependencies.probeRuntimes ?? probeRuntimesWithDaemon;
-    const observations = await probe({
-      runtimes: [runtime],
-      includeBundled: true,
-      env: { ...process.env, ...options.env },
-      daemonExecutable: dependencies.daemonExecutable,
-      platform: options.platform,
-      signal: options.signal,
-    });
-    if (observations) {
-      const obs = observations.find((item) => item.type === runtime);
-      const descriptor: RuntimeDescriptor = obs
-        ? descriptorFromDaemonObservation(runtime, obs)
-        : {
-            runtime,
-            executable: null,
-            argvPrefix: [],
-            installed: false,
-            authenticated: false,
-            authMode: null,
-            status: "not_installed",
-            loginCommand: null,
-          };
-      return inspectionFromDescriptor(runtime, descriptor, options.platform);
-    }
+    const seen = await inspectRuntimeWithDaemon(runtime, options, dependencies);
+    if (seen) return seen;
     throw error;
   }
 }
@@ -798,13 +1028,26 @@ export async function prepareRuntime(
   runtime: NativeRuntime,
   options: RuntimePreparationOptions & {
     reuseInstalled?: boolean;
+    reuseInstalledIfCompatible?: boolean;
+    // BYOK writes its model settings into the private Harness profile, so it
+    // keeps installing through localmodels instead of using the system copy.
+    managedHarness?: boolean;
     onDescriptor?: (descriptor: RuntimeDescriptor) => void;
   },
   dependencies: RuntimeDependencies = {},
 ): Promise<InstallOutcome> {
   let state: RuntimeInspection | undefined;
   let fallbackEnv = options.env;
-  if (options.reuseInstalled) {
+  // Codex and Claude Code already on this computer (as the daemon finds and
+  // checks them) are used as they are; only a missing or too old one is
+  // installed. Cross-version updates (`reuseInstalledIfCompatible`) use the
+  // baseline-checked reuse path below so outdated runtimes still upgrade.
+  if (
+    options.reuseInstalled ||
+    (runtime !== "pi" &&
+      !options.managedHarness &&
+      !options.reuseInstalledIfCompatible)
+  ) {
     try {
       const existing = await inspectRuntime(runtime, options, dependencies);
       if (existing.installed) {
@@ -816,6 +1059,72 @@ export async function prepareRuntime(
         state = existing;
       } else if (!fallbackEnv) {
         fallbackEnv = runtimeEnvironmentFromDescriptors([existing.descriptor]);
+      }
+    } catch (error) {
+      if (options.signal.aborted) throw error;
+    }
+  }
+  if (!state && options.reuseInstalledIfCompatible) {
+    try {
+      const platform = options.platform ?? process.platform;
+      const hints = await readModelSourceRuntimeHints(options.home);
+      const profileEnv = runtimeProfileEnvFor(runtime, hints.environment);
+      const configured = await discoverManagedRuntimeExecutable(
+        options.home,
+        runtime,
+        platform,
+        hints.runtimePaths,
+      );
+      const probe = dependencies.probeRuntimes ?? probeRuntimesWithDaemon;
+      const observations = await probe({
+        runtimes: [runtime],
+        ...(configured ? { configuredPaths: { [runtime]: configured } } : {}),
+        includeBundled: true,
+        env: { ...process.env, ...options.env, ...profileEnv },
+        daemonExecutable: dependencies.daemonExecutable,
+        platform,
+        signal: options.signal,
+      });
+      const obs = observations?.find((item) => item.type === runtime);
+      const baseline =
+        dependencies.runtimeBaselines?.[runtime] ??
+        pinnedToolSource()?.runtimeBaselines?.[runtime];
+      const compatibleVersion =
+        !baseline || semverAtLeast(obs?.version, baseline);
+      const compatibleStatus =
+        obs?.status === "ready" || obs?.status === "authentication_required";
+      if (
+        obs &&
+        obs.installed &&
+        compatibleStatus &&
+        Boolean(obs.executable) &&
+        compatibleVersion
+      ) {
+        const seedDescriptor: RuntimeDescriptor | undefined =
+          Object.keys(profileEnv).length > 0
+            ? {
+                runtime,
+                executable: null,
+                argvPrefix: [],
+                installed: false,
+                authenticated: false,
+                authMode: null,
+                loginCommand: null,
+                environment: profileEnv,
+              }
+            : undefined;
+        const descriptor = descriptorFromDaemonObservation(
+          runtime,
+          obs,
+          seedDescriptor,
+        );
+        const versionSuffix = obs.version ? ` (${obs.version})` : "";
+        options.onEvent({
+          kind: "log",
+          stage: "runtime",
+          message: `Reusing compatible installed ${runtime}${versionSuffix} across update (skipped harness plan/apply).\n`,
+        });
+        state = inspectionFromDescriptor(runtime, descriptor, platform);
       }
     } catch (error) {
       if (options.signal.aborted) throw error;

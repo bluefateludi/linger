@@ -94,7 +94,7 @@ export const BUNDLE_INPUT_SPECS = Object.freeze({
       "apps/desktop/scripts/bundle-node-services.mjs",
       "patches/@hocuspocus__server@4.3.0.patch",
       "patches/deepagents@1.12.0.patch",
-      "patches/playwright-core@1.64.0-alpha-1790635538000.patch",
+      "patches/playwright-core@1.66.0-alpha-2026-11-18.patch",
     ],
     exclude: [
       /_test\.go$/,

@@ -71,10 +71,27 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 		gatewayMs = time.Since(gatewayStartedAt).Milliseconds()
 	}
 	if err == nil {
+		if d.localModelLoadingStatus.Load() && d.willLoadLocalModel(spec.Provider, spec.Model) {
+			_ = emit(ctx, protocol.Event{
+				Type:    protocol.EventOperationEvent,
+				SentAt:  time.Now().UTC(),
+				Payload: mustJSON(map[string]any{"type": "status.changed", "status": "queued", "stage": "loading_local_model"}),
+			})
+		}
 		localModelStartedAt := time.Now()
 		failureCode, err = d.ensureLocalModel(ctx, spec.Provider, spec.Model)
 		modelLoadFailed = err != nil && failureCode != ""
 		localModelMs = time.Since(localModelStartedAt).Milliseconds()
+		if err == nil {
+			releaseLocalModel := d.acquireLocalModelUse(spec.Provider, spec.Model)
+			d.activeMu.Lock()
+			if active := d.activeOperations[command.OperationID]; active != nil {
+				active.releaseLocalModel = releaseLocalModel
+			} else {
+				releaseLocalModel()
+			}
+			d.activeMu.Unlock()
+		}
 	}
 	joinProvider := func() {
 		joinStartedAt := time.Now()
@@ -91,6 +108,8 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 		waitSessionCompacts(ctx, compactions)
 		compactWaitMs = time.Since(waitStartedAt).Milliseconds()
 		joinProvider()
+		spec.ContextWindow = d.resolveLocalModelContextWindow(spec.Provider, spec.Model, spec.ContextWindow)
+		d.executor.SyncPiCompactionSettings(spec)
 		// Admission authority may have changed while MCP was preparing. Serialize
 		// the final check with local stop and Context/Registration publication.
 		// A provider prepare admitted meanwhile holds the Codex home claim, so
@@ -135,6 +154,9 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 			spec.TrustedLocalMCPTools = proxies.LocalToolNames()
 			spec.LocalEvidence = proxies.LocalEvidence
 			spec.LocalAllowed = proxies.LocalAllowed
+			if proxies.HasComputerTargetResolver() {
+				spec.ResolveComputerTarget = proxies.ResolveComputerTarget
+			}
 			spec.RegisterToolReviewer = proxies.RegisterToolReviewer
 			spec.SupportsBackgroundWait = operationBackgroundWait
 			startedAt := time.Now()

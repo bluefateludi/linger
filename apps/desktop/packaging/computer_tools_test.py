@@ -92,10 +92,12 @@ def stage(root, target):
 class ComputerToolsTest(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp()
+        self._resource_seq = 0
         self.addCleanup(shutil.rmtree, self.root)
 
     def resources(self, target="linux-x64"):
-        resources = os.path.join(self.root, target, "resources")
+        self._resource_seq += 1
+        resources = os.path.join(self.root, f"{target}-{self._resource_seq}", "resources")
         return resources, stage(resources, target)
 
     def test_accepts_the_staged_tools_of_every_shipped_target(self):
@@ -115,11 +117,12 @@ class ComputerToolsTest(unittest.TestCase):
             computer_tools.check(resources, "linux-x64")
 
     def test_rejects_changed_unlisted_or_missing_files(self):
-        resources, tools = self.resources()
+        target = HOST_FIXTURE_TARGET
+        resources, tools = self.resources(target)
         with open(os.path.join(tools, PI_EXTENSION), "ab") as out:
             out.write(b"//")
         with self.assertRaisesRegex(computer_tools.Invalid, "do not match their manifest"):
-            computer_tools.verify(resources, "linux-x64")
+            computer_tools.verify(resources, target)
 
         resources, tools = self.resources("win32-x64")
         with open(os.path.join(tools, "extra.js"), "w") as out:
@@ -127,10 +130,10 @@ class ComputerToolsTest(unittest.TestCase):
         with self.assertRaisesRegex(computer_tools.Invalid, "do not match their manifest"):
             computer_tools.verify(resources, "win32-x64")
 
-        resources, _ = self.resources("darwin-arm64")
-        os.remove(os.path.join(resources, "runtime", "bin", "node"))
+        resources, _ = self.resources(target)
+        os.remove(os.path.join(resources, computer_tools.node_path(target)))
         with self.assertRaisesRegex(computer_tools.Invalid, "missing or not executable"):
-            computer_tools.verify(resources, "darwin-arm64")
+            computer_tools.verify(resources, target)
 
     def test_rejects_tools_for_another_target(self):
         resources, _ = self.resources("darwin-arm64")
@@ -209,6 +212,43 @@ class MacSigningTest(unittest.TestCase):
     def test_tools_node_gets_the_node_entitlements(self):
         self.assertTrue(self.mac.bundled_node("Contents/Resources/runtime/bin/node"))
         self.assertFalse(self.mac.bundled_node("Contents/Resources/computer/linger-computer-daemon"))
+        self.assertFalse(
+            self.mac.bundled_node(
+                "Contents/Resources/computer/LingerWindowShare.app/Contents/MacOS/linger-window-share"
+            )
+        )
+
+    def test_window_share_helper_bundle_layout_and_signing(self):
+        app = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, app)
+        raw_helper = os.path.join(app, "raw-helper")
+        with open(raw_helper, "wb") as out:
+            out.write(MACHO)
+        computer_dir = os.path.join(app, "Contents", "Resources", "computer")
+        os.makedirs(computer_dir, exist_ok=True)
+        bundle = self.mac.stage_window_share_bundle(computer_dir, raw_helper, "1.2.3")
+        os.remove(raw_helper)
+
+        executable = os.path.join(bundle, "Contents", "MacOS", "linger-window-share")
+        plist_path = os.path.join(bundle, "Contents", "Info.plist")
+        icon_path = os.path.join(bundle, "Contents", "Resources", "linger.icns")
+        self.assertTrue(os.path.isfile(executable))
+        self.assertTrue(os.path.isfile(icon_path))
+        with open(plist_path, "rb") as source:
+            info = plistlib.load(source)
+        self.assertEqual(info["CFBundleDisplayName"], "Linger")
+        self.assertEqual(info["CFBundleName"], "Linger")
+        self.assertEqual(info["CFBundleIdentifier"], "com.heylinger.window-share")
+        self.assertEqual(info["CFBundleExecutable"], "linger-window-share")
+        self.assertEqual(info["CFBundleIconFile"], "linger")
+        self.assertIs(info["LSUIElement"], True)
+
+        args = self.mac.Signing("rcodesign", "id.p12", "id.password").app_args(app)
+        flags = [args[i + 1] for i, arg in enumerate(args) if arg == "--code-signature-flags"]
+        entitlements = [args[i + 1] for i, arg in enumerate(args) if arg == "--entitlements-xml-file"]
+        expected_rel = "Contents/Resources/computer/LingerWindowShare.app/Contents/MacOS/linger-window-share"
+        self.assertIn(f"{expected_rel}:runtime", flags)
+        self.assertFalse(any(item.startswith(f"{expected_rel}:") for item in entitlements))
 
     def test_cua_app_keeps_its_vendor_signature(self):
         app = tempfile.mkdtemp()
@@ -301,6 +341,26 @@ class MacSigningTest(unittest.TestCase):
         with self.assertRaises(SystemExit) as stopped:
             self.mac.check_bundled_archives(app)
         self.assertIn("ad-hoc.tar.gz holds 1 Mach-O files", str(stopped.exception))
+
+    def test_bundled_installer_tgz_without_developer_id_stops_the_build(self):
+        app = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, app)
+        installer = os.path.join(app, self.mac.INSTALLER)
+        os.makedirs(installer)
+
+        def write_kit(data):
+            with tarfile.open(os.path.join(installer, "bundled-localmodels-kit.tgz"), "w:gz") as tar:
+                for member, body in (("package/python/bin/python3.12", data), ("package/tool.json", b"{}")):
+                    info = tarfile.TarInfo(member)
+                    info.size = len(body)
+                    tar.addfile(info, io.BytesIO(body))
+
+        write_kit(self.signed_macho(0x10000, b"cms"))
+        self.mac.check_bundled_archives(app)
+        write_kit(self.signed_macho(0x10002, b""))
+        with self.assertRaises(SystemExit) as stopped:
+            self.mac.check_bundled_archives(app)
+        self.assertIn("bundled-localmodels-kit.tgz holds 1 Mach-O files", str(stopped.exception))
 
     def test_signing_an_archive_replaces_only_unsigned_macho_members(self):
         spec = importlib.util.spec_from_file_location(

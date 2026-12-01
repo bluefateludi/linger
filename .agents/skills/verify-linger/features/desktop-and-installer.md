@@ -81,22 +81,22 @@ Never run live verification against a developer's real `~/.simplexai`, `<appData
 
 ## Desktop Client journeys
 
-### Quick Install ("Run on This Computer") and starter workspace
+### Two-step setup ("Run on This Computer") and starter workspace
 
 **Setup:** Packaged Desktop build for the host target (`darwin-arm64`, `linux-x64`, or `win32-x64`) with isolated `LINGER_DESKTOP_USER_DATA`, `LINGER_HOME`, and `LINGER_BRIDGE_STATE_DIR`, non-root / non-admin user, and free disk space on the chosen install location.
 
 **Journey:**
 
 1. Launch the packaged app (`Linger.app`, `./linger`, or installed `Linger.exe`). On macOS, the notarized app opens without a Gatekeeper warning. On Windows, record SmartScreen separately.
-2. On **Welcome**, open **Customize**, verify the install location picker and free-space check, select a model source (Local model, Subscription, or BYOK — see [Local Models and BYOK](local-models-and-byok.md)), and run **Quick Install**.
-3. Observe installation stage progression (`prepare` → `download` → `services`/`workspace` → optional `signin` → `connect` → `agents`).
-4. On **Ready**, confirm the generated owner email appears, verify password **Show** / **Copy** (and that the clipboard clears after 60 seconds if untouched), click **Open account file location** to confirm `local-account.json` is owner-private, and click **Open Linger**.
+2. On **Welcome**, confirm the intro (orb and "Welcome to Linger") hands off to step 1 after about 2.6 s even while the computer is still checked; the Local model card then says "Checking this computer…" with a soft shimmer (no spinner, no tool names) and can be picked, its step 2 card is a shimmering outline with Change and Install off until the check answers, and a card you picked never moves when the answer arrives. Confirm each card is a title and one short line with no badges or tags and the advised card is preselected, and pick a model source (Local model, Subscription, or BYOK — see [Local Models and BYOK](local-models-and-byok.md)). On step 2, confirm there is no account editing and no keys, and that every source shows one install location row (a long path shortened in the middle with the whole path in its tooltip, **Change**, and **Reset** only for a folder other than the default); pick a folder Linger cannot write to and confirm the reason shows inside the row and Install stays off until a usable folder is picked; for Subscription, confirm only Claude Code and Codex are listed, install and sign in to one from its row (Install stays disabled until one is signed in); run **Install**.
+3. Observe one progress bar whose single line changes with the stage (`prepare` → `download` → `services`/`workspace` → optional `signin` → `connect` → `agents`), with no checklist. Force a failure (for example an unwritable install location) and confirm the screen shows a brief message and only **Report issue**, which opens the Send Diagnostics consent dialog when a receiver is set up and otherwise saves the diagnostics zip to Downloads.
+4. On **Ready**, confirm **Sign-in details** is collapsed; expand it and confirm a new installation's email is `admin@gmail.com` (an upgraded one keeps its own) and **Copy** copies it, verify password **Show** / **Copy** (and that the clipboard clears after 60 seconds if untouched), and confirm `local-account.json` in the installation folder is owner-private (setup itself no longer opens its location). Use **Change password**: a too-short password is refused inline, a valid one saves, `local-account.json` holds the new password, Linger stays signed in and signing in again after quitting the app works without asking. Click **Open Linger**.
 5. Confirm the main window opens signed in, `Another Me` (`Linger`) and `Getting Started` exist, and this machine's Computer shows **Online** in both the tray menu and Settings → Computers.
 6. Sign out and verify "Sign in with this computer's account" (`POST /v0/local/identity` HMAC check) signs back in without re-running setup.
 
 **Pass:** All 5 native services (`postgres`, `livekit`, `teamhub`, `node-services`, `web`) and the bundled Computer Daemon reach healthy/online state; `desktop/local-server.json` is written; owner credentials stay private on disk; no root/elevated process is used.
 
-**Evidence:** Screenshots of Welcome/Customize, Installing progress, Ready (with password masked), and signed-in Room with Online Computer; redacted `local-server.json` summary; `daemon status --json`; file permission/ACL listing for `local-account.json` and `credential.json` (never print secrets).
+**Evidence:** Screenshots of Welcome steps 1 and 2, Installing progress, Ready (with password masked), and signed-in Room with Online Computer; redacted `local-server.json` summary; `daemon status --json`; file permission/ACL listing for `local-account.json` and `credential.json` (never print secrets).
 
 ### Connect to Server and PKCE enrollment
 
@@ -173,39 +173,67 @@ This journey proves the updater mechanics. The [upgrade from the previous releas
 - Account, Rooms, messages, the Document, Agents, Computer enrollment and the changed settings are kept; the Computer is **Online** without pairing again.
 - The local model is `loaded` and answering through its gateway. A fresh Windows install serves it only through Bifrost (`bifrost-http.exe`), with no `magpie.exe` and no `magpie/...` Pi default. A Windows install that 0.1.7 set up on Magpie may stay on Magpie after the upgrade (a known issue until such installs move to Bifrost), but it must start and its Agents must reply. A BYOK source is remounted without entering the key again.
 - Another Me and the other Agent each deliver a reply to a new marker, with no `ECONNREFUSED` and no Runtime `Update needed`.
+- **Dirty `PATH` / `pi` shim collision:** On a release candidate (especially macOS/Linux hosts with version managers such as `mise` or `asdf`), verify with a non-Pi executable or shim named `pi` ahead on `PATH` (for example a shim that prints a version on `--version` and exits non-zero on `--mode rpc`) that `linger-computer-daemon probe-runtimes --json --include-bundled` and live Desktop startup skip the incompatible `PATH` candidate (logging redacted `runner.runtime_discovery.candidate_skipped`), fall back cleanly to the next valid `PATH` / managed / bundled `pi`, and report `pi` as `ready` (not `RUNTIME_INCOMPATIBLE`).
 - On macOS, computer use still works without granting permissions again.
 
 **Evidence:** for each target and upgrade path, the from and to versions and digests, the baseline and after records from step 2, `daemon status --json`, the process list with executable paths, persisted message and Run IDs of the replies, a **Save Diagnostics** archive, and screenshots of `Updating Linger`, the account menu version and Settings › Models. Record a failure on the first launch even when Try Again or a reboot later recovers it.
 
-**Automation:** `verify-local-client.mjs` and the unit suites cover the resume logic but install no previous release. `scripts/acceptance/room-journey.mjs` checks the Agent reply after each step. `scripts/smoke-local-runner.sh` covers only an in-place Computer bundle upgrade, not Desktop. The Desktop release-to-release upgrade itself has no automation yet.
+**Automation:** `node .agents/skills/verify-linger/scripts/verify-desktop-upgrade.mjs` automates the release-to-release upgrade sequence: artifact SHA-256 verification, baseline Room message and Document creation, upgrade over running services, old-path process leak checks, Quit → Reopen, cold restart, and `scripts/acceptance/room-journey.mjs` proof at each stage. It still requires a disposable host or VM per target with the previous release installed (and a staged HTTPS feed for in-app auto-update paths). `verify-local-client.mjs` and the unit suites cover the resume and updater logic without installing a previous release; `scripts/smoke-local-runner.sh` covers only an in-place Computer bundle upgrade, not Desktop.
 
 ### Floating Voice Mode and Recording window
 
 **Setup:** Signed-in Desktop connected to a server with Voice enabled (LiveKit running and provider key configured).
 
-**Journey:** Start Voice Mode or Recording and open its floating window (`window.open("", "linger-voice-window-<n>")`). Minimize or hide the main Desktop window to tray; confirm the floating window stays visible and always-on-top while active audio stays unthrottled. On **macOS**, switch Spaces and enter a fullscreen app to confirm `setVisibleOnAllWorkspaces` keeps the window visible. Use the return-to-main control (`showMainWindow`), then close or navigate the main window and verify the floating window closes without orphaning.
+**Journey:** Start Voice Mode or Recording and open its floating window (`window.open("", "linger-voice-window-<n>")`). Minimize or hide the main Desktop window to tray; confirm the floating window stays visible and always-on-top while active audio stays unthrottled. On **macOS**, switch Spaces and enter a fullscreen app to confirm `setVisibleOnAllWorkspaces` keeps the window visible. Drag it by its title bar and click the main window and other apps; it stays above them (on **Windows** also above the taskbar, and out of the taskbar list). Then close or navigate the main window and verify the floating window closes without orphaning.
 
 ### OS permissions and desktop control
 
 - **macOS (`darwin-arm64`):** Exercise the Setup `permissions` step (Full Disk Access, Folders, Automation) and verify live status refresh after granting in System Settings. Trigger a desktop action needing Screen Recording or Accessibility and verify runtime `permissions.v1` opens the correct System Settings pane and advises relaunching Linger after granting Screen Recording. On signed/notarized builds, run `spctl --assess --type execute --verbose /Applications/Linger.app` and confirm `CuaDriver.app` retains its vendor signature.
 - **Linux (`linux-x64`) and Windows (`win32-x64`):** Confirm `window.lingerDesktop.permissions` is not exposed and no macOS permission dialog appears. Verify desktop control uses the X11 driver (Linux) or bundled `cua-driver` (Windows) per [Desktop and browser tools](local-computer.md#desktop-and-browser-tools).
 
+### Signing, antivirus and post-upgrade OS permissions
+
+**Required on physical release hosts (P0 #6; no CI equivalent):**
+
+- **macOS (`darwin-arm64`):** Confirm Gatekeeper passes (`spctl --assess --type execute --verbose /Applications/Linger.app`) with Developer ID signature and notarization intact and `CuaDriver.app` retaining its vendor signature. After an in-place upgrade from the previous release, confirm existing TCC grants (**Screen Recording**, **Accessibility**, and **Full Disk Access**) survive without re-granting and that a live desktop-control probe executes successfully (do not treat a toggle in System Settings as proof).
+- **Windows (`win32-x64`):** On a clean standard-user desktop with default Windows Defender real-time protection enabled (no exclusions), verify SmartScreen behavior on `Linger-<v>-windows-x64-setup.exe` (record signed vs unsigned prompt honestly) and confirm Defender allows the installer, native services, and local inference binaries (`bifrost-http.exe`, `llama-server.exe` / PolyStrata) across installation, model load, and inference without quarantine or process termination.
+
+**Evidence:** OS version, `spctl` output, post-upgrade live desktop-control probe result, SmartScreen screenshot or status, and Defender event check. Mark blocked if physical host verification did not run.
+
 ### Redacted diagnostics and hosted upload
 
 **Journey:**
 
 1. Trigger **Save Diagnostics** from the tray or offline screen and unpack `linger-diagnostics-<stamp>.zip`.
-2. Inspect every file inside the archive: confirm absence of `*.env`, `*.input.json`, `local-account.json`, `credential.json`, `gateway.json`, `caller.key`, `control.key`, `launch.html`, `postgres-password`, `auth.json`, and database/key files; confirm home paths are redacted to `~` and secret tokens do not appear.
+2. Inspect every file inside the archive: confirm absence of `*.env`, `*.input.json`, `local-account.json`, `credential.json`, `gateway.json`, `caller.key`, `control.key`, `launch.html`, `postgres-password`, `auth.json`, `byok.json`, `byok-credentials.json`, `api-key`, and database/key files; when local models are present, confirm bounded `runtime/localmodels/state/model-source.json` and `runtime/localmodels/state/library/models/*.json` are included; confirm home paths are redacted to `~` and secret tokens do not appear.
 3. With `diagnosticsUploadUrl` unset, confirm **Send Diagnostics** is hidden. With `diagnosticsUploadUrl` set in `config.json` to an owned HTTPS stub implementing `linger.diagnostics-upload/v1`, confirm **Send Diagnostics** displays the explicit file-list consent prompt before uploading and succeeds only after confirmation.
+
+### Localhost and privacy audit
+
+Run the host boundary and privacy redaction audit (P0 #4) against a live Desktop instance and its exported diagnostics archive:
+
+```bash
+node .agents/skills/verify-linger/scripts/verify-local-client.mjs \
+  --audit-host --audit-home <dir> --diagnostics-zip <zip> --canary-file <file>
+```
+
+**Pass:** Every owned TCP listener (TeamHub, Web, node-services, Document Runtime, PostgreSQL, LiveKit, Bifrost, and the Local Installer loopback manager) binds strictly to `127.0.0.1` or `::1` (never `0.0.0.0` or `::`), cross-origin requests to the loopback manager are refused, and neither runtime logs under `--audit-home` nor the unpacked `--diagnostics-zip` contain forbidden secret files or any canary token listed in `--canary-file`.
+
+**Evidence:** Retained `proof.json` and audit output under `test-results/verify-linger/local-client.XXXXXX/` (never print raw canary secrets into reports).
 
 ### Physical Windows installation, Room proof and graphical uninstall
 
 Follow [Physical Windows acceptance](../../../../docs/desktop-release.md#physical-windows-acceptance) on a clean standard-user Windows 10/11 x64 desktop with default Defender:
 
-1. Verify `Linger-<v>-windows-x64-setup.exe` SHA-256 and complete interactive Setup + Quick Install (also test `/S` silent install separately). Verify elevated / built-in Administrator installation starts `postgres.exe` via restricted token (`windows-restricted-token.ts`) and that a nested folder on a data drive (e.g. `D:\program\Linger`) is accepted with an owner-only protected DACL on the target while a junction ancestor is refused with `UNSAFE_PARENT_LINK`.
+1. Verify `Linger-<v>-windows-x64-setup.exe` SHA-256 and complete interactive Setup + Install (also test `/S` silent install separately). Verify elevated / built-in Administrator installation starts `postgres.exe` via restricted token (`windows-restricted-token.ts`) and that a nested folder on a data drive (e.g. `D:\program\Linger`) is accepted with an owner-only protected DACL on the target while a junction ancestor is refused with `UNSAFE_PARENT_LINK`.
 2. Run one unique Room journey with `node scripts/acceptance/room-journey.mjs` (and verify file bytes + Agent logs with `node scripts/local-runner-message-evidence.mjs --run-evidence`). Quit and reopen Desktop; confirm Room reply and file persist.
 3. Run the graphical uninstaller from **Add or remove programs** while Desktop and local services are running. Confirm `Linger.exe --quit` and `installer.js --instance desktop --stop` stop all 5 services, local models, and the Daemon, remove `%LOCALAPPDATA%\Programs\Linger` payloads/shortcuts/startup registrations, and preserve `%APPDATA%\Linger` and `%USERPROFILE%\.simplexai`.
 4. Confirm zero lingering `postgres`, `livekit`, `teamhub`, `node-services`, `web`, or `linger-computer-daemon` processes or listeners remain. Exit code `0` alone is not cleanup proof; record before/after payload, process, listener, and retained-data checksums. Label Windows ARM emulation evidence separately from native Windows x64.
+
+### Conditional coexistence and CI-enforced hygiene
+
+- **Third-party coexistence (Ollama, LM Studio, Clash):** When changing port relocation, proxy resolution, or VRAM planning, verify live coexistence alongside Ollama, LM Studio, and Clash — conflicting ports relocate cleanly, loopback traffic bypasses system proxies, and held VRAM reports `blocked-now` without disrupting third-party processes.
+- **CI-enforced hygiene:** Non-ASCII and space-containing paths, truncated/corrupt `config.json` and `instance.json` recovery, and atomic-write `ENOSPC` preservation are gated in PR CI (`apps/desktop/src/main/config.test.ts`, `packages/local-installation/src/instance.test.ts`, `packages/local-installation/src/private-files.test.ts`, `apps/linger-installer/src/server/server.test.ts`) rather than repeated manually on every release.
 
 ## Standalone Local Installer and Native Engine journeys
 

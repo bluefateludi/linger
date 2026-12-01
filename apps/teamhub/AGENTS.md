@@ -14,7 +14,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   (default GOMAXPROCS); CI does not run this suite.
 - `make -C apps/teamhub test-integration-process` and
   `make -C apps/teamhub test-integration-migrations`: run the build-tagged
-  process and fresh-install migration suites.
+  process and fresh-install migration suites. CI runs neither suite; its
+  `check (teamhub-migrations)` job runs only `TestFreshPostgresMigration`.
 - `make -C apps/teamhub generate`: regenerate OpenAPI and sqlc outputs after source changes.
 
 ## Structure
@@ -289,14 +290,25 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   at 852 skips it and an older one must be recreated.
   Target migration filenames, versions and SQL are immutable; add a
   forward migration above the target's latest version instead of rewriting or
-  deleting an existing file. Renumber only unpublished branch migrations and
-  update their test fixtures and release references.
+  deleting an existing file. The one exception is a migration whose published
+  body failed on every database, so no database recorded its version;
+  `corrected_migrations` in the checker pins the corrected bytes. Renumber only
+  unpublished branch migrations and update their test fixtures and release
+  references.
   Pull request validation checks changed SQL against the current remote target
   tip, not the older diff base. A missing upstream migration requires syncing
   the target; Git conflict resolution alone does not prove version uniqueness.
   The check compares Git trees, not deployment or Goose database state. If a
   deployment has already applied a branch's version, provide a new forward
   repair rather than editing its recorded history.
+- The `check (teamhub-migrations)` CI job applies every migration to an empty
+  PostgreSQL service container. It runs `TestFreshPostgresMigration` through
+  `scripts/with-test-database.sh` with a caller-managed `TEST_DATABASE_URL`.
+  It runs when `migrations/`, the migration runner, its test harness,
+  `with-test-database.sh`, or `go.mod` change; `scripts/check-plan.mjs` holds
+  the paths. Run the same test locally before pushing a migration:
+  `./scripts/with-test-database.sh go test -tags=integration_migration_history ./tests/integration -count=1 -run '^TestFreshPostgresMigration$'`
+  from `apps/teamhub`.
 - Do not add an empty-database goose UpTo/DownTo integration test for every
   migration. Prove current behavior on the template clone. Fresh-install
   tests use `//go:build integration_migration_history` and stay off the
@@ -394,6 +406,26 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   seconds at most), and Soniox's HTTP status gives a refusal its code
   (`VOICE_KEY_REJECTED`, `VOICE_KEY_NO_BALANCE`,
   `VOICE_KEY_NO_REALTIME_PERMISSION`, else `VOICE_PROVIDER_UNAVAILABLE`).
+  Per-account voice transcription preferences live in `voice_settings`
+  (`GET/PUT /v0/tenants/{tenantId}/voice-settings`) and per-Computer local
+  speech snapshots live in `local_computer_speech_snapshots`
+  (`GET/POST /v0/tenants/{tenantId}/local-computers/{computerId}/local-speech`,
+  `POST .../local-speech/actions`, and internal
+  `POST /v0/agent-runtime/local-computers/local-speech` publishing
+  `local-speech` invalidations). `voice_sessions.speech_config` persists the
+  resolved `SpeechDispatchConfig` for a session so LiveKit dispatch metadata
+  stays identical across reconnects and reconciles. `VoiceMediaPolicy` keeps
+  `voice_media_supported` as the unified boolean while adding optional
+  `active_speech_provider`, `local_speech_enabled`, `local_speech_available`,
+  and `local_speech_ready`.
+  `LINGER_LOCAL_SPEECH` (`on`/`off`, on by default) gates local speech: off,
+  speech resolution reads
+  no Computer and ignores `VOICE_LOCAL_ASR_URL`, a saved `local` preference
+  resolves like `auto` (cloud Soniox when a key exists, else no
+  transcription), the provider-keys answer carries no local ASR, a settings
+  save does not wait on voice workers, the public local speech routes answer
+  `LOCAL_SPEECH_SERVICE_UNAVAILABLE`, and the policy reports
+  `local_speech_enabled: false` so clients hide every local speech entry.
 - Web search: `internal/websearch` runs Agent searches and page reads through
   Tavily, Brave, Firecrawl and You.com with deployment-wide keys in
   `web_search_keys` (sealed with `TEAMHUB_SECRET_ENCRYPTION_KEY`, read at each
@@ -454,5 +486,30 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   for their stored subject. The request response returns the permission groups
   used to select that subject. CLI `--wait` checks the same Computer and
   subject throughout polling.
+- Per-app macOS Computer Use runtime permission cards (`internal/permissionreview`,
+  `internal/typedcard`) support three approval scopes: `once` (single-use per
+  `ComputerActionDigest`), `task` (covers all Runs of an `alter_ego` Task, or in
+  a Meta Room is atomically bound on first use to one Run via
+  `ClaimRuntimeComputerTaskApproval` so an approval decided after the asking Run
+  ends covers the resumed Run without leaking to later unrelated Runs), and
+  `always` (persisted in `local_computer_app_grants` after verifying Computer
+  ownership in `local_computers`). Computer owners inspect and revoke active
+  persistent app grants via
+  `GET /v0/tenants/{tenantId}/local-computers/{computerId}/app-grants` and
+  `DELETE /v0/tenants/{tenantId}/local-computers/{computerId}/app-grants/{grantId}`
+  (`internal/app/handlers_local_computer_app_grants.go`,
+  `internal/typedcard/local_computer_app_grants.go`).
+- Delegated Connected App grants (`external_connection_agent_grants.write_policy`)
+  enforce a 3-tier confirmation model (`internal/agentconnectedapps/access.go`):
+  known reads (`readTools`, Composio `readOnlyHint` without destructive
+  hints/verbs, and read-only Linear GraphQL queries) run immediately, and safe
+  preparatory writes (`directWriteTools`) run unless `write_policy` is
+  `always_ask`; rememberable workspace writes (`workspaceWriteTools`) follow
+  `write_policy` (`auto` posts a card with `can_remember: true`, `always_allow`
+  runs immediately, `always_ask` posts without remember); strict actions
+  (`strictConfirmTools`, destructive hints/verbs, and all unlisted tools) always
+  require confirmation with `can_remember: false`. Approving a rememberable
+  `connector_write` card with `remember: true` updates `write_policy` to
+  `always_allow` atomically via `SetAgentConnectionWritePolicyInTx`.
 - Do not add write-only audit, event, or provenance tables. A new audit table
   needs a named product or compliance reader in the same pull request.

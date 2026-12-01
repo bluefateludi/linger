@@ -20,6 +20,13 @@ const rtc = vi.hoisted(() => {
         sampleRate: 16_000,
       });
     }
+    rawFrame(data: Int16Array, sampleRate = 24_000) {
+      this.controller.enqueue({
+        data,
+        samplesPerChannel: data.length,
+        sampleRate,
+      });
+    }
     closeAudioStreams() {}
   }
   class AudioSource {
@@ -114,13 +121,13 @@ vi.mock("@livekit/rtc-node", () => ({
 import { LiveSessionError, type LiveEvent } from "./live-session.js";
 import {
   afterCall,
+  createDetectorResampler,
   liveDataTopic,
   liveReplyEventId,
   liveTurnId,
   LiveVoiceWorker,
   parseLiveClientEvent,
   runToolRound,
-  toDetectorRate,
   withoutRepeat,
 } from "./live-worker.js";
 
@@ -332,11 +339,12 @@ async function harness(
           return {
             async pushPCM(frame: Int16Array) {
               through += 512;
+              const marker = frame[Math.floor(frame.length / 2)]!;
               // Speech markers cover the user, a distant voice and a borderline onset.
               return [
                 {
                   throughSample: through,
-                  speech: [1, 3, 4, 5, 6, 7, 8].includes(frame[0]!),
+                  speech: [1, 3, 4, 5, 6, 7, 8].includes(marker),
                   levelDb:
                     (
                       {
@@ -347,7 +355,7 @@ async function harness(
                         7: -45,
                         8: -52,
                       } as Record<number, number>
-                    )[frame[0]!] ?? -20,
+                    )[marker] ?? -20,
                 },
               ];
             },
@@ -651,6 +659,35 @@ describe("LiveVoiceWorker", () => {
         expect.objectContaining({ "linger.voice_provider_ready": "1" }),
       ),
     );
+    await test.shutdown();
+  });
+
+  it("skips blasting stale pre-open silence into the provider while keeping pre-roll for speech", async () => {
+    let ready!: () => void;
+    const providerOpening = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    const test = await harness({
+      providerOpening,
+      beforeReady: async ({ track, readyAttributes }) => {
+        for (let index = 0; index < 20; index++) track.frame(0);
+        await vi.waitFor(() =>
+          expect(readyAttributes()).toContainEqual(
+            expect.objectContaining({ "linger.voice_ready_generation": "1" }),
+          ),
+        );
+        // Ensure queued pre-open timestamps strictly precede sessionReadyAt.
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        ready();
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(test.session().audio).toHaveLength(0);
+    // Live speech after opening still carries its retained pre-roll frames first.
+    test.track.frame(1);
+    await vi.waitFor(() => expect(test.session().audio.at(-1)?.[0]).toBe(1));
+    expect(test.session().audio.length).toBeGreaterThan(1);
+    expect(test.session().audio[0]![0]).toBe(0);
     await test.shutdown();
   });
 
@@ -1213,11 +1250,11 @@ describe("LiveVoiceWorker", () => {
     );
     expect(test.source().clears).toBe(0);
     expect(test.session().cancel).not.toHaveBeenCalled();
-    for (let index = 0; index < 6; index++) test.track.frame(1);
+    for (let index = 0; index < 8; index++) test.track.frame(1);
     await vi.waitFor(() =>
       expect(
         test.session().audio.filter((frame) => frame[0] === 1),
-      ).toHaveLength(7),
+      ).toHaveLength(9),
     );
     test.session().emit({ type: "speech_started", itemId: "item-b" });
     await vi.waitFor(() =>
@@ -1243,11 +1280,11 @@ describe("LiveVoiceWorker", () => {
       ),
     );
     expect(test.session().cancel).not.toHaveBeenCalled();
-    for (let index = 0; index < 5; index++) test.track.frame(1);
+    for (let index = 0; index < 7; index++) test.track.frame(1);
     await vi.waitFor(() =>
       expect(
         test.session().audio.filter((frame) => frame[0] === 1),
-      ).toHaveLength(16),
+      ).toHaveLength(18),
     );
     test.session().emit({ type: "speech_started", itemId: "item-b" });
     await vi.waitFor(() =>
@@ -1260,11 +1297,11 @@ describe("LiveVoiceWorker", () => {
     const test = await harness();
     await answeredTurn(test);
     await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
-    for (let index = 0; index < 6; index++) test.track.frame(1);
+    for (let index = 0; index < 8; index++) test.track.frame(1);
     await vi.waitFor(() =>
       expect(
         test.session().audio.filter((frame) => frame[0] === 1),
-      ).toHaveLength(6),
+      ).toHaveLength(8),
     );
     const beforeQuiet = test.session().audio.length;
     for (let index = 0; index < 16; index++) test.track.frame(0);
@@ -1324,12 +1361,12 @@ describe("LiveVoiceWorker", () => {
     await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
     // Both frames are still in the track's queue, unheard.
     test.source().queued = 400;
-    // The fake VAD hears 32 ms of speech per frame; 200 ms pauses the reply.
-    for (let index = 0; index < 6; index++) test.track.frame(1);
+    // The fake VAD hears 32 ms of speech per frame; 256 ms admits input and 320 ms pauses.
+    for (let index = 0; index < 9; index++) test.track.frame(1);
     await vi.waitFor(() =>
       expect(
         test.session().audio.filter((frame) => frame[0] === 1),
-      ).toHaveLength(6),
+      ).toHaveLength(9),
     );
     expect(test.source().clears).toBe(0);
     test.track.frame(1);
@@ -1369,10 +1406,15 @@ describe("LiveVoiceWorker", () => {
             { type: "audio_done" },
             { type: "response_finished", canceled: false },
           );
-      for (let i = 0; i < 7; i++) test.track.frame(1);
+      // 10 windows (320 ms) pause playback.
+      for (let i = 0; i < 10; i++) test.track.frame(1);
       await vi.waitFor(() => expect(test.source().clears).toBe(1));
-      for (let i = 0; i < 6; i++) test.track.frame(1);
-      test.track.frame(0);
+      // 9 windows (288 ms) echo-RTT guard is ignored; 6 qualifying windows (192 ms) after it confirm.
+      for (let i = 0; i < 9; i++) test.track.frame(1);
+      await vi.waitFor(() =>
+        expect(test.session().audio.length).toBeGreaterThanOrEqual(19),
+      );
+      expect(test.ofType("reply_interrupted")).toHaveLength(0);
       for (let i = 0; i < 6; i++) test.track.frame(1);
       await vi.waitFor(() =>
         expect(test.ofType("reply_interrupted")).toHaveLength(1),
@@ -1421,6 +1463,12 @@ describe("LiveVoiceWorker", () => {
     test.source().queueFrames = true;
     await answeredTurn(test);
     await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    for (let i = 0; i < 8; i++) test.track.frame(1);
+    await vi.waitFor(() =>
+      expect(
+        test.session().audio.filter((frame) => frame[0] === 1),
+      ).toHaveLength(8),
+    );
     test.session().emit({ type: "speech_started", itemId: "item-b" });
     await vi.waitFor(() =>
       expect(test.session().cancel).toHaveBeenCalledOnce(),
@@ -1449,40 +1497,54 @@ describe("LiveVoiceWorker", () => {
     await test.shutdown();
   });
 
-  it("resumes unheard audio, ignores immediate echo, and pauses the same reply for a fresh interruption", async () => {
+  it("resumes unheard audio, ignores immediate echo, clears stale admission, and pauses the same reply for a fresh interruption", async () => {
     const test = await harness();
     await answeredTurn(test);
     await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
     const played = test.source().frames.slice();
     test.source().queued = 400;
-    for (let index = 0; index < 7; index++) test.track.frame(1);
+    for (let index = 0; index < 10; index++) test.track.frame(1);
     await vi.waitFor(() => expect(test.source().clears).toBe(1));
     const sentBeforeQuiet = test.session().audio.length;
-    // 400 ms of local quiet, such as the end of the reply's own echo.
-    for (let index = 0; index < 12; index++) test.track.frame(0);
+    // 640 ms (20 windows) of local quiet resumes an unconfirmed pause.
+    for (let index = 0; index < 19; index++) test.track.frame(0);
     await vi.waitFor(() =>
-      expect(test.session().audio).toHaveLength(sentBeforeQuiet + 12),
+      expect(test.session().audio).toHaveLength(sentBeforeQuiet + 19),
     );
     expect(test.source().frames).toHaveLength(2);
     test.track.frame(0);
     await vi.waitFor(() => expect(test.source().frames).toHaveLength(4));
     expect(test.source().frames.slice(2)).toEqual(played);
+    // A stray provider speech_started after resumption cannot kill the reply.
+    test.session().emit({ type: "speech_started", itemId: "stray" });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(test.session().cancel).not.toHaveBeenCalled();
     // The replay immediately reaches the microphone again.
     test.session().emit({ type: "audio_delta", pcm: pcm(960) });
     await vi.waitFor(() => expect(test.source().frames).toHaveLength(6));
     test.source().queued = 400;
+    const beforePostResumeEcho = test.session().audio.length;
+    // Immediate post-resume echo (even 8+ near-level windows with no quiet)
+    // stays gated and cannot admit an interruption while quietWindowsToRearm is active.
     for (let index = 0; index < 12; index++) test.track.frame(1);
-    // The microphone onset held while gated goes out too; count the speech.
     await vi.waitFor(() =>
-      expect(
-        test.session().audio.filter((frame) => frame[0] === 1),
-      ).toHaveLength(19),
+      expect(test.session().audio).toHaveLength(beforePostResumeEcho + 12),
     );
+    expect(
+      test
+        .session()
+        .audio.slice(beforePostResumeEcho)
+        .every((frame) => frame.every((sample) => sample === 0)),
+    ).toBe(true);
+    // Provider onset right after post-resume echo cannot cancel the reply either.
+    test.session().emit({ type: "speech_started", itemId: "post-resume-echo" });
+    await new Promise((resolve) => setImmediate(resolve));
     expect(test.source().clears).toBe(1);
     expect(test.ofType("reply_interrupted")).toHaveLength(0);
     expect(test.session().cancel).not.toHaveBeenCalled();
-    for (let index = 0; index < 3; index++) test.track.frame(0);
-    for (let index = 0; index < 7; index++) test.track.frame(1);
+    // 10 quiet windows (320 ms) rearm pausing and admission for a fresh interruption.
+    for (let index = 0; index < 10; index++) test.track.frame(0);
+    for (let index = 0; index < 10; index++) test.track.frame(1);
     await vi.waitFor(() => expect(test.source().clears).toBe(2));
     expect(test.session().cancel).not.toHaveBeenCalled();
     test.session().emit({ type: "speech_started", itemId: "item-b" });
@@ -1493,26 +1555,229 @@ describe("LiveVoiceWorker", () => {
     await test.shutdown();
   });
 
+  it("retains the opening 10 ms frame in pre-roll across a 320 ms borderline interruption", async () => {
+    let bufferedSamples = 0;
+    let through = 0;
+    let windowMarker = 0;
+    const test = await harness({
+      openDetector: async () => ({
+        async pushPCM(frame: Int16Array) {
+          bufferedSamples += frame.length;
+          const marker = frame[Math.floor(frame.length / 2)]!;
+          if (marker !== 0) windowMarker = marker;
+          const out = [];
+          while (bufferedSamples >= 512) {
+            bufferedSamples -= 512;
+            through += 512;
+            const current = windowMarker;
+            if (marker === 0) windowMarker = 0;
+            const speech = current === 1 || current === 4 || current === 42;
+            out.push({
+              throughSample: through,
+              speech,
+              // Borderline level (-29 dBFS, below near-voice -26 dBFS, above -30 dBFS)
+              // requires the full 320 ms (10 Silero windows) admission path.
+              levelDb: current === 1 ? -20 : speech ? -29 : -70,
+              probability: speech ? 0.9 : 0.05,
+            });
+          }
+          return out;
+        },
+        close: () => undefined,
+      }),
+    });
+    // Establish a -20 dBFS foreground reference before playback, then gate with quiet.
+    for (let index = 0; index < 12; index++)
+      test.track.rawFrame(new Int16Array(240).fill(1), 24_000);
+    for (let index = 0; index < 40; index++)
+      test.track.rawFrame(new Int16Array(240).fill(0), 24_000);
+    // 12 speech + 40 quiet frames, plus 3 pre-roll frames flushed when the
+    // first 512-sample Silero window completes on the 4th 10 ms frame.
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(55));
+    await answeredTurn(test);
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    test.source().queued = 400;
+    // Prime two 10 ms quiet frames (320 samples @ 16 kHz) so the 512-sample
+    // detector window starts misaligned relative to the first speech frame.
+    test.track.rawFrame(new Int16Array(240).fill(0), 24_000);
+    test.track.rawFrame(new Int16Array(240).fill(0), 24_000);
+    const beforeSpeech = test.session().audio.length;
+    // First 10 ms speech frame carries a distinct marker (42); followed by 33
+    // more 10 ms frames of borderline speech (340 ms total -> 10 windows).
+    test.track.rawFrame(new Int16Array(240).fill(42), 24_000);
+    for (let index = 0; index < 33; index++)
+      test.track.rawFrame(new Int16Array(240).fill(4), 24_000);
+    await vi.waitFor(() => expect(test.source().clears).toBe(1));
+    await vi.waitFor(() =>
+      expect(
+        test
+          .session()
+          .audio.slice(beforeSpeech)
+          .some((frame) => frame[0] === 42),
+      ).toBe(true),
+    );
+    await test.shutdown();
+  });
+
+  it("releases hearing on an empty fallback completion and reconciles a late final transcript", async () => {
+    const test = await harness();
+    test
+      .session()
+      .emit(
+        { type: "speech_started", itemId: "item-a" },
+        { type: "response_started" },
+        { type: "text_delta", text: "Sure.", update: false },
+        { type: "transcript_completed", itemId: "item-a", text: "" },
+        { type: "response_finished", canceled: false },
+      );
+    await vi.waitFor(() => expect(test.ofType("reply_done")).toHaveLength(1));
+    // Empty fallback never publishes an empty user_turn that would poison client dedup.
+    expect(test.ofType("user_turn")).toEqual([]);
+    // Late authoritative final transcript arrives after response_finished.
+    test.session().emit({
+      type: "transcript_completed",
+      itemId: "item-a",
+      text: "Check my calendar",
+    });
+    await vi.waitFor(() =>
+      expect(test.ofType("user_turn")).toEqual([
+        { type: "user_turn", turn_id: turnA, text: "Check my calendar" },
+      ]),
+    );
+    await test.shutdown();
+  });
+
+  it("ignores in-flight echo during the post-pause RTT guard and resumes cleanly", async () => {
+    const test = await harness();
+    await answeredTurn(test);
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    test.source().queued = 400;
+    // 10 windows pause playback; 9 windows of in-flight echo during the RTT guard do not confirm cancel.
+    for (let index = 0; index < 10; index++) test.track.frame(1);
+    await vi.waitFor(() => expect(test.source().clears).toBe(1));
+    for (let index = 0; index < 9; index++) test.track.frame(1);
+    for (let index = 0; index < 20; index++) test.track.frame(0);
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(4));
+    expect(test.ofType("reply_interrupted")).toHaveLength(0);
+    expect(test.session().cancel).not.toHaveBeenCalled();
+    await test.shutdown();
+  });
+
+  it("bridges brief 64 ms consonant gaps across two-syllable interruptions and pause confirmation", async () => {
+    const test = await harness();
+    await answeredTurn(test);
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    test.source().queued = 400;
+    // Two syllables (5 + 5 windows) separated by a 64 ms silent consonant gap
+    // still accumulate to 320 ms and pause playback.
+    for (let index = 0; index < 5; index++) test.track.frame(1);
+    test.track.frame(0);
+    test.track.frame(0);
+    for (let index = 0; index < 5; index++) test.track.frame(1);
+    await vi.waitFor(() => expect(test.source().clears).toBe(1));
+    expect(test.ofType("reply_interrupted")).toHaveLength(0);
+    // After the 9-window RTT guard, two 3-window syllables separated by a 64 ms
+    // silent gap still reach 192 ms and confirm local barge-in.
+    for (let index = 0; index < 9; index++) test.track.frame(1);
+    for (let index = 0; index < 3; index++) test.track.frame(1);
+    test.track.frame(0);
+    test.track.frame(0);
+    for (let index = 0; index < 3; index++) test.track.frame(1);
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_interrupted")).toHaveLength(1),
+    );
+    expect(test.session().cancel).toHaveBeenCalledOnce();
+    await test.shutdown();
+  });
+
+  it("keeps a short paused interruption alive past 400 ms so delayed provider confirmation cancels playback", async () => {
+    const test = await harness();
+    await answeredTurn(test);
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    test.source().queued = 400;
+    for (let index = 0; index < 10; index++) test.track.frame(1);
+    await vi.waitFor(() => expect(test.source().clears).toBe(1));
+    const afterPause = test.session().audio.length;
+    // 16 quiet windows (512 ms) wait for server VAD instead of resuming at 400 ms.
+    for (let index = 0; index < 16; index++) test.track.frame(0);
+    await vi.waitFor(() =>
+      expect(test.session().audio).toHaveLength(afterPause + 16),
+    );
+    expect(test.source().frames).toHaveLength(2);
+    test.session().emit({ type: "speech_started", itemId: "delayed-barge-in" });
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_interrupted")).toHaveLength(1),
+    );
+    expect(test.session().cancel).toHaveBeenCalledOnce();
+    await test.shutdown();
+  });
+
+  it("applies stricter VAD confidence during playback while keeping listening sensitive", async () => {
+    let through = 0;
+    const test = await harness({
+      openDetector: async () => ({
+        async pushPCM(frame: Int16Array) {
+          through += 512;
+          // 1 = high confidence (0.9), 2 = borderline echo (0.55), 0 = quiet (0.05)
+          const value = frame[Math.floor(frame.length / 2)]!;
+          const probability = value === 1 ? 0.9 : value === 2 ? 0.55 : 0.05;
+          return [
+            {
+              throughSample: through,
+              speech: probability >= 0.5,
+              levelDb: value === 0 ? -70 : -20,
+              probability,
+            },
+          ];
+        },
+        close: () => undefined,
+      }),
+    });
+    // Outside playback, 0.55 passes listening.
+    test.track.frame(2);
+    await vi.waitFor(() => expect(test.session().audio.at(-1)?.[0]).toBe(2));
+    await answeredTurn(test);
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    test.source().queued = 400;
+    const beforeEcho = test.session().audio.length;
+    // During playback, 0.55 is below playbackVadStart (0.60) and cannot pause or interrupt.
+    for (let index = 0; index < 14; index++) test.track.frame(2);
+    await vi.waitFor(() =>
+      expect(test.session().audio).toHaveLength(beforeEcho + 14),
+    );
+    expect(test.source().clears).toBe(0);
+    expect(
+      test
+        .session()
+        .audio.slice(beforeEcho)
+        .every((frame) => frame[0] === 0),
+    ).toBe(true);
+    // High-confidence speech (0.9) still pauses playback.
+    for (let index = 0; index < 10; index++) test.track.frame(1);
+    await vi.waitFor(() => expect(test.source().clears).toBe(1));
+    await test.shutdown();
+  });
+
   it("keeps filtering between reply chunks and releases the microphone after audio ends", async () => {
     const test = await harness();
     test.track.frame(1);
-    for (let index = 0; index < 10; index++) test.track.frame(0);
-    await vi.waitFor(() => expect(test.session().audio).toHaveLength(11));
+    for (let index = 0; index < 12; index++) test.track.frame(0);
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(13));
     await answeredTurn(test);
     await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
     expect(test.source().queued).toBe(0);
     for (let index = 0; index < 12; index++) test.track.frame(3);
-    await vi.waitFor(() => expect(test.session().audio).toHaveLength(23));
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(25));
     expect(
       test
         .session()
-        .audio.slice(11)
+        .audio.slice(13)
         .every((frame) => frame[0] === 0),
     ).toBe(true);
     test.session().emit({ type: "audio_done" });
     await new Promise((resolve) => setImmediate(resolve));
     test.track.frame(3);
-    await vi.waitFor(() => expect(test.session().audio).toHaveLength(24));
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(26));
     expect(test.session().audio.at(-1)).toEqual(new Int16Array(320));
     test.track.frame(4);
     await vi.waitFor(() => expect(test.session().audio.at(-1)?.[0]).toBe(4));
@@ -1538,8 +1803,8 @@ describe("LiveVoiceWorker", () => {
         .audio.slice(2)
         .every((frame) => frame[0] === 0),
     ).toBe(true);
-    for (let index = 0; index < 3; index++) test.track.frame(5);
-    await vi.waitFor(() => expect(test.session().audio).toHaveLength(7));
+    for (let index = 0; index < 5; index++) test.track.frame(5);
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(9));
     expect(
       test
         .session()
@@ -1554,9 +1819,132 @@ describe("LiveVoiceWorker", () => {
           .audio.slice(2)
           .filter((frame) => frame[0] !== 0)
           .map((frame) => frame[0]),
-      ).toEqual([4, 1, 5, 5, 5, 5]),
+      ).toEqual([4, 1, 5, 5, 5, 5, 5, 5]),
     );
     expect(test.source().clears).toBe(0);
+    await test.shutdown();
+  });
+
+  it("does not admit or pause playback on a single transient spike followed by weak echo tails", async () => {
+    const test = await harness();
+    test.track.frame(1);
+    test.track.frame(0);
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(2));
+    await answeredTurn(test);
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    test.source().queued = 400;
+    // One 32 ms transient at the user's level followed by weak echo tails
+    // (-34 dBFS, below the -30 dBFS base floor) must neither admit nor pause.
+    test.track.frame(1);
+    for (let index = 0; index < 11; index++) test.track.frame(5);
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(14));
+    expect(test.source().clears).toBe(0);
+    expect(
+      test
+        .session()
+        .audio.slice(2)
+        .every((frame) => frame[0] === 0),
+    ).toBe(true);
+    await test.shutdown();
+  });
+
+  it("does not pause playback when a short near-level word trails into weak echo", async () => {
+    const test = await harness();
+    test.track.frame(1);
+    test.track.frame(0);
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(2));
+    await answeredTurn(test);
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    test.source().queued = 400;
+    // Two foreground windows peak near the user's level, then trail into weak
+    // -34 dBFS frames beyond 320 ms: the short word is forwarded, but playback
+    // is never paused without sustained foreground-level speech.
+    test.track.frame(4);
+    test.track.frame(1);
+    for (let index = 0; index < 10; index++) test.track.frame(5);
+    await vi.waitFor(() =>
+      expect(
+        test
+          .session()
+          .audio.slice(2)
+          .filter((frame) => frame[0] !== 0)
+          .map((frame) => frame[0]),
+      ).toEqual([4, 1, ...Array(10).fill(5)]),
+    );
+    expect(test.source().clears).toBe(0);
+    await test.shutdown();
+  });
+
+  it("resumes a paused reply without stretching quiet time on weak residual echo", async () => {
+    const test = await harness();
+    for (let index = 0; index < 4; index++) test.track.frame(1);
+    for (let index = 0; index < 12; index++) test.track.frame(0);
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(16));
+    await answeredTurn(test);
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    test.source().queued = 400;
+    // 10 loud frames pause playback; 20 weak residual echo frames (-34 dBFS,
+    // below the -30 dBFS base floor) must neither confirm cancel nor reset
+    // the 640 ms resume timer.
+    for (let index = 0; index < 10; index++) test.track.frame(1);
+    await vi.waitFor(() => expect(test.source().clears).toBe(1));
+    for (let index = 0; index < 20; index++) test.track.frame(5);
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(4));
+    expect(test.ofType("reply_interrupted")).toHaveLength(0);
+    expect(test.session().cancel).not.toHaveBeenCalled();
+    await test.shutdown();
+  });
+
+  it("preserves the barge-in turn foreground level across a soft post-interrupt tail", async () => {
+    const test = await harness();
+    for (let index = 0; index < 4; index++) test.track.frame(1);
+    for (let index = 0; index < 12; index++) test.track.frame(0);
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(16));
+    await answeredTurn(test);
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    test.source().queued = 400;
+    // Loud barge-in during playback (-20 dBFS), confirmed by provider.
+    for (let index = 0; index < 10; index++) test.track.frame(1);
+    await vi.waitFor(() => expect(test.source().clears).toBe(1));
+    test.session().emit({ type: "speech_started", itemId: "item-b" });
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_interrupted")).toHaveLength(1),
+    );
+    // Only the softer dying tail (-29 dBFS) arrives after playback ends.
+    for (let index = 0; index < 4; index++) test.track.frame(4);
+    for (let index = 0; index < 12; index++) test.track.frame(0);
+    await vi.waitFor(() =>
+      expect(
+        test.session().audio.filter((frame) => frame[0] === 4),
+      ).toHaveLength(4),
+    );
+    // Next reply starts: userLevelDb must stay near -20 dBFS (not plunge to -29 dBFS),
+    // so -35 dBFS echo stays rejected during the new reply.
+    test
+      .session()
+      .emit(
+        { type: "response_finished", canceled: true },
+        { type: "transcript_completed", itemId: "item-b", text: "wait" },
+        { type: "response_started" },
+        { type: "text_delta", text: "ok", update: false },
+        { type: "audio_started", update: false },
+        { type: "audio_delta", pcm: new Int16Array(960).fill(7) },
+      );
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(4));
+    test.source().queued = 400;
+    const beforeEcho = test.session().audio.length;
+    const clearsBeforeEcho = test.source().clears;
+    for (let index = 0; index < 14; index++) test.track.frame(3);
+    await vi.waitFor(() =>
+      expect(test.session().audio).toHaveLength(beforeEcho + 14),
+    );
+    expect(test.source().clears).toBe(clearsBeforeEcho);
+    expect(
+      test
+        .session()
+        .audio.slice(beforeEcho)
+        .every((frame) => frame[0] === 0),
+    ).toBe(true);
     await test.shutdown();
   });
 
@@ -1579,8 +1967,8 @@ describe("LiveVoiceWorker", () => {
         .audio.slice(2)
         .every((frame) => frame[0] === 0),
     ).toBe(true);
-    for (let index = 0; index < 6; index++) test.track.frame(4);
-    await vi.waitFor(() => expect(test.session().audio).toHaveLength(40));
+    for (let index = 0; index < 9; index++) test.track.frame(4);
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(43));
     expect(
       test
         .session()
@@ -1591,7 +1979,7 @@ describe("LiveVoiceWorker", () => {
     await vi.waitFor(() =>
       expect(
         test.session().audio.filter((frame) => frame[0] === 4),
-      ).toHaveLength(7),
+      ).toHaveLength(10),
     );
     await test.shutdown();
   });
@@ -1600,16 +1988,16 @@ describe("LiveVoiceWorker", () => {
     const test = await harness();
     // Learn the user's level before the reply begins.
     for (let index = 0; index < 5; index++) test.track.frame(1);
-    for (let index = 0; index < 10; index++) test.track.frame(0);
-    await vi.waitFor(() => expect(test.session().audio).toHaveLength(15));
+    for (let index = 0; index < 16; index++) test.track.frame(0);
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(21));
     await answeredTurn(test);
     await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
     test.source().queued = 400;
     const beforeDistant = test.session().audio.length;
     // Someone farther away talks over the reply, longer than a pause needs.
-    for (let index = 0; index < 12; index++) test.track.frame(3);
+    for (let index = 0; index < 14; index++) test.track.frame(3);
     await vi.waitFor(() =>
-      expect(test.session().audio.length).toBe(beforeDistant + 12),
+      expect(test.session().audio.length).toBe(beforeDistant + 14),
     );
     expect(test.source().clears).toBe(0);
     // It is gated like quiet: the provider hears silence.
@@ -1627,14 +2015,14 @@ describe("LiveVoiceWorker", () => {
     async (afterReply) => {
       const test = await harness();
       for (let index = 0; index < 5; index++) test.track.frame(1);
-      for (let index = 0; index < 10; index++) test.track.frame(0);
-      await vi.waitFor(() => expect(test.session().audio).toHaveLength(15));
+      for (let index = 0; index < 12; index++) test.track.frame(0);
+      await vi.waitFor(() => expect(test.session().audio).toHaveLength(17));
       if (afterReply) {
         await answeredTurn(test);
         await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
         test.source().queued = 400;
         for (let index = 0; index < 12; index++) test.track.frame(3);
-        await vi.waitFor(() => expect(test.session().audio).toHaveLength(27));
+        await vi.waitFor(() => expect(test.session().audio).toHaveLength(29));
         expect(test.session().audio.at(-1)).toEqual(new Int16Array(320));
         test.session().emit({ type: "response_finished", canceled: false });
         test.source().queued = 0;
@@ -1666,6 +2054,30 @@ describe("LiveVoiceWorker", () => {
     },
   );
 
+  it("refreshes the foreground level from each listening turn so a loud turn does not lock out a softer next turn", async () => {
+    const test = await harness();
+    // Initial loud turn (-20 dBFS), then quiet.
+    for (let index = 0; index < 4; index++) test.track.frame(1);
+    for (let index = 0; index < 12; index++) test.track.frame(0);
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(16));
+    test.session().emit({ type: "response_started" });
+    test.session().emit({ type: "response_finished", canceled: false });
+    // Next turn speaks at -29 dBFS (within 10 dB of -20 dBFS); response_started refreshes
+    // userLevelDb to -29 dBFS so a subsequent -35 dBFS turn (within 10 dB of -29) passes.
+    for (let index = 0; index < 4; index++) test.track.frame(4);
+    for (let index = 0; index < 12; index++) test.track.frame(0);
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(36));
+    test.session().emit({ type: "response_started" });
+    test.session().emit({ type: "response_finished", canceled: false });
+    const beforeSoft = test.session().audio.length;
+    test.track.frame(3);
+    await vi.waitFor(() =>
+      expect(test.session().audio.length).toBeGreaterThan(beforeSoft),
+    );
+    expect(test.session().audio.at(-1)?.[0]).toBe(3);
+    await test.shutdown();
+  });
+
   it("filters faint speech from the start and learns a softly spoken foreground voice", async () => {
     const test = await harness();
     for (let index = 0; index < 12; index++) test.track.frame(6);
@@ -1687,29 +2099,78 @@ describe("LiveVoiceWorker", () => {
     await test.shutdown();
   });
 
-  it("rejects low-level speech during the silence grace period without replaying it", async () => {
+  it("keeps an open listening gate continuous across a soft dip without punching mid-word silence", async () => {
     const test = await harness();
     test.track.frame(1);
-    test.track.frame(0);
+    test.track.frame(6);
+    test.track.frame(1);
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(3));
+    expect(test.session().audio.map((frame) => frame[0])).toEqual([1, 6, 1]);
+    await test.shutdown();
+  });
+
+  it("does not cut off the opening turn when voice level drops after a loud start while AGC settles", async () => {
+    const test = await harness();
+    // Loud opening syllable (-20 dBFS), then 15 dB softer continuation (-35 dBFS)
+    // across 15 windows (480 ms > quietGateSamples) in the same opening turn.
+    test.track.frame(1);
+    test.track.frame(1);
+    for (let index = 0; index < 15; index++) test.track.frame(3);
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(17));
+    expect(test.session().audio.map((frame) => frame[0])).toEqual([
+      1,
+      1,
+      ...Array<number>(15).fill(3),
+    ]);
+    await test.shutdown();
+  });
+
+  it("keeps an admitted barge-in gate open across a brief soft syllable while playback is paused", async () => {
+    const test = await harness();
+    await answeredTurn(test);
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    test.source().queued = 400;
+    // 10 loud frames (320 ms) admit barge-in and pause playback.
+    const beforeBargeIn = test.session().audio.length;
+    for (let index = 0; index < 10; index++) test.track.frame(1);
+    await vi.waitFor(() => expect(test.source().clears).toBe(1));
+    // A single soft syllable (frame 3 = -35 dBFS, rejectedSpeech during pause)
+    // must not slam the already-admitted barge-in gate into silence mid-word.
+    const beforeDip = test.session().audio.length;
     test.track.frame(3);
     test.track.frame(1);
-    await vi.waitFor(() => expect(test.session().audio).toHaveLength(4));
-    expect(test.session().audio.map((frame) => frame[0])).toEqual([1, 0, 0, 1]);
+    await vi.waitFor(() =>
+      expect(test.session().audio.length).toBeGreaterThanOrEqual(beforeDip + 2),
+    );
+    expect(beforeDip).toBeGreaterThan(beforeBargeIn);
+    expect(
+      test
+        .session()
+        .audio.slice(beforeDip, beforeDip + 2)
+        .map((frame) => frame[0]),
+    ).toEqual([3, 1]);
     await test.shutdown();
   });
 
   it("relearns the foreground level when the microphone track changes", async () => {
     const test = await harness();
-    test.track.frame(1);
-    test.track.frame(0);
+    for (let index = 0; index < 3; index++) test.track.frame(1);
+    for (let index = 0; index < 16; index++) test.track.frame(0);
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(19));
+    await answeredTurn(test);
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    test.source().queued = 400;
+    const beforeDistant = test.session().audio.length;
     test.track.frame(3);
-    await vi.waitFor(() => expect(test.session().audio).toHaveLength(3));
+    await vi.waitFor(() =>
+      expect(test.session().audio).toHaveLength(beforeDistant + 1),
+    );
     expect(test.session().audio.at(-1)?.[0]).toBe(0);
+    // Changing tracks resets foreground calibration so a softer new mic (-35 dBFS) can interrupt.
     const replacement = new rtc.Track();
     test.room.emit("subscribed", replacement, { source: 1 }, publisher);
-    replacement.frame(3);
-    await vi.waitFor(() => expect(test.session().audio.at(-1)?.[0]).toBe(3));
-    expect(test.session().audio).toHaveLength(4);
+    for (let index = 0; index < 10; index++) replacement.frame(3);
+    await vi.waitFor(() => expect(test.source().clears).toBe(1));
     await test.shutdown();
   });
 
@@ -1748,9 +2209,9 @@ describe("LiveVoiceWorker", () => {
       );
     };
     // The fake detector hears speech in frames of 1; 2 is room noise. Each
-    // frame is one 512-sample window, so the tenth quiet one passes 300 ms.
+    // frame is one 512-sample window, so the ninth quiet one passes 288 ms.
     await frames(1, 5);
-    await frames(2, 12);
+    await frames(2, 14);
     await frames(1, 1);
     const sent = test
       .session()
@@ -1758,13 +2219,13 @@ describe("LiveVoiceWorker", () => {
       .map((frame) => frame[0]);
     expect(sent).toEqual([
       ...Array(5).fill(1),
-      ...Array(9).fill(2),
-      ...Array(3).fill(0),
+      ...Array(8).fill(2),
+      ...Array(6).fill(0),
       // The noise held while gated goes first, then the speech.
-      ...Array(3).fill(2),
+      ...Array(6).fill(2),
       1,
     ]);
-    expect(test.session().audio.at(-5)).toEqual(new Int16Array(320));
+    expect(test.session().audio.at(-8)).toEqual(new Int16Array(320));
     await test.shutdown();
   });
   it("asks for a reply when server VAD ends a turn and none starts", async () => {
@@ -1814,6 +2275,20 @@ describe("LiveVoiceWorker", () => {
     );
     await vi.waitFor(() => expect(test.session().note).toHaveBeenCalledOnce());
     expect(test.session().note).toHaveBeenCalledWith("On the Pocket Note page");
+    await test.shutdown();
+  });
+
+  it("defers context notes while local speech waits for server VAD and flushes on speech_started", async () => {
+    const test = await harness();
+    // Open the local speech gate before server VAD emits speech_started.
+    test.track.frame(1);
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(1));
+    test.send({ type: "context", text: "On the Room page" });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(test.session().note).not.toHaveBeenCalled();
+    test.session().emit({ type: "speech_started", itemId: "u1" });
+    await vi.waitFor(() => expect(test.session().note).toHaveBeenCalledOnce());
+    expect(test.session().note).toHaveBeenCalledWith("On the Room page");
     await test.shutdown();
   });
 
@@ -1910,6 +2385,100 @@ describe("LiveVoiceWorker background work", () => {
     await test.shutdown();
   });
 
+  it("gives urgent alerts brief turn-taking room and yields when the user begins speaking", async () => {
+    const test = await harness({ toolOutput: started, updateGapMs: 60_000 });
+    await handedOff(test);
+    test.setAlerts([{ alert_id: "a1", text: "Room alert" }]);
+    // Wait 120 ms: urgent alert must not cut in 4 ms after the previous reply.
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(test.session().tell).not.toHaveBeenCalled();
+    // Opening the local speech gate yields to the user rather than colliding.
+    test.track.frame(1);
+    await new Promise((resolve) => setTimeout(resolve, 550));
+    expect(test.session().tell).not.toHaveBeenCalled();
+    // Once local speech closes the gate again, the deferred alert lands.
+    for (let index = 0; index < 12; index++) test.track.frame(0);
+    await vi.waitFor(() => expect(test.session().tell).toHaveBeenCalledOnce());
+    await test.shutdown();
+  });
+
+  it("pre-buffers a short initial reply chunk until 80 ms or audio_done arrives", async () => {
+    const test = await harness();
+    test
+      .session()
+      .emit(
+        { type: "transcript_completed", itemId: "u1", text: "Hi" },
+        { type: "response_started" },
+        { type: "audio_started", update: false },
+        { type: "audio_delta", pcm: pcm(480) },
+      );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // A single 20 ms chunk waits briefly for more audio before starting playout.
+    expect(test.source().frames).toHaveLength(0);
+    // Reaching 80 ms (1,920 samples total) flushes immediately without waiting for timeout.
+    test.session().emit({ type: "audio_delta", pcm: pcm(1_440) });
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(4));
+    await test.shutdown();
+  });
+
+  it("flushes context notes when no local VAD detector is active", async () => {
+    const test = await harness({
+      openDetector: async () => {
+        throw new Error("silero unavailable");
+      },
+    });
+    test.track.frame(1);
+    test.send({ type: "context", text: "Page: Inbox" });
+    await vi.waitFor(() =>
+      expect(test.session().note).toHaveBeenCalledWith(
+        expect.stringContaining("Page: Inbox"),
+      ),
+    );
+    await test.shutdown();
+  });
+
+  it("clears playingReply on drain so interrupting Turn 2 during pre-buffer does not affect Turn 1", async () => {
+    const test = await harness({
+      openDetector: async () => {
+        throw new Error("silero unavailable");
+      },
+    });
+    test
+      .session()
+      .emit(
+        { type: "transcript_completed", itemId: "u1", text: "First" },
+        { type: "response_started" },
+        { type: "audio_started", update: false },
+        { type: "text_delta", text: "First reply.", update: false },
+        { type: "audio_delta", pcm: pcm(1_920) },
+        { type: "audio_done" },
+        { type: "response_finished", canceled: false },
+      );
+    await vi.waitFor(() => expect(test.ofType("playout_done")).toHaveLength(1));
+    const turn1Id = test.ofType("playout_done")[0]!.turn_id;
+
+    // Turn 2 queues a single < 80 ms chunk sitting in the initial pre-buffer.
+    test
+      .session()
+      .emit(
+        { type: "transcript_completed", itemId: "u2", text: "Second" },
+        { type: "response_started" },
+        { type: "audio_started", update: false },
+        { type: "text_delta", text: "Second reply.", update: false },
+        { type: "audio_delta", pcm: pcm(480) },
+      );
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    test.session().emit({ type: "speech_started", itemId: "u3" });
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_interrupted")).toHaveLength(1),
+    );
+    expect(test.ofType("reply_interrupted")[0]!.turn_id).not.toBe(turn1Id);
+    expect(test.session().cancel).toHaveBeenCalledWith(
+      expect.objectContaining({ playedMs: undefined }),
+    );
+    await test.shutdown();
+  });
+
   it("stops the Live foreground when TeamHub fences its lease", async () => {
     const test = await harness();
     test.client.listLiveTasks.mockRejectedValue(
@@ -1987,6 +2556,59 @@ describe("LiveVoiceWorker background work", () => {
       }),
     );
     expect(test.client.reportLiveReply).toHaveBeenCalledOnce();
+    await test.shutdown();
+  });
+
+  it("blocks direct write tools during automated update replies while allowing report tools", async () => {
+    const test = await harness({
+      toolOutput: (call) =>
+        call.name === "start_task" ? started() : '{"status":"delivered"}',
+    });
+    await handedOff(test);
+    test.client.executeLiveToolCall.mockClear();
+    test.setTasks([done()]);
+    await vi.waitFor(() => expect(test.session().tell).toHaveBeenCalledOnce());
+    test.session().emit(
+      {
+        type: "function_calls",
+        update: true,
+        calls: [
+          {
+            callId: "blocked-1",
+            name: "add_room_members",
+            arguments: '{"room_id":"room_1","actor_ids":["actor_bob"]}',
+          },
+          {
+            callId: "blocked-2",
+            name: "create_agent",
+            arguments: '{"name":"Rogue","prompt":"Do stuff"}',
+          },
+          { callId: "allowed-1", name: "send_card", arguments: "{}" },
+        ],
+      },
+      { type: "response_finished", canceled: false },
+    );
+    await vi.waitFor(() =>
+      expect(test.session().sendToolResults).toHaveBeenLastCalledWith(
+        [
+          {
+            callId: "blocked-1",
+            output: expect.stringContaining('"error":"human_turn_required"'),
+          },
+          {
+            callId: "blocked-2",
+            output: expect.stringContaining('"error":"human_turn_required"'),
+          },
+          { callId: "allowed-1", output: '{"status":"delivered"}' },
+        ],
+        { reply: true },
+      ),
+    );
+    expect(test.client.executeLiveToolCall).toHaveBeenCalledTimes(1);
+    expect(test.client.executeLiveToolCall).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "send_card" }),
+      expect.anything(),
+    );
     await test.shutdown();
   });
 
@@ -2253,11 +2875,11 @@ describe("LiveVoiceWorker background work", () => {
       );
       expect(test.client.executeLiveToolCall).not.toHaveBeenCalled();
       if (outcome === "interrupted") {
-        for (let index = 0; index < 6; index++) test.track.frame(1);
+        for (let index = 0; index < 8; index++) test.track.frame(1);
         await vi.waitFor(() =>
           expect(
             test.session().audio.filter((frame) => frame[0] === 1),
-          ).toHaveLength(6),
+          ).toHaveLength(8),
         );
         test.session().emit({ type: "speech_started", itemId: "item-b" });
         await vi.waitFor(() =>
@@ -2427,10 +3049,42 @@ describe("withoutRepeat", () => {
   });
 });
 
-describe("toDetectorRate", () => {
-  it("turns a 24 kHz frame into the 16 kHz the local VAD reads", () => {
-    const out = toDetectorRate(Int16Array.from([0, 30, 60, 90, 120, 150]));
-    expect(Array.from(out)).toEqual([0, 45, 90, 135]);
-    expect(toDetectorRate(new Int16Array(480))).toHaveLength(320);
+describe("createDetectorResampler", () => {
+  it("turns a 24 kHz frame into 16 kHz with anti-aliasing attenuation", () => {
+    expect(createDetectorResampler()(new Int16Array(480))).toHaveLength(320);
+    // Constant signal is preserved with unity gain after the causal warm-up.
+    const dc = createDetectorResampler()(new Int16Array(480).fill(1_000));
+    expect(dc[160]).toBe(1_000);
+    // A 10 kHz tone (above 8 kHz Nyquist of 16 kHz) is heavily attenuated.
+    const tone = new Int16Array(2_400);
+    for (let i = 0; i < tone.length; i++)
+      tone[i] = Math.round(
+        20_000 * Math.sin((2 * Math.PI * 10_000 * i) / 24_000),
+      );
+    const down = createDetectorResampler()(tone);
+    let outSq = 0;
+    for (let i = 32; i < down.length - 32; i++) outSq += down[i]! * down[i]!;
+    const outRms = Math.sqrt(outSq / (down.length - 64));
+    expect(outRms).toBeLessThan(200);
+  });
+
+  it("streams consecutive frames continuously without frame-edge clamping distortion", () => {
+    const total = new Int16Array(1_440);
+    for (let i = 0; i < total.length; i++)
+      total[i] = Math.round(
+        12_000 * Math.sin((2 * Math.PI * 1_000 * i) / 24_000),
+      );
+    const singleShot = createDetectorResampler()(total);
+    const streaming = createDetectorResampler();
+    const parts = [
+      streaming(total.subarray(0, 480)),
+      streaming(total.subarray(480, 960)),
+      streaming(total.subarray(960, 1_440)),
+    ];
+    const joined = new Int16Array(singleShot.length);
+    joined.set(parts[0]!, 0);
+    joined.set(parts[1]!, 320);
+    joined.set(parts[2]!, 640);
+    expect([...joined]).toEqual([...singleShot]);
   });
 });

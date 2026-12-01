@@ -1,0 +1,870 @@
+import { describe, expect, it, vi } from "vitest";
+
+import type { ASREvent } from "./asr.js";
+import { DictationASRStream } from "./dictation-asr.js";
+import {
+  encodePcm16Wav,
+  isLocalModelFailure,
+  LocalASRProvider,
+  RmsSpeechActivityDetector,
+  type LocalASRTranscribeInput,
+} from "./local-asr.js";
+import { voiceSpeechFromMetadata } from "./livekit-worker.js";
+import { VoiceFailure } from "./voice-failure.js";
+import type {
+  SpeechActivity,
+  SpeechActivityDetector,
+} from "./voice-activity.js";
+
+const SAMPLE_RATE = 16_000;
+const WINDOW = 512;
+
+/** Deterministic fake VAD driven by sample amplitude (non-zero = speech). */
+class ScriptedVad implements SpeechActivityDetector {
+  private pending = 0;
+  private throughSample = 0;
+  private buffer = new Int16Array(WINDOW);
+
+  async pushPCM(frame: Int16Array): Promise<SpeechActivity[]> {
+    const out: SpeechActivity[] = [];
+    let offset = 0;
+    while (offset < frame.length) {
+      const count = Math.min(frame.length - offset, WINDOW - this.pending);
+      this.buffer.set(frame.subarray(offset, offset + count), this.pending);
+      this.pending += count;
+      offset += count;
+      if (this.pending < WINDOW) continue;
+      let peak = 0;
+      for (const sample of this.buffer) {
+        const abs = Math.abs(sample);
+        if (abs > peak) peak = abs;
+      }
+      this.throughSample += WINDOW;
+      out.push({
+        throughSample: this.throughSample,
+        speech: peak > 100,
+        levelDb: peak > 100 ? -12 : -90,
+      });
+      this.pending = 0;
+    }
+    return out;
+  }
+
+  close(): void {}
+}
+
+function makePcm(ms: number, amplitude: number): Int16Array {
+  const samples = Math.round((ms / 1_000) * SAMPLE_RATE);
+  const frame = new Int16Array(samples);
+  if (amplitude !== 0) {
+    for (let i = 0; i < samples; i += 1) {
+      frame[i] = i % 2 === 0 ? amplitude : -amplitude;
+    }
+  }
+  return frame;
+}
+
+async function sendChunked(
+  stream: { sendPCM(frame: Int16Array): Promise<void> },
+  pcm: Int16Array,
+  chunkSamples = 320,
+) {
+  for (let offset = 0; offset < pcm.length; offset += chunkSamples) {
+    await stream.sendPCM(
+      pcm.subarray(offset, Math.min(pcm.length, offset + chunkSamples)),
+    );
+  }
+}
+
+describe("LocalASRProvider", () => {
+  it("encodes valid 16 kHz mono PCM16 WAV headers", () => {
+    const pcm = new Int16Array([0, 1000, -1000, 32767]);
+    const wav = encodePcm16Wav(pcm);
+    expect(wav.subarray(0, 4).toString("ascii")).toBe("RIFF");
+    expect(wav.subarray(8, 12).toString("ascii")).toBe("WAVE");
+    expect(wav.subarray(12, 16).toString("ascii")).toBe("fmt ");
+    expect(wav.readUInt16LE(20)).toBe(1);
+    expect(wav.readUInt16LE(22)).toBe(1);
+    expect(wav.readUInt32LE(24)).toBe(16_000);
+    expect(wav.readUInt16LE(34)).toBe(16);
+    expect(wav.subarray(36, 40).toString("ascii")).toBe("data");
+    expect(wav.readUInt32LE(40)).toBe(8);
+    expect(wav.readInt16LE(46)).toBe(1000);
+    expect(wav.readInt16LE(48)).toBe(-1000);
+  });
+
+  it("opens immediately without blocking on a slow transcription backend", async () => {
+    const transcribe = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10_000));
+      return { text: "never called during open" };
+    });
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      transcribe,
+      createVad: async () => new ScriptedVad(),
+    });
+    const started = Date.now();
+    const stream = await provider.open(new AbortController().signal);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(transcribe).not.toHaveBeenCalled();
+    await stream.close();
+  });
+
+  it("handles chat_dictation partials, VAD silence utterance_end, manual commit, and finish without dictation_unconfirmed", async () => {
+    const calls: LocalASRTranscribeInput[] = [];
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      segmentCloseMs: 300,
+      turnEndMs: 600,
+      partialIntervalMs: 400,
+      preRollMs: 200,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => {
+        calls.push(input);
+        return {
+          text: input.partial ? "\u4f60\u597d" : "\u4f60\u597d\u4e16\u754c",
+        };
+      },
+    });
+
+    const controller = new AbortController();
+    const dictation = await DictationASRStream.open(
+      provider,
+      controller.signal,
+    );
+    const events: ASREvent[] = [];
+    const reading = (async () => {
+      for await (const event of dictation.events()) events.push(event);
+    })();
+
+    // Turn 1: speech + VAD silence -> partial + final + turn_finalized
+    await sendChunked(dictation, makePcm(200, 0));
+    await sendChunked(dictation, makePcm(1_000, 8_000));
+    await sendChunked(dictation, makePcm(700, 0));
+
+    // Turn 2: speech + manual commit -> final + turn_finalized
+    await sendChunked(dictation, makePcm(600, 8_000));
+    await dictation.commit("req-manual-1");
+
+    // Turn 3: speech + finish (no trailing silence) -> final + turn_finalized
+    await sendChunked(dictation, makePcm(600, 8_000));
+    await dictation.finish();
+    await reading;
+    await dictation.close();
+
+    const turns = events.filter((event) => event.kind === "turn_finalized");
+    expect(turns.map((event) => event.text)).toEqual([
+      "\u4f60\u597d\u4e16\u754c",
+      "\u4f60\u597d\u4e16\u754c",
+      "\u4f60\u597d\u4e16\u754c",
+    ]);
+    expect(events.some((event) => event.kind === "partial")).toBe(true);
+    expect(events.every((event) => event.speakerId === undefined)).toBe(true);
+    expect(calls.some((call) => call.partial)).toBe(true);
+    expect(calls.some((call) => !call.partial)).toBe(true);
+  });
+
+  it("clears partial state on finish even when final decode returns empty text", async () => {
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      partialIntervalMs: 300,
+      turnEndMs: 1_000,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => ({
+        text: input.partial ? "transient noise" : "",
+      }),
+    });
+
+    const dictation = await DictationASRStream.open(
+      provider,
+      new AbortController().signal,
+    );
+    const events: ASREvent[] = [];
+    const reading = (async () => {
+      for await (const event of dictation.events()) events.push(event);
+    })();
+
+    await sendChunked(dictation, makePcm(700, 8_000));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await dictation.finish();
+    await reading;
+    await dictation.close();
+
+    expect(events.some((event) => event.kind === "final")).toBe(true);
+    expect(events.some((event) => event.kind === "turn_finalized")).toBe(false);
+  });
+
+  it("enforces hardware_control recording invariants: silence progress, active hold, no dictation endpoints, and clean max-segment cuts", async () => {
+    let finalCount = 0;
+    const provider = new LocalASRProvider({
+      mode: "hardware_control",
+      segmentCloseMs: 800,
+      partialIntervalMs: 400,
+      maxSegmentMs: 2_000,
+      progressIntervalMs: 500,
+      preRollMs: 200,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => {
+        if (input.partial) return { text: "speaking..." };
+        finalCount += 1;
+        return { text: `segment ${finalCount}` };
+      },
+    });
+
+    const stream = await provider.open(new AbortController().signal);
+    const events: ASREvent[] = [];
+    const reading = (async () => {
+      for await (const event of stream.events()) events.push(event);
+    })();
+
+    // 1.5s of silence should advance progress periodically.
+    await sendChunked(stream, makePcm(1_500, 0));
+    const silenceProgress = events.filter((e) => e.kind === "progress");
+    expect(silenceProgress.length).toBeGreaterThanOrEqual(2);
+    expect(silenceProgress.at(-1)!.committedThroughMs).toBeGreaterThanOrEqual(
+      1_000,
+    );
+
+    // 4.5s of continuous speech with a quiet 100ms dip around 1.8s -> triggers maxSegmentMs cuts!
+    await sendChunked(stream, makePcm(1_700, 9_000));
+    await sendChunked(stream, makePcm(100, 500)); // still speech (>100), quietest frame!
+    await sendChunked(stream, makePcm(2_700, 9_000));
+    await sendChunked(stream, makePcm(900, 0)); // VAD silence closes last segment
+    await stream.finish();
+    await reading;
+    await stream.close();
+
+    // Never emit utterance_end or finalization_ack in hardware_control mode.
+    expect(
+      events.some(
+        (event) =>
+          event.kind === "utterance_end" || event.kind === "finalization_ack",
+      ),
+    ).toBe(false);
+    // Never emit speakerId.
+    expect(events.every((event) => event.speakerId === undefined)).toBe(true);
+
+    // Consecutive finals must be strictly monotonic and non-overlapping.
+    const finals = events.filter((event) => event.kind === "final");
+    expect(finals.length).toBeGreaterThanOrEqual(2);
+    for (let i = 0; i < finals.length; i += 1) {
+      expect(finals[i]!.endOffsetMs).toBeGreaterThanOrEqual(
+        finals[i]!.startOffsetMs,
+      );
+      if (i > 0) {
+        expect(finals[i]!.startOffsetMs).toBeGreaterThanOrEqual(
+          finals[i - 1]!.endOffsetMs,
+        );
+      }
+    }
+
+    // Final progress must cover total processed audio.
+    const lastCommitted = Math.max(
+      ...events
+        .map((e) => e.committedThroughMs)
+        .filter((v): v is number => v !== undefined),
+    );
+    expect(lastCommitted).toBeGreaterThanOrEqual(6_800);
+  });
+
+  it("closes a segment at a short pause and ends the turn only at the longer one", async () => {
+    let finalCount = 0;
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      segmentCloseMs: 400,
+      turnEndMs: 1_200,
+      partialIntervalMs: 10_000,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => {
+        if (input.partial) return { text: "" };
+        finalCount += 1;
+        return { text: `phrase ${finalCount}` };
+      },
+    });
+    const stream = await provider.open(new AbortController().signal);
+    const events: ASREvent[] = [];
+    const reading = (async () => {
+      for await (const event of stream.events()) events.push(event);
+    })();
+
+    await sendChunked(stream, makePcm(800, 8_000));
+    await sendChunked(stream, makePcm(600, 0)); // a breath: closes, turn stays
+    await sendChunked(stream, makePcm(800, 8_000));
+    await sendChunked(stream, makePcm(1_000, 0)); // under the turn end
+    await sendChunked(stream, makePcm(800, 8_000));
+    await sendChunked(stream, makePcm(1_400, 0)); // ends the turn
+    await sendChunked(stream, makePcm(2_000, 0)); // silence ends nothing more
+    await stream.finish();
+    await reading;
+    await stream.close();
+
+    const endpoints = events
+      .filter(
+        (event) => event.kind === "final" || event.kind === "utterance_end",
+      )
+      .map((event) => (event.kind === "final" ? event.text : event.kind));
+    expect(endpoints).toEqual([
+      "phrase 1",
+      "phrase 2",
+      "phrase 3",
+      "utterance_end",
+    ]);
+    const end = events.find((event) => event.kind === "utterance_end")!;
+    // 800 + 600 + 800 + 1000 + 800 ms of audio, then the 1.2 s pause.
+    expect(end.endOffsetMs).toBeGreaterThanOrEqual(4_000 + 1_200);
+    expect(end.endOffsetMs).toBeLessThan(4_000 + 1_400);
+  });
+
+  it("never moves coverage back while a final is still decoding", async () => {
+    let releaseFinal!: () => void;
+    const finalDecoded = new Promise<void>((resolve) => {
+      releaseFinal = resolve;
+    });
+    const provider = new LocalASRProvider({
+      mode: "hardware_control",
+      partialIntervalMs: 10_000,
+      progressIntervalMs: 100,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => {
+        if (input.partial) return { text: "" };
+        await finalDecoded;
+        return { text: "words" };
+      },
+    });
+    const stream = await provider.open(new AbortController().signal);
+    const events: ASREvent[] = [];
+    const reading = (async () => {
+      for await (const event of stream.events()) events.push(event);
+    })();
+
+    await sendChunked(stream, makePcm(1_000, 8_000));
+    await sendChunked(stream, makePcm(3_000, 0)); // decodes slowly meanwhile
+    releaseFinal();
+    await stream.finish();
+    await reading;
+    await stream.close();
+
+    const committed = events
+      .map((event) => event.committedThroughMs)
+      .filter((value): value is number => value !== undefined);
+    expect(committed.length).toBeGreaterThan(2);
+    for (let index = 1; index < committed.length; index += 1)
+      expect(committed[index]).toBeGreaterThanOrEqual(committed[index - 1]!);
+    expect(events.some((event) => event.kind === "final")).toBe(true);
+  });
+
+  it("never decodes audio without enough detected speech", async () => {
+    const calls: LocalASRTranscribeInput[] = [];
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      segmentCloseMs: 400,
+      turnEndMs: 800,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => {
+        calls.push(input);
+        return { text: "invented words" };
+      },
+    });
+    const stream = await provider.open(new AbortController().signal);
+    const events: ASREvent[] = [];
+    const reading = (async () => {
+      for await (const event of stream.events()) events.push(event);
+    })();
+
+    await sendChunked(stream, makePcm(1_000, 0));
+    await sendChunked(stream, makePcm(32, 8_000)); // one window: a click
+    await sendChunked(stream, makePcm(2_000, 0));
+    await stream.finish();
+    await reading;
+    await stream.close();
+
+    expect(calls).toHaveLength(0);
+    expect(events.some((event) => event.kind === "final")).toBe(false);
+    expect(events.some((event) => event.kind === "utterance_end")).toBe(false);
+    // Coverage still reaches the end of the audio, to the detector window.
+    expect(events.at(-1)?.kind).toBe("progress");
+    expect(events.at(-1)?.committedThroughMs).toBeGreaterThanOrEqual(3_000);
+  });
+
+  it("keeps the audio before a late speech onset in the segment", async () => {
+    const finals: LocalASRTranscribeInput[] = [];
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      preRollMs: 300,
+      partialIntervalMs: 10_000,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => {
+        if (!input.partial) finals.push(input);
+        return { text: "words" };
+      },
+    });
+    const stream = await provider.open(new AbortController().signal);
+    const reading = (async () => {
+      for await (const _event of stream.events());
+    })();
+
+    await sendChunked(stream, makePcm(2_000, 0));
+    await sendChunked(stream, makePcm(1_000, 8_000));
+    await sendChunked(stream, makePcm(1_500, 0));
+    await stream.finish();
+    await reading;
+    await stream.close();
+
+    expect(finals).toHaveLength(1);
+    const samples = (finals[0]!.wav.length - 44) / 2;
+    // The speech, the closing pause, and at least 250 ms before the onset.
+    expect(samples).toBeGreaterThanOrEqual((1_000 + 400 + 250) * 16);
+  });
+
+  it("cuts a segment that reached its length limit at a detected pause", async () => {
+    const provider = new LocalASRProvider({
+      mode: "hardware_control",
+      segmentCloseMs: 1_000,
+      maxSegmentMs: 4_000,
+      partialIntervalMs: 10_000,
+      preRollMs: 0,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => ({ text: input.partial ? "" : "words" }),
+    });
+    const stream = await provider.open(new AbortController().signal);
+    const events: ASREvent[] = [];
+    const reading = (async () => {
+      for await (const event of stream.events()) events.push(event);
+    })();
+
+    // Speech with a 200 ms pause (too short to close) in the last half, and a
+    // quieter stretch of speech near the end that is not a pause.
+    await sendChunked(stream, makePcm(2_400, 8_000));
+    await sendChunked(stream, makePcm(200, 0));
+    await sendChunked(stream, makePcm(800, 8_000));
+    await sendChunked(stream, makePcm(400, 200));
+    await sendChunked(stream, makePcm(1_000, 8_000));
+    await sendChunked(stream, makePcm(1_200, 0));
+    await stream.finish();
+    await reading;
+    await stream.close();
+
+    const finals = events.filter((event) => event.kind === "final");
+    expect(finals.length).toBeGreaterThanOrEqual(2);
+    expect(finals[0]!.endOffsetMs).toBeGreaterThanOrEqual(2_400);
+    expect(finals[0]!.endOffsetMs).toBeLessThanOrEqual(2_600);
+    expect(finals[1]!.startOffsetMs).toBe(finals[0]!.endOffsetMs);
+  });
+
+  it("drops stale partial ticks while one partial decode is in flight", async () => {
+    let releasePartial!: () => void;
+    let partialCalls = 0;
+    const provider = new LocalASRProvider({
+      mode: "hardware_control",
+      partialIntervalMs: 300,
+      segmentCloseMs: 2_000,
+      maxSegmentMs: 10_000,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => {
+        if (input.partial) {
+          partialCalls += 1;
+          await new Promise<void>((resolve) => {
+            releasePartial = resolve;
+          });
+          return { text: "partial text" };
+        }
+        return { text: "final text" };
+      },
+    });
+
+    const stream = await provider.open(new AbortController().signal);
+    const events: ASREvent[] = [];
+    const reading = (async () => {
+      for await (const event of stream.events()) events.push(event);
+    })();
+
+    // Feed 1.5s of speech (would normally trigger ~5 partial ticks at 300ms interval).
+    await sendChunked(stream, makePcm(1_500, 8_000));
+    expect(partialCalls).toBe(1);
+    releasePartial();
+    await stream.finish();
+    await reading;
+    await stream.close();
+
+    expect(partialCalls).toBe(1);
+    expect(
+      events.some((e) => e.kind === "final" && e.text === "final text"),
+    ).toBe(true);
+  });
+
+  it("relaxes the default partial interval from 700 ms to 1200 ms once a segment exceeds 10 s", async () => {
+    const partialDurationsMs: number[] = [];
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      maxSegmentMs: 22_000,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => {
+        if (input.partial) {
+          partialDurationsMs.push((input.wav.length - 44) / 2 / 16);
+          return { text: `partial ${partialDurationsMs.length}` };
+        }
+        return { text: "final" };
+      },
+    });
+
+    const stream = await provider.open(new AbortController().signal);
+    const reading = (async () => {
+      for await (const _event of stream.events()) {
+        // drain
+      }
+    })();
+
+    // Feed 15s of continuous speech in 100ms chunks, letting each partial settle.
+    for (let i = 0; i < 150; i += 1) {
+      await stream.sendPCM(makePcm(100, 8_000));
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    await stream.finish();
+    await reading;
+    await stream.close();
+
+    const beforeGaps: number[] = [];
+    const afterGaps: number[] = [];
+    for (let i = 1; i < partialDurationsMs.length; i += 1) {
+      const prev = partialDurationsMs[i - 1]!;
+      const curr = partialDurationsMs[i]!;
+      const gap = curr - prev;
+      if (curr < 10_000) beforeGaps.push(gap);
+      else if (prev >= 10_000) afterGaps.push(gap);
+    }
+
+    expect(beforeGaps.length).toBeGreaterThanOrEqual(5);
+    expect(afterGaps.length).toBeGreaterThanOrEqual(3);
+    for (const gap of beforeGaps) {
+      expect(gap).toBeGreaterThanOrEqual(700);
+      expect(gap).toBeLessThan(800);
+    }
+    for (const gap of afterGaps) {
+      expect(gap).toBeGreaterThanOrEqual(1_200);
+      expect(gap).toBeLessThan(1_300);
+    }
+  });
+
+  it("sends expected payload over Runner Gateway relay and supports direct HTTP fallback", async () => {
+    const relayFetch = vi.fn(async (_url: URL | string, init?: RequestInit) => {
+      expect(typeof init?.body).toBe("string");
+      const body = JSON.parse(init?.body as string) as Record<string, unknown>;
+      expect(body.tenant_id).toBe("tenant-1");
+      expect(body.owner_actor_id).toBe("actor-1");
+      expect(body.computer_id).toBe("computer-1");
+      expect(body.model_id).toBe("sensevoice-small");
+      expect(body.language).toBe("zh");
+      expect(body.use_gpu).toBe(false);
+      expect(body.keep_loaded_seconds).toBe(900);
+      expect(typeof body.audio_wav_base64).toBe("string");
+      expect(new Headers(init?.headers).get("authorization")).toBe(
+        "Bearer internal-tok",
+      );
+      return Response.json({
+        text: "relayed text",
+        language: "zh",
+        model: "sensevoice-small",
+        requested_device: "cpu",
+        effective_device: "cpu",
+      });
+    });
+
+    const relayProvider = new LocalASRProvider({
+      mode: "hardware_control",
+      modelId: "sensevoice-small",
+      language: "zh",
+      useGpu: false,
+      keepLoadedSeconds: 900,
+      relay: {
+        url: "http://127.0.0.1:4319",
+        token: "internal-tok",
+        tenantId: "tenant-1",
+        ownerActorId: "actor-1",
+        computerId: "computer-1",
+      },
+      fetchImpl: relayFetch as unknown as typeof fetch,
+      createVad: async () => new RmsSpeechActivityDetector(),
+    });
+    const stream = await relayProvider.open(new AbortController().signal);
+    const events: ASREvent[] = [];
+    const reading = (async () => {
+      for await (const event of stream.events()) events.push(event);
+    })();
+    await sendChunked(stream, makePcm(500, 8_000));
+    await stream.finish();
+    await reading;
+    await stream.close();
+    expect(relayFetch).toHaveBeenCalledTimes(1);
+    expect(events.find((e) => e.kind === "final")?.text).toBe("relayed text");
+
+    const directFetch = vi.fn(async (url: URL | string, init?: RequestInit) => {
+      expect(String(url)).toBe(
+        "http://127.0.0.1:18771/v1/audio/transcriptions",
+      );
+      expect(init?.body).toBeInstanceOf(FormData);
+      return Response.json({ text: "direct text" });
+    });
+    const directProvider = new LocalASRProvider({
+      mode: "hardware_control",
+      modelId: "whisper-large-v3-turbo",
+      language: "en",
+      directUrl: "http://127.0.0.1:18771",
+      fetchImpl: directFetch as unknown as typeof fetch,
+      createVad: async () => new RmsSpeechActivityDetector(),
+    });
+    const directStream = await directProvider.open(
+      new AbortController().signal,
+    );
+    const directEvents: ASREvent[] = [];
+    const directReading = (async () => {
+      for await (const event of directStream.events()) directEvents.push(event);
+    })();
+    await sendChunked(directStream, makePcm(500, 8_000));
+    await directStream.finish();
+    await directReading;
+    await directStream.close();
+    expect(directFetch).toHaveBeenCalledTimes(1);
+    expect(directEvents.find((e) => e.kind === "final")?.text).toBe(
+      "direct text",
+    );
+  });
+
+  it("warms the model once, reports it loading until then, and fails every stream when it cannot load", async () => {
+    let finishLoad: (error?: Error) => void = () => undefined;
+    const calls: LocalASRTranscribeInput[] = [];
+    const transcribe = vi.fn((input: LocalASRTranscribeInput) => {
+      calls.push(input);
+      return new Promise<{ text: string }>((resolve, reject) => {
+        finishLoad = (error) => (error ? reject(error) : resolve({ text: "" }));
+      });
+    });
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      modelId: "sensevoice-small",
+      transcribe,
+      warmUp: true,
+      createVad: async () => new ScriptedVad(),
+    });
+    expect(provider.engineLoading()).toBe(false);
+    const stream = await provider.open(new AbortController().signal);
+    expect(provider.engineLoading()).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.modelId).toBe("sensevoice-small");
+    await provider.open(new AbortController().signal).then((s) => s.close());
+    expect(calls).toHaveLength(1);
+
+    const reading = (async () => {
+      for await (const _event of stream.events()) {
+        // drain
+      }
+    })();
+    finishLoad(
+      new VoiceFailure(
+        "local_asr_model_sidecar_http_500",
+        "sensevoice-small worker exited with status 3221225477",
+        { recoverable: true },
+      ),
+    );
+    await provider.engineSettled();
+    expect(provider.engineLoading()).toBe(false);
+    await expect(reading).rejects.toMatchObject({
+      code: "local_asr_model_sidecar_http_500",
+      recoverable: false,
+    });
+    await expect(
+      provider.open(new AbortController().signal),
+    ).rejects.toMatchObject({ code: "local_asr_model_sidecar_http_500" });
+    await stream.close();
+  });
+
+  it("warms again on the next open after an offline Computer, without failing the stream", async () => {
+    let calls = 0;
+    const transcribe = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1)
+        throw new VoiceFailure(
+          "local_asr_local_computer_offline",
+          "Computer offline",
+          { recoverable: true },
+        );
+      return { text: "" };
+    });
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      transcribe,
+      warmUp: true,
+      createVad: async () => new ScriptedVad(),
+    });
+    const first = await provider.open(new AbortController().signal);
+    await provider.engineSettled();
+    expect(provider.engineLoading()).toBe(false);
+    await expect(first.sendPCM(makePcm(100, 0))).resolves.toBeUndefined();
+    const second = await provider.open(new AbortController().signal);
+    await provider.engineSettled();
+    expect(calls).toBe(2);
+    await first.close();
+    await second.close();
+  });
+
+  it("fails the stream after repeated partial failures instead of waiting for the segment to end", async () => {
+    const transcribe = vi.fn(async (input: LocalASRTranscribeInput) => {
+      if (input.partial)
+        throw new VoiceFailure(
+          "local_asr_model_sidecar_http_500",
+          "worker exited",
+          {
+            recoverable: true,
+          },
+        );
+      return { text: "never reached" };
+    });
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      transcribe,
+      partialIntervalMs: 100,
+      maxSegmentMs: 22_000,
+      createVad: async () => new ScriptedVad(),
+    });
+    const stream = await provider.open(new AbortController().signal);
+    const reading = (async () => {
+      for await (const _event of stream.events()) {
+        // drain
+      }
+    })();
+    const sending = (async () => {
+      for (let i = 0; i < 40; i += 1) {
+        await sendChunked(stream, makePcm(100, 8_000));
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    })().catch(() => undefined);
+    await expect(reading).rejects.toMatchObject({
+      code: "local_asr_model_sidecar_http_500",
+    });
+    await sending;
+    expect(
+      transcribe.mock.calls.filter(([input]) => !input.partial),
+    ).toHaveLength(0);
+    await stream.close();
+  });
+
+  it("marks every failure from the local speech path with the local code prefix", async () => {
+    const relayFetch = vi.fn(async () =>
+      Response.json(
+        { error: { code: "SIDECAR_HTTP_500", message: "worker exited" } },
+        { status: 503 },
+      ),
+    );
+    const provider = new LocalASRProvider({
+      mode: "hardware_control",
+      relay: {
+        url: "http://127.0.0.1:4319",
+        token: "internal-tok",
+        tenantId: "tenant-1",
+        ownerActorId: "actor-1",
+        computerId: "computer-1",
+      },
+      fetchImpl: relayFetch,
+      createVad: async () => new RmsSpeechActivityDetector(),
+    });
+    const stream = await provider.open(new AbortController().signal);
+    const reading = (async () => {
+      for await (const _event of stream.events()) {
+        // drain
+      }
+    })();
+    await sendChunked(stream, makePcm(500, 8_000));
+    await stream.finish().catch(() => undefined);
+    await expect(reading).rejects.toMatchObject({
+      code: "local_asr_model_sidecar_http_500",
+      recoverable: true,
+    });
+    await stream.close();
+  });
+
+  it.each([
+    ["SIDECAR_HTTP_500", 503, "local_asr_model_sidecar_http_500", true],
+    ["TOOL_NOT_INSTALLED", 502, "local_asr_model_tool_not_installed", true],
+    ["LOCAL_COMPUTER_OFFLINE", 503, "local_asr_local_computer_offline", false],
+    ["LOCAL_ASR_TIMEOUT", 504, "local_asr_timeout", false],
+    [undefined, 502, "local_asr_http_502", false],
+  ] as const)(
+    "decides once whether the Computer's %s is a model failure",
+    async (computerCode, status, code, modelFailure) => {
+      const provider = new LocalASRProvider({
+        mode: "chat_dictation",
+        relay: {
+          url: "http://127.0.0.1:4319",
+          token: "internal-tok",
+          tenantId: "tenant-1",
+          ownerActorId: "actor-1",
+          computerId: "computer-1",
+        },
+        fetchImpl: async () =>
+          Response.json(
+            computerCode
+              ? { error: { code: computerCode, message: "failed" } }
+              : {},
+            { status },
+          ),
+        warmUp: true,
+        createVad: async () => new ScriptedVad(),
+      });
+      const stream = await provider.open(new AbortController().signal);
+      await provider.engineSettled();
+      const failure = await provider
+        .open(new AbortController().signal)
+        .then(async (next) => {
+          await next.close();
+          return undefined;
+        })
+        .catch((error: unknown) => error);
+      if (modelFailure) {
+        expect(failure).toMatchObject({ code });
+        expect(isLocalModelFailure(failure)).toBe(true);
+      } else {
+        expect(failure).toBeUndefined();
+      }
+      await stream.close();
+    },
+  );
+
+  it("parses speech dispatch metadata safely and remains backward compatible when absent", () => {
+    expect(
+      voiceSpeechFromMetadata(
+        JSON.stringify({
+          voice_session_created_at: "2026-11-26T00:00:00Z",
+          voice_purpose: "chat_dictation",
+        }),
+      ),
+    ).toBeUndefined();
+
+    expect(
+      voiceSpeechFromMetadata(
+        JSON.stringify({
+          voice_session_created_at: "2026-11-26T00:00:00Z",
+          voice_purpose: "hardware_control",
+          speech: {
+            provider: "local",
+            computer_id: "comp-1",
+            model_id: "sensevoice-small",
+            language: "auto",
+            use_gpu: true,
+            keep_loaded_seconds: 900,
+            tenant_id: "tenant-1",
+            owner_actor_id: "actor-1",
+          },
+        }),
+      ),
+    ).toEqual({
+      provider: "local",
+      computerId: "comp-1",
+      modelId: "sensevoice-small",
+      language: "auto",
+      useGpu: true,
+      keepLoadedSeconds: 900,
+      tenantId: "tenant-1",
+      ownerActorId: "actor-1",
+    });
+  });
+});

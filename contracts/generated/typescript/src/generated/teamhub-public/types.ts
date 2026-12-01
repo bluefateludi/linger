@@ -64,6 +64,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/local/session": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Create a Session for the local installation's owner account using the installation identity key.
+     * @description Answers only on a local installation that has TEAMHUB_LOCAL_IDENTITY_KEY; elsewhere 404. The proof is the unpadded base64url HMAC-SHA256, keyed with that 32-byte key, of "linger-local-session", the fresh nonce, the Unix timestamp in seconds UTC, and the server's web origin, joined with newlines. Replayed nonces and timestamps outside the allowed window are rejected with 401.
+     */
+    post: operations["createLocalSession"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/session": {
     parameters: {
       query?: never;
@@ -447,6 +467,27 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/browser-connection/pairing": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Start asynchronous Chrome extension pairing on one owned Local Computer. */
+    post: operations["postLocalComputerBrowserPairing"];
+    /** Cancel a pending Chrome extension pairing request on one owned Local Computer. */
+    delete: operations["deleteLocalComputerBrowserPairing"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models": {
     parameters: {
       query?: never;
@@ -492,6 +533,50 @@ export interface paths {
      * @description The click is the approval. TeamHub forwards the action to the Computer, which answers at once; 202 means the Computer started it. Progress and the outcome arrive as new snapshots, announced by local-models invalidation hints. A retried request sends the action again.
      */
     post: operations["actOnLocalComputerModel"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    /**
+     * Read the local speech status one Local Computer last reported.
+     * @description TeamHub answers from the latest snapshot the Computer sent, so an offline Computer shows what it last reported. Tenant members who can see the Computer may read; only its owner may act. A local-speech invalidation hint with the Computer ID follows every stored snapshot.
+     */
+    get: operations["getLocalComputerSpeech"];
+    put?: never;
+    /** Ask an owned Local Computer to refresh its local speech status. */
+    post: operations["refreshLocalComputerSpeech"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech/actions": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Download, cancel, remove, load, unload, or configure local speech on an owned Local Computer. */
+    post: operations["actOnLocalComputerSpeech"];
     delete?: never;
     options?: never;
     head?: never;
@@ -554,6 +639,47 @@ export interface paths {
     /** Verify a BYOK upstream endpoint from an owned Local Computer without saving credentials. */
     post: operations["testLocalComputerModelSource"];
     delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/app-grants": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    /** List active per-app desktop control grants on one owned Local Computer. */
+    get: operations["listLocalComputerAppGrants"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/app-grants/{grantId}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+        grantId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /** Revoke one per-app desktop control grant on an owned Local Computer. */
+    delete: operations["revokeLocalComputerAppGrant"];
     options?: never;
     head?: never;
     patch?: never;
@@ -1294,7 +1420,7 @@ export interface paths {
     put?: never;
     /**
      * Answer a pending decision card.
-     * @description Only the card's decision owner may decide, except that any member may decide a room_creation an Agent visible to the whole workspace asked for. A caller who is not a member of the card's Room gets 404; a member who may not decide gets 403. A decision that is no longer pending, has expired, or whose card version differs gets 409, and so does an answer to a Runtime question whose Run has ended. TeamHub runs what an approval allows once, after this request returns, and tells the requesting Agent the result; a room_creation creates its Room in this request. A connection_auth approval names the Connection the Human chose and ends authorizing until its OAuth completes. An AnotherMe sources card's answer becomes the Human's own Message in the same request; its uploads fail as message creation does. A repeated submission carries a stale card version and gets 409.
+     * @description Only the card's decision owner may decide, except that any member may decide a room_creation an Agent visible to the whole workspace asked for. A caller who is not a member of the card's Room gets 404; a member who may not decide gets 403. A decision that is no longer pending, has expired, or whose card version differs gets 409, and so does an answer to a Runtime question whose Run has ended. TeamHub runs what an approval allows once, after this request returns, and tells the requesting Agent the result; a room_creation creates its Room in this request. A connection_auth approval names the Connection the Human chose and ends authorizing until its OAuth completes. An AnotherMe sources card's answer becomes the Human's own Message in the same request; its uploads fail as message creation does. Skipping a browser_connection card persists the owner's built-in browser preference on the Local Computer before settling the card; a failed skip keeps the card pending and returns 404 LOCAL_COMPUTER_NOT_FOUND, 409 BROWSER_CONNECTION_UNSUPPORTED, 502 BROWSER_CONNECTION_FAILED (or a Computer failure code in BrowserConnectionErrorCode), or 503 LOCAL_COMPUTER_OFFLINE / BROWSER_CONNECTION_TIMEOUT. A repeated submission carries a stale card version and gets 409.
      */
     post: operations["decideDecision"];
     delete?: never;
@@ -1478,6 +1604,26 @@ export interface paths {
      */
     get: operations["getVoiceMediaPolicy"];
     put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/voice-settings": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+      };
+      cookie?: never;
+    };
+    /** Read the caller's voice transcription settings in one Tenant. */
+    get: operations["getVoiceSettings"];
+    /** Update the caller's voice transcription settings in one Tenant. */
+    put: operations["updateVoiceSettings"];
     post?: never;
     delete?: never;
     options?: never;
@@ -2647,27 +2793,6 @@ export interface paths {
     patch: operations["updateDocumentMetadata"];
     trace?: never;
   };
-  "/v0/documents/{documentId}/link-share": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        documentId: string;
-      };
-      cookie?: never;
-    };
-    /** Read link policy as an Owner or Manager; the secret is never returned. */
-    get: operations["getDocumentLinkShare"];
-    /** Create, change, or reset a link policy as an Owner or Manager. */
-    put: operations["setDocumentLinkShare"];
-    post?: never;
-    /** Revoke link access without changing independent Actor or Room grants. */
-    delete: operations["revokeDocumentLinkShare"];
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
   "/v0/rooms/{roomId}/history-shares": {
     parameters: {
       query?: never;
@@ -2775,63 +2900,6 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  "/v0/shared-documents/resolve": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /** Resolve an active capability without permanently granting access. */
-    post: operations["resolveDocumentLinkShare"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/v0/shared-documents/content": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /** Download exact current content using a revocable link capability. */
-    post: operations["downloadSharedDocument"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/v0/documents/{documentId}/collaborators": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        documentId: components["parameters"]["DocumentId"];
-      };
-      cookie?: never;
-    };
-    /** Explain the caller's effective role and the Document's Direct and Context sources. */
-    get: operations["getDocumentShareView"];
-    put?: never;
-    /**
-     * Share the Document directly with one active Agent.
-     * @description A repeated submission finds the Agent already a collaborator and gets 409.
-     */
-    post: operations["createDocumentDirectCollaborator"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
   "/v0/documents/{documentId}/agent-mention-candidates": {
     parameters: {
       query?: never;
@@ -2844,52 +2912,6 @@ export interface paths {
     get: operations["listDocumentAgentMentionCandidates"];
     put?: never;
     post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/v0/documents/{documentId}/collaborators/{sourceId}": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        documentId: components["parameters"]["DocumentId"];
-        sourceId: components["schemas"]["Id"];
-      };
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    /**
-     * Change one Human Direct collaborator source with source-level CAS.
-     * @description A repeated submission carries a stale expected_version and gets 409 DOCUMENT_COLLABORATOR_CONFLICT.
-     */
-    patch: operations["updateDocumentDirectCollaborator"];
-    trace?: never;
-  };
-  "/v0/documents/{documentId}/collaborators/{sourceId}/revoke": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        documentId: components["parameters"]["DocumentId"];
-        sourceId: components["schemas"]["Id"];
-      };
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /**
-     * Revoke one Human Direct collaborator source with source-level CAS.
-     * @description A repeated submission carries a stale expected_version and gets 409 DOCUMENT_COLLABORATOR_CONFLICT.
-     */
-    post: operations["revokeDocumentDirectCollaborator"];
     delete?: never;
     options?: never;
     head?: never;
@@ -4250,6 +4272,17 @@ export interface components {
       /** @description Unpadded base64url HMAC-SHA256 of the challenge. */
       proof: string;
     };
+    LocalSessionRequest: {
+      /** @description 32 fresh random bytes in unpadded base64url. */
+      nonce: string;
+      /**
+       * Format: int64
+       * @description Unix timestamp in seconds UTC when the proof was created.
+       */
+      timestamp: number;
+      /** @description Unpadded base64url HMAC-SHA256 of the local session proof payload. */
+      proof: string;
+    };
     PasswordChangeRequest: {
       current_password: string;
       /** @description 8-1024 UTF-8 bytes. TeamHub counts bytes; minLength and maxLength count characters, so they bound the byte rule only loosely. */
@@ -4592,9 +4625,24 @@ export interface components {
       expires_at: components["schemas"]["Timestamp"];
       items: components["schemas"]["LocalSkillCandidate"][];
     };
+    /**
+     * @description Which browser extension backs this user Chrome connection.
+     * @enum {string}
+     */
+    BrowserConnectionExtension: "playwright" | "linger";
     /** @description A Chrome profile directory name inside the user's Chrome data directory. */
     BrowserProfile: string;
-    /** @description The browser that browser tools of this owner's Agents drive on one Local Computer. It never contains the Playwright Extension token. */
+    /** @description Status of an in-flight asynchronous Chrome extension pairing request. */
+    BrowserPairingState: {
+      /** @enum {string} */
+      state: "pending" | "verifying" | "failed" | "expired" | "cancelled";
+      request_id?: string;
+      code?: string;
+      expires_at?: components["schemas"]["Timestamp"];
+      error_code?: string;
+      message?: string;
+    };
+    /** @description The browser that browser tools of this owner's Agents drive on one Local Computer. It never contains any extension credential. */
     BrowserConnectionStatus: {
       /** @enum {string} */
       mode: "isolated" | "user_chrome";
@@ -4611,14 +4659,23 @@ export interface components {
       platform: "darwin" | "windows" | "linux";
       /** @enum {string} */
       browser?: "chrome";
+      extension?: components["schemas"]["BrowserConnectionExtension"];
       profile?: components["schemas"]["BrowserProfile"];
       configured_at?: components["schemas"]["Timestamp"];
       verified_at?: components["schemas"]["Timestamp"];
       message?: string;
+      pairing_supported?: boolean;
+      extension_installed?: boolean;
+      file_access_allowed?: boolean;
+      pairing?: components["schemas"]["BrowserPairingState"];
     };
     /** @description The text a Human pasted from the Playwright Extension. TeamHub trims it, removes one optional PLAYWRIGHT_MCP_EXTENSION_TOKEN= prefix and optional surrounding quotes, then validates the token. TeamHub never stores it. */
     BrowserConnectionConfigureRequest: {
       extension_token: string;
+      profile?: components["schemas"]["BrowserProfile"];
+    };
+    /** @description Optional Chrome profile hint when starting asynchronous extension pairing. */
+    BrowserPairingStartRequest: {
       profile?: components["schemas"]["BrowserProfile"];
     };
     LocalModelGpu: {
@@ -4644,6 +4701,10 @@ export interface components {
       ram_total_bytes: number;
       /** Format: int64 */
       disk_free_bytes: number;
+      /** @description Absolute directory on the Computer where local model weight files are stored (<base_dir>/models). Sent only when service_features declares local_models_storage; omitted for non-owners in the public view. */
+      models_dir?: string;
+      /** @description Whether models_dir currently exists on disk on the Computer. Sent only when service_features declares local_models_storage; omitted for non-owners in the public view. */
+      models_dir_exists?: boolean;
       gpus: components["schemas"]["LocalModelGpu"][];
     };
     LocalModelsComputer: {
@@ -4805,6 +4866,19 @@ export interface components {
       cause?: "GATEWAY_HOME_NOT_PRIVATE";
       /** @description The folder the cause names, on the Computer. The public view carries it only for the Computer's owner. */
       path?: string;
+      /** @description With LOAD_NO_ROOM. */
+      pool?: components["schemas"]["LocalModelPoolId"];
+      /** Format: int64 */
+      need_bytes?: number;
+      /** Format: int64 */
+      free_bytes?: number;
+      /**
+       * Format: int64
+       * @description Minimum additional free memory needed to load even at the lowest posture rung.
+       */
+      shortfall_bytes?: number;
+      /** @description True when the owner may override admission with Load Anyway (--force). */
+      can_force?: boolean;
     };
     LocalModelNote: {
       /** @enum {string} */
@@ -4847,6 +4921,71 @@ export interface components {
      * @enum {string}
      */
     LocalModelEngine: "llama.cpp" | "polystrata" | "strata";
+    /** @description One local weight or companion file belonging to a model on disk. Omitted for non-owners in the public view. */
+    LocalModelStorageFile: {
+      /** @description Absolute native OS path to the file on the Computer. */
+      path: string;
+      /** @enum {string} */
+      role: "weights" | "mmproj" | "other";
+      /**
+       * Format: int64
+       * @description Actual bytes currently on disk (or partial download bytes); 0 when missing.
+       */
+      size_bytes: number;
+      /** @description Whether the final file currently exists on disk. */
+      present: boolean;
+      /** @description Whether another downloaded model or deployment shares this file. */
+      shared: boolean;
+    };
+    /** @description On-disk storage location and files for a model on the Computer. Present only for non-absent models when reported by localmodels and service_features declares local_models_storage; omitted for non-owners in the public view. */
+    LocalModelStorage: {
+      /** @description Absolute native OS directory containing primary_path. */
+      dir: string;
+      /** @description Absolute native OS path to the primary weight file for this model. */
+      primary_path: string;
+      /** @description True when dir holds only this model's files rather than a shared flat folder. */
+      dedicated_dir: boolean;
+      /**
+       * Format: int64
+       * @description Total actual bytes currently on disk across files.
+       */
+      disk_bytes: number;
+      /** @description True when every required file in files currently exists on disk. */
+      files_present: boolean;
+      files: components["schemas"]["LocalModelStorageFile"][];
+    };
+    /**
+     * @description Symmetric KV-cache quantization of a model posture; omitted when asymmetric or unknown.
+     * @enum {string}
+     */
+    LocalModelKvQuant: "f16" | "q8_0" | "q4_0";
+    /** @description Context length, concurrent slots, and optional KV-cache quantization for a loaded or requested model posture. */
+    LocalModelPosture: {
+      /** Format: int64 */
+      context_tokens: number;
+      slots: number;
+      kv_cache_quant?: components["schemas"]["LocalModelKvQuant"];
+    };
+    /**
+     * @description Why a loaded model stepped down from its requested posture or overrode normal memory headroom.
+     * @enum {string}
+     */
+    LocalModelDegradationReason:
+      | "reduced_slots"
+      | "reduced_context"
+      | "above_soft_budget"
+      | "oom_retry"
+      | "forced_overcommit";
+    /** @description Present when loaded under tight memory without failing. */
+    LocalModelPressureWarning: {
+      /** @enum {string} */
+      level: "soft" | "high";
+      pool?: components["schemas"]["LocalModelPoolId"];
+      /** Format: int64 */
+      free_bytes?: number;
+      /** Format: int64 */
+      budget_bytes?: number;
+    };
     /** @description One validated chat model of the catalog on this platform and its state on this Computer. Sizes are bytes; readers format them. */
     LocalModel: {
       id: components["schemas"]["LocalModelId"];
@@ -4910,6 +5049,23 @@ export interface components {
        * @description Additional host system RAM used alongside GPU VRAM for hybrid offload engines (such as PolyStrata); absent when all weights stay in the model's primary pool.
        */
       host_ram_bytes?: number;
+      /** @description On-disk storage location and files for this model; owner-only in the public view. */
+      storage?: components["schemas"]["LocalModelStorage"];
+      /**
+       * Format: int64
+       * @description Estimated footprint at the lowest elastic posture rung (floor context and 1 slot).
+       */
+      minimum_memory_bytes?: number;
+      /** @description True when loaded on a lower-memory posture rung than requested or after an OOM retry. */
+      degraded?: boolean;
+      requested_posture?: components["schemas"]["LocalModelPosture"];
+      effective_posture?: components["schemas"]["LocalModelPosture"];
+      degradation_reason?: components["schemas"]["LocalModelDegradationReason"];
+      memory_pressure_warning?: components["schemas"]["LocalModelPressureWarning"];
+      /** @description Number of automatic OOM step-down retries taken before this load succeeded; omitted when 0. */
+      oom_retries?: number;
+      /** @description True when loaded via --force overriding normal memory headroom checks; omitted when false. */
+      forced?: boolean;
     };
     /** @description An Agent whose runtime model is this model on this Computer. */
     LocalModelUser: {
@@ -4984,18 +5140,208 @@ export interface components {
     LocalModelsErrorResponse: {
       error: components["schemas"]["LocalModelsError"];
     };
-    /** @description A Human's action on one model. The click is the approval; there is no separate confirm step on the Computer. unload_first only with load. */
+    /** @description A Human's action on one model. The click is the approval; there is no separate confirm step on the Computer. unload_first and force only with load. */
     LocalModelActionRequest: {
       /** @enum {string} */
       action: "download" | "cancel" | "load" | "unload" | "remove";
       /** @description Loaded models in the same pool to unload before the load starts. */
       unload_first?: components["schemas"]["LocalModelId"][];
+      /** @description Only with load. Override the memory safety guard when the Computer allows forced loading. */
+      force?: boolean;
     };
     LocalModelActionAccepted: {
       computer_id: components["schemas"]["Id"];
       model_id: components["schemas"]["LocalModelId"];
       /** @enum {string} */
       action: "download" | "cancel" | "load" | "unload" | "remove";
+    };
+    LocalSpeechViewUnavailableReason: {
+      /** @enum {string} */
+      code:
+        | "TOOL_NOT_INSTALLED"
+        | "SPEECH_UNSUPPORTED"
+        | "TOOL_FAILED"
+        | "NOT_REPORTED";
+      detail?: string;
+    };
+    /** @description Stable localmodels speech catalog id, such as sensevoice-small or whisper-large-v3-turbo. */
+    LocalSpeechModelId: string;
+    /** @description Speech recognition language: auto (default) or an ISO-639-1 / BCP-47 language tag such as zh, en, ja, ko, or yue. */
+    LocalSpeechLanguage: string;
+    LocalSpeechConfig: {
+      model_id?: components["schemas"]["LocalSpeechModelId"];
+      use_gpu: boolean;
+      /** @description -1 never unloads while the sidecar runs; 0 unloads immediately after transcription; positive values set idle TTL seconds (default 900). */
+      keep_loaded_seconds: number;
+      language: components["schemas"]["LocalSpeechLanguage"];
+    };
+    /** @enum {string} */
+    LocalSpeechRuntimeState:
+      | "stopped"
+      | "standby"
+      | "loading"
+      | "loaded"
+      | "error";
+    /** @enum {string} */
+    LocalSpeechEngine: "sherpa-onnx" | "whisper.cpp";
+    /** @enum {string} */
+    LocalSpeechRequestedDevice: "gpu" | "cpu";
+    /** @enum {string} */
+    LocalSpeechEffectiveDevice:
+      | "cuda"
+      | "metal"
+      | "vulkan"
+      | "directml"
+      | "cpu";
+    /** @enum {string} */
+    LocalSpeechFallbackReason:
+      | "insufficient_vram"
+      | "insufficient_unified_memory"
+      | "memory_pressure_warn"
+      | "memory_pressure_critical"
+      | "driver_update_required"
+      | "vulkan_unavailable"
+      | "gpu_engine_unavailable"
+      | "gpu_unsupported_platform"
+      | "cpu_optimal_for_int8"
+      | "gpu_init_failed"
+      | "runtime_oom_fallback"
+      | "yielded_to_llm"
+      | "no_supported_gpu";
+    LocalSpeechRuntime: {
+      running: boolean;
+      state: components["schemas"]["LocalSpeechRuntimeState"];
+      active_model?: components["schemas"]["LocalSpeechModelId"];
+      engine?: components["schemas"]["LocalSpeechEngine"];
+      requested_device: components["schemas"]["LocalSpeechRequestedDevice"];
+      effective_device?: components["schemas"]["LocalSpeechEffectiveDevice"];
+      fallback_reason?: components["schemas"]["LocalSpeechFallbackReason"];
+      fallback_detail?: string | null;
+      /** Format: int64 */
+      vram_used_bytes: number;
+      /** Format: int64 */
+      ram_used_bytes: number;
+      keep_loaded_seconds: number;
+      idle_remaining_seconds?: number | null;
+      active_sessions: number;
+    };
+    /** @enum {string} */
+    LocalSpeechQualityRating: "fast-cjk" | "high-multilingual";
+    /** @enum {string} */
+    LocalSpeechModelState:
+      | "absent"
+      | "downloading"
+      | "idle"
+      | "loading"
+      | "loaded"
+      | "failed";
+    LocalSpeechDownloadProgress: {
+      /** @enum {string} */
+      step: "download" | "verify";
+      /** Format: int64 */
+      done_bytes: number;
+      /** Format: int64 */
+      total_bytes: number;
+      /** Format: int64 */
+      bytes_per_second: number;
+      source?: string;
+      connections?: number;
+    };
+    LocalSpeechModelError: {
+      code: string;
+      message: string;
+    };
+    LocalSpeechModel: {
+      id: components["schemas"]["LocalSpeechModelId"];
+      name: string;
+      engine: components["schemas"]["LocalSpeechEngine"];
+      languages: string[];
+      language_count: number;
+      quality_rating: components["schemas"]["LocalSpeechQualityRating"];
+      license: string;
+      license_url: string;
+      commercial_notice?: string | null;
+      /** Format: int64 */
+      disk_size_bytes: number;
+      /** Format: int64 */
+      vram_estimate_bytes: number;
+      /** Format: int64 */
+      ram_estimate_bytes: number;
+      gpu_supported: boolean;
+      state: components["schemas"]["LocalSpeechModelState"];
+      active: boolean;
+      download?: components["schemas"]["LocalSpeechDownloadProgress"];
+      error?: components["schemas"]["LocalSpeechModelError"];
+    };
+    /** @description One Computer's local speech status as last reported. Tenant members who can see the Computer may read; only its owner may act. */
+    LocalSpeechView: {
+      computer: components["schemas"]["LocalModelsComputer"];
+      viewer_is_owner: boolean;
+      available: boolean;
+      reason?: components["schemas"]["LocalSpeechViewUnavailableReason"];
+      observed_at?: components["schemas"]["Timestamp"];
+      tool_version?: string;
+      config?: components["schemas"]["LocalSpeechConfig"];
+      runtime?: components["schemas"]["LocalSpeechRuntime"];
+      models: components["schemas"]["LocalSpeechModel"][];
+    };
+    LocalSpeechRefreshAccepted: {
+      computer_id: components["schemas"]["Id"];
+      /** @enum {string} */
+      action: "refresh";
+    };
+    /** @enum {string} */
+    LocalSpeechErrorCode:
+      | "LOCAL_COMPUTER_OFFLINE"
+      | "LOCAL_SPEECH_ACTION_FORBIDDEN"
+      | "LOCAL_SPEECH_UNAVAILABLE"
+      | "LOCAL_SPEECH_MODEL_UNKNOWN"
+      | "LOCAL_SPEECH_INVALID_STATE"
+      | "LOCAL_SPEECH_JOB_RUNNING"
+      | "LOCAL_SPEECH_DISK_INSUFFICIENT"
+      | "LOCAL_SPEECH_MEMORY_INSUFFICIENT"
+      | "LOCAL_SPEECH_PLATFORM_UNSUPPORTED"
+      | "LOCAL_SPEECH_ACTION_FAILED"
+      | "LOCAL_SPEECH_ACTION_UNCONFIRMED"
+      | "LOCAL_SPEECH_SERVICE_UNAVAILABLE";
+    LocalSpeechError: {
+      code: components["schemas"]["LocalSpeechErrorCode"];
+      message: string;
+      request_id: string;
+      details?: components["schemas"]["ErrorDetail"][];
+      /** @default false */
+      retryable: boolean;
+    };
+    LocalSpeechErrorResponse: {
+      error: components["schemas"]["LocalSpeechError"];
+    };
+    /** @description A Computer owner's action on local speech models or speech runtime config. */
+    LocalSpeechActionRequest: {
+      /** @enum {string} */
+      action:
+        | "download"
+        | "cancel"
+        | "remove"
+        | "load"
+        | "unload"
+        | "configure";
+      model_id?: components["schemas"]["LocalSpeechModelId"];
+      use_gpu?: boolean;
+      keep_loaded_seconds?: number;
+      language?: components["schemas"]["LocalSpeechLanguage"];
+      include_gpu_engine?: boolean;
+    };
+    LocalSpeechActionAccepted: {
+      computer_id: components["schemas"]["Id"];
+      /** @enum {string} */
+      action:
+        | "download"
+        | "cancel"
+        | "remove"
+        | "load"
+        | "unload"
+        | "configure";
+      model_id?: components["schemas"]["LocalSpeechModelId"];
     };
     /**
      * @description Active model source mode on a Local Computer.
@@ -5130,6 +5476,18 @@ export interface components {
       url: string;
       model_id: string;
       context_window: number;
+    };
+    LocalComputerAppGrant: {
+      id: components["schemas"]["Id"];
+      computer_id: string;
+      agent_actor_id: components["schemas"]["Id"];
+      agent_display_name: string;
+      bundle_id: string;
+      app_name: string;
+      created_at: components["schemas"]["Timestamp"];
+    };
+    LocalComputerAppGrantList: {
+      items: components["schemas"]["LocalComputerAppGrant"][];
     };
     /**
      * @description The app macOS grants the permission to. linger is the Linger desktop app, which owns shell commands such as screencapture; computer_use is CuaDriver, which owns the computer-use tools.
@@ -5523,7 +5881,7 @@ export interface components {
       | "computer_permission"
       | "search_key";
     /**
-     * @description For connector_write and agent_change, approved and executing mean TeamHub is running the approved request, and unknown means a run stopped midway and may have taken effect; TeamHub does not run it again. A question or AnotherMe setup card ends answered. An approved runtime_permission lets the Agent retry that one call until expires_at, and ends consumed once it does. An approved connection_auth is authorizing until the OAuth it started completes (succeeded), fails, or expires. A provider_key ends answered when someone saves a Composio key, denied when its Human declines. A browser_connection ends answered when its owner connects, denied when they decline. A room_creation ends succeeded with its Room created, or denied. A computer_permission ends answered once every permission it asks for is granted, denied when its owner declines. A search_key ends answered when someone saves any web search key, denied when its Human declines.
+     * @description For connector_write and agent_change, approved and executing mean TeamHub is running the approved request, and unknown means a run stopped midway and may have taken effect; TeamHub does not run it again. A question or AnotherMe setup card ends answered. An approved runtime_permission lets the Agent retry that one call until expires_at, and ends consumed once it does. An approved connection_auth is authorizing until the OAuth it started completes (succeeded), fails, or expires. A provider_key ends answered when someone saves a Composio key, denied when its Human declines. A browser_connection ends answered when its owner connects or skips to the built-in browser, denied when they decline. A room_creation ends succeeded with its Room created, or denied. A computer_permission ends answered once every permission it asks for is granted, denied when its owner declines. A search_key ends answered when someone saves any web search key, denied when its Human declines.
      * @enum {string}
      */
     DecisionStatus:
@@ -5539,6 +5897,11 @@ export interface components {
       | "consumed"
       | "authorizing";
     /**
+     * @description Scope of a runtime_permission approval: once (single retry), task (for the current Context lifetime), or always (persistent per-app grant on the Local Computer).
+     * @enum {string}
+     */
+    DecisionApprovalScope: "once" | "task" | "always";
+    /**
      * @description A backend that takes an API key saved in the product.
      * @enum {string}
      */
@@ -5549,7 +5912,7 @@ export interface components {
     AttachmentUploadToken: string;
     DecisionAnswer: {
       /**
-       * @description approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps; done or skipped for profile_setup_sources.
+       * @description approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny, skipped, or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps; done or skipped for profile_setup_sources.
        * @enum {string}
        */
       decision:
@@ -5565,6 +5928,9 @@ export interface components {
       comment?: string;
       /** @description The Connection a connection_auth approval chose. */
       connection_id?: components["schemas"]["Id"];
+      /** @description Whether a connector_write approval also saved "always_allow" for future non-destructive writes on this connection. */
+      remember?: boolean;
+      approval_scope?: components["schemas"]["DecisionApprovalScope"];
       /** @description The web search backend whose key was saved, on a configured search_key answer; it may differ from the backend the card showed. */
       backend?: components["schemas"]["WebSearchKeyBackend"];
       /** @description Map of question id to the Human's answer; only with submit. */
@@ -5614,6 +5980,8 @@ export interface components {
       tool: string;
       /** @description The full call arguments as JSON. */
       input: string;
+      /** @description Whether approving this write may also remember "Always allow" for non-destructive workspace writes on this connection. */
+      can_remember?: boolean;
     };
     AgentChangeConfirmationChange: {
       /** @enum {string} */
@@ -5666,6 +6034,13 @@ export interface components {
       width: number;
       height: number;
     };
+    /** @description Per-app desktop control approval metadata when a runtime_permission card grants window-scoped control of one macOS application. */
+    RuntimePermissionComputerApp: {
+      bundle_id: string;
+      app_name: string;
+      computer_id: string;
+      can_remember: boolean;
+    };
     /** @description The view of a runtime_permission decision: a tool call that needs the sponsor's approval. title is built by rules from the call and host evidence, never by the judge model; tool and input are the full call. */
     RuntimePermissionDecisionView: {
       /**
@@ -5684,6 +6059,7 @@ export interface components {
       patch?: string;
       page?: components["schemas"]["RuntimePermissionPage"];
       screenshot?: components["schemas"]["RuntimePermissionScreenshot"];
+      computer_app?: components["schemas"]["RuntimePermissionComputerApp"];
     };
     /** @description The view of an AnotherMe setup decision. A profile_setup_apps card lists the Connected App keys it offers; a profile_setup_sources card has no fields. */
     ProfileSetupDecisionView: {
@@ -5880,7 +6256,7 @@ export interface components {
       page: components["schemas"]["PageMeta"];
     };
     TenantRoomActivity: {
-      /** @description Room IDs with at least one running Local Run in an active Room Agent membership that has not replied (see RoomRunStatus.replied). Work in a Thread counts for its parent Room. An empty array means no visible Room is working. */
+      /** @description Room IDs with at least one visible active (queued or running) Local Run in an active Room Agent membership that has not replied (see RoomRunStatus.replied). Work in a Thread counts for its parent Room. An empty array means no visible Room is working. */
       running_room_ids: string[];
       /** @description Room IDs whose latest visible Local Run in the last 7 days is failed and that have no running Local Run. An empty array means no visible Room has a current failed run. */
       failed_room_ids: string[];
@@ -6234,11 +6610,44 @@ export interface components {
       comment?: string;
       /** @description The Connection a connection_auth approval chose; only with its approve. */
       connection_id?: components["schemas"]["Id"];
+      /** @description Save "always_allow" for non-destructive writes on this connection; only valid with approve on a connector_write card with can_remember=true. */
+      remember?: boolean;
+      approval_scope?: components["schemas"]["DecisionApprovalScope"];
       answers?: {
         [key: string]: components["schemas"]["DecisionAnswerValue"];
       };
       links?: string[];
       attachment_upload_ids?: components["schemas"]["AttachmentUploadToken"][];
+    };
+    /**
+     * @description error.code returned when forwarding a browser connection action (including skipping a browser_connection decision card) to a Local Computer fails. LOCAL_COMPUTER_NOT_FOUND (404): the Computer is not found for this owner. BROWSER_CONNECTION_UNSUPPORTED (409): the Computer must be upgraded before browser connection management works. BROWSER_CONNECTION_FAILED (502): the Computer could not complete or save the browser preference; known Computer failure codes (BROWSER_TOKEN_REJECTED, BROWSER_EXTENSION_UNAVAILABLE, BROWSER_UNAVAILABLE, BROWSER_BUSY, BROWSER_CONNECTION_INVALID, INVALID_BROWSER_TOKEN) are also returned with 502. LOCAL_COMPUTER_OFFLINE, BROWSER_CONNECTION_TIMEOUT, and BROWSER_CONNECTION_UNAVAILABLE are returned with 503.
+     * @enum {string}
+     */
+    BrowserConnectionErrorCode:
+      | "LOCAL_COMPUTER_NOT_FOUND"
+      | "LOCAL_COMPUTER_OFFLINE"
+      | "BROWSER_CONNECTION_UNSUPPORTED"
+      | "BROWSER_CONNECTION_TIMEOUT"
+      | "BROWSER_CONNECTION_FAILED"
+      | "BROWSER_CONNECTION_UNAVAILABLE"
+      | "BROWSER_TOKEN_REJECTED"
+      | "BROWSER_EXTENSION_UNAVAILABLE"
+      | "BROWSER_UNAVAILABLE"
+      | "BROWSER_BUSY"
+      | "BROWSER_CONNECTION_INVALID"
+      | "INVALID_BROWSER_TOKEN";
+    /** @description The common error body with error.code narrowed to BrowserConnectionErrorCode. */
+    BrowserConnectionError: {
+      code: components["schemas"]["BrowserConnectionErrorCode"];
+      /** @description Human-readable summary safe to display; clients branch on code, not message. */
+      message: string;
+      request_id: string;
+      details?: components["schemas"]["ErrorDetail"][];
+      /** @default false */
+      retryable: boolean;
+    };
+    BrowserConnectionErrorResponse: {
+      error: components["schemas"]["BrowserConnectionError"];
     };
     /** @enum {string} */
     RoomEventType:
@@ -6428,6 +6837,17 @@ export interface components {
      * @enum {string}
      */
     RoomRunStatusState: "active" | "completed" | "aborted";
+    /**
+     * @description Presentation classification for a Room Run status dock: foreground for active human chat or human-steered work, starting while queued or cold-starting before provider readiness, and background_* for quiet special wakes.
+     * @enum {string}
+     */
+    RoomRunVisibilityKind:
+      | "foreground"
+      | "starting"
+      | "background_callback"
+      | "background_check"
+      | "background_proactive"
+      | "background_routine";
     RoomRunStatus: {
       run_id: components["schemas"]["Id"];
       /** @description The Room or Thread that shows this Run's status. */
@@ -6436,6 +6856,16 @@ export interface components {
       replied: boolean;
       agent: components["schemas"]["RoomRunStatusAgentRef"];
       status: components["schemas"]["RoomRunStatusState"];
+      /** @description True while the active Run is still queued and has not started running yet; omitted once running or terminal. */
+      queued?: boolean;
+      visibility_kind?: components["schemas"]["RoomRunVisibilityKind"];
+      /**
+       * Format: int32
+       * @description Optional count of active or queued runs ahead of a starting Run waiting to run.
+       */
+      queue_ahead?: number;
+      /** @description Optional context label for background visibility kinds, such as the Task title for a background_callback Run. */
+      visibility_title?: string;
       /**
        * Format: int64
        * @description Ordinal of the Run's last committed Runtime presentation event; 0 before the first. It only grows, so clients use it to deduplicate and to fetch newer events.
@@ -6516,6 +6946,16 @@ export interface components {
       type: "status.changed";
       /** @enum {string} */
       status: "queued" | "working" | "thinking" | "waiting_background";
+      /**
+       * @description Optional structured stage for queued status (for example loading_local_model while a standby local model loads before the Runtime starts). Clients branch on stage, never title prose.
+       * @enum {string}
+       */
+      stage?: "loading_local_model";
+      /**
+       * Format: int32
+       * @description Optional count of active or queued runs ahead when status is queued.
+       */
+      queue_ahead?: number;
       /** @description Optional public queue label for queued, or the full provider-visible reasoning summary title for thinking. Omit for working and waiting_background; raw reasoning is never allowed. */
       title?: string;
     };
@@ -6719,8 +7159,19 @@ export interface components {
       can_save: boolean;
     };
     VoiceMediaPolicy: {
-      /** @description Soniox ASR is configured, so Recording, Pocket notes dictation and Voice Mode dictation are available. */
+      /** @description Speech transcription is ready (either local speech or cloud Soniox), so Recording, Pocket notes dictation and Voice Mode dictation are available. */
       voice_media_supported: boolean;
+      /**
+       * @description Effective speech transcription backend resolved from voice settings, online local speech availability, and cloud Soniox configuration.
+       * @enum {string}
+       */
+      active_speech_provider?: "local" | "cloud" | "none";
+      /** @description The deployment offers local speech (LINGER_LOCAL_SPEECH=on). Clients show local speech settings, the Models Voice tab, and local setup only when true; absent means off. */
+      local_speech_enabled?: boolean;
+      /** @description At least one owned online Local Computer reports local speech support. */
+      local_speech_available?: boolean;
+      /** @description The selected or default owned online Local Computer has a downloaded local speech model ready for transcription. */
+      local_speech_ready?: boolean;
       active_room_id?: components["schemas"]["Id"];
       /** @description Whether the xAI live voice provider is configured; Live does not need Soniox. */
       live_supported?: boolean;
@@ -6730,6 +7181,30 @@ export interface components {
       voice_available?: boolean;
       soniox_key?: components["schemas"]["VoiceProviderKeyStatus"];
       xai_key?: components["schemas"]["VoiceProviderKeyStatus"];
+    };
+    /** @enum {string} */
+    VoiceSpeechProvider: "auto" | "local" | "cloud";
+    VoiceSettings: {
+      speech_provider: components["schemas"]["VoiceSpeechProvider"];
+      local_computer_id?: components["schemas"]["Id"];
+      local_model_id?: components["schemas"]["LocalSpeechModelId"];
+      language: components["schemas"]["LocalSpeechLanguage"];
+      /** @description Seconds of silence before dictation auto-stops (0 disables auto-stop). Enforced client-side by the Web dictation client across both local and cloud transcription. */
+      silence_timeout_seconds: number;
+      use_gpu: boolean;
+      /** @description -1 never unloads while sidecar runs; 0 unloads immediately; positive values set idle TTL in seconds (default 900). */
+      keep_loaded_seconds: number;
+      updated_at?: components["schemas"]["Timestamp"];
+    };
+    UpdateVoiceSettingsRequest: {
+      speech_provider?: components["schemas"]["VoiceSpeechProvider"];
+      local_computer_id?: components["schemas"]["Id"];
+      local_model_id?: components["schemas"]["LocalSpeechModelId"];
+      language?: components["schemas"]["LocalSpeechLanguage"];
+      /** @description Seconds of silence before dictation auto-stops (0 disables auto-stop). Enforced client-side by the Web dictation client across both local and cloud transcription. */
+      silence_timeout_seconds?: number;
+      use_gpu?: boolean;
+      keep_loaded_seconds?: number;
     };
     /** @enum {string} */
     VoiceProvider: "soniox" | "xai";
@@ -7077,12 +7552,18 @@ export interface components {
     SetExternalConnectionAutoRemindersRequest: {
       enabled: boolean;
     };
+    /**
+     * @description Controls whether non-destructive workspace writes on this delegated connection ask on a card, run automatically, or always prompt.
+     * @enum {string}
+     */
+    ExternalConnectionWritePolicy: "auto" | "always_allow" | "always_ask";
     ExternalConnectionAgentAccess: {
       agent_actor_id: components["schemas"]["Id"];
       agent_management_id: string;
       agent_display_name: string;
       tenant_id: components["schemas"]["Id"];
       granted: boolean;
+      write_policy: components["schemas"]["ExternalConnectionWritePolicy"];
       /** Format: int64 */
       revision: number;
     };
@@ -7091,6 +7572,9 @@ export interface components {
     };
     SetExternalConnectionAgentAccessRequest: {
       granted: boolean;
+      write_policy?: components["schemas"]["ExternalConnectionWritePolicy"];
+      /** @description When true with granted=true, requires an existing active grant and returns 409 instead of activating a missing or revoked grant. */
+      require_active?: boolean;
     };
     DisconnectExternalConnectionRequest: {
       /** Format: int64 */
@@ -7574,35 +8058,6 @@ export interface components {
     DocumentMetadataUpdateRequest: {
       title: string;
     };
-    DocumentLinkShare: {
-      id: string;
-      document_id: string;
-      /** @enum {string} */
-      role: "viewer" | "editor";
-      /** @enum {string} */
-      status: "active" | "revoked";
-      /** Format: int64 */
-      version: number;
-      /** @description Returned only on creation or reset. Never persisted as plaintext. */
-      token?: string;
-      /**
-       * Format: uri
-       * @description Public Web URL with the capability in its fragment; returned only with a new token.
-       */
-      url?: string;
-    };
-    SetDocumentLinkShare: {
-      /** @enum {string} */
-      role: "viewer" | "editor";
-      /** Format: int64 */
-      expected_version: number;
-      /** @default false */
-      reset: boolean;
-    };
-    RevokeDocumentLinkShare: {
-      /** Format: int64 */
-      expected_version: number;
-    };
     RoomHistoryShare: {
       id: string;
       room_name: string;
@@ -7657,60 +8112,6 @@ export interface components {
       next_after: number;
       items: components["schemas"]["RoomHistoryMessage"][];
     };
-    ResolveDocumentLinkShare: {
-      token: string;
-    };
-    DocumentLinkAccess: {
-      link_id: string;
-      tenant_id: string;
-      document_id: string;
-      /** @enum {string} */
-      role: "viewer" | "editor";
-      /** Format: int64 */
-      version: number;
-    };
-    DocumentManagementCapabilitiesV2: {
-      can_change_ownership: boolean;
-      can_update_link_policy: boolean;
-      can_update_external_policy: boolean;
-    };
-    DocumentGeneralAccessV1: {
-      scope: components["schemas"]["DocumentLinkScopeV2"];
-      /**
-       * Format: uri-reference
-       * @description Stable Product Client URL. Reading or copying it never mutates authorization state.
-       */
-      canonical_url: string;
-    };
-    DocumentShareSourceV2: {
-      source: components["schemas"]["DocumentAccessSourceV2"];
-      label: string;
-      target_actor?: components["schemas"]["ActorRef"];
-      /**
-       * @description Stable Share panel group for this provenance source.
-       * @enum {string}
-       */
-      source_group?: "direct" | "context" | "link";
-      /**
-       * @description Explains whether this source currently determines or still contributes to the caller's effective role.
-       * @enum {string}
-       */
-      caller_access_state?: "winning" | "remaining" | "inactive" | "not_caller";
-    };
-    DocumentShareViewV2: {
-      /** @constant */
-      schema_version: 2;
-      caller_content_role: components["schemas"]["DocumentContentRoleV2"];
-      can_manage_collaborators: boolean;
-      management_capabilities?: components["schemas"]["DocumentManagementCapabilitiesV2"];
-      general_access?: components["schemas"]["DocumentGeneralAccessV1"];
-      sources: components["schemas"]["DocumentShareSourceV2"][];
-    };
-    DocumentDirectCollaboratorCreateRequest: {
-      target_actor_id: components["schemas"]["Id"];
-      /** @enum {string} */
-      role: "viewer" | "editor" | "manager";
-    };
     /** @enum {string} */
     DocumentAgentMentionRelationshipV1: "sponsor" | "ordinary_direct";
     DocumentAgentMentionCandidateV1: {
@@ -7721,16 +8122,6 @@ export interface components {
     DocumentAgentMentionCandidatePageV1: {
       items: components["schemas"]["DocumentAgentMentionCandidateV1"][];
       page: components["schemas"]["PageMeta"];
-    };
-    DocumentDirectCollaboratorUpdateRequest: {
-      /** Format: int64 */
-      expected_version: number;
-      /** @enum {string} */
-      role: "viewer" | "editor" | "manager";
-    };
-    DocumentDirectCollaboratorRevokeRequest: {
-      /** Format: int64 */
-      expected_version: number;
     };
     DocumentRoomBindingRemoveRequest: {
       /** Format: int64 */
@@ -7758,8 +8149,6 @@ export interface components {
       page: components["schemas"]["PageMeta"];
     };
     DocumentVersionUploadRequest: {
-      /** @description Optional editor capability; revalidated on every write and replay, without creating an Actor grant. */
-      link_token?: string;
       expected_current_version_id: components["schemas"]["Id"];
       filename: string;
       representation_format: string;
@@ -8607,6 +8996,15 @@ export interface components {
         "application/json": components["schemas"]["LocalModelsErrorResponse"];
       };
     };
+    /** @description The Computer or TeamHub refused the local-speech request; error.code is one of LocalSpeechErrorCode. */
+    LocalSpeechRefused: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["LocalSpeechErrorResponse"];
+      };
+    };
     /** @description The Computer or TeamHub refused the model-source request; error.code is one of ModelSourceErrorCode. */
     ModelSourceRefused: {
       headers: {
@@ -8634,6 +9032,24 @@ export interface components {
         "application/json": components["schemas"]["ErrorResponse"];
       };
     };
+    /** @description The Local Computer rejected or failed to persist the browser connection action (BROWSER_CONNECTION_FAILED or a Computer browser failure code from BrowserConnectionErrorCode). */
+    BrowserConnectionBadGateway: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["BrowserConnectionErrorResponse"];
+      };
+    };
+    /** @description The Local Computer is offline or did not finish the browser connection action in time (LOCAL_COMPUTER_OFFLINE, BROWSER_CONNECTION_TIMEOUT, or BROWSER_CONNECTION_UNAVAILABLE). */
+    BrowserConnectionServiceUnavailable: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["BrowserConnectionErrorResponse"];
+      };
+    };
     /** @description TeamHub or the voice provider refused the key; error.code is one of VoiceProviderKeyErrorCode. */
     VoiceProviderKeyRefused: {
       headers: {
@@ -8641,31 +9057,6 @@ export interface components {
       };
       content: {
         "application/json": components["schemas"]["VoiceProviderKeyErrorResponse"];
-      };
-    };
-    /** @description Rejected or retryable file operation. Native latest changed throughout bounded rendering retries returns 202 with latest_not_ready, private/no-store and no document bytes. Retry after one second. Other conflicts include current and base version IDs. Service failures and exhausted serialization retries remain unavailable. */
-    FileError: {
-      headers: {
-        /** @description Retry delay in seconds, provided for 202 latest_not_ready. */
-        "Retry-After"?: number;
-        [name: string]: unknown;
-      };
-      content: {
-        "application/json": {
-          error: {
-            code: string;
-            message: string;
-            current_version_id?: string;
-            base_version_id?: string;
-            details?: {
-              /**
-               * Format: int32
-               * @description Advisory delay for latest_not_ready.
-               */
-              retry_after_seconds: number;
-            };
-          };
-        };
       };
     };
   };
@@ -8784,6 +9175,35 @@ export interface operations {
         };
       };
       400: components["responses"]["BadRequest"];
+      404: components["responses"]["NotFound"];
+    };
+  };
+  createLocalSession: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LocalSessionRequest"];
+      };
+    };
+    responses: {
+      /** @description Authenticated. The HttpOnly Session cookie is set in Set-Cookie. */
+      200: {
+        headers: {
+          /** @description Secure, HttpOnly, SameSite Session cookie; Secure may be disabled only locally. */
+          "Set-Cookie"?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Session"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
       404: components["responses"]["NotFound"];
     };
   };
@@ -9413,6 +9833,67 @@ export interface operations {
       503: components["responses"]["ServiceUnavailable"];
     };
   };
+  postLocalComputerBrowserPairing: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["BrowserPairingStartRequest"];
+      };
+    };
+    responses: {
+      /** @description Browser connection status with the pending pairing code. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BrowserConnectionStatus"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      502: components["responses"]["BadGateway"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  deleteLocalComputerBrowserPairing: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Browser connection status after cancelling pairing. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BrowserConnectionStatus"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      502: components["responses"]["BadGateway"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
   getLocalComputerModels: {
     parameters: {
       query?: never;
@@ -9502,6 +9983,96 @@ export interface operations {
       502: components["responses"]["LocalModelsRefused"];
       503: components["responses"]["LocalModelsRefused"];
       504: components["responses"]["LocalModelsRefused"];
+    };
+  };
+  getLocalComputerSpeech: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The Computer and its local speech status. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalSpeechView"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+    };
+  };
+  refreshLocalComputerSpeech: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The Computer started refreshing its local speech status. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalSpeechRefreshAccepted"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["LocalSpeechRefused"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["LocalSpeechRefused"];
+      502: components["responses"]["LocalSpeechRefused"];
+      503: components["responses"]["LocalSpeechRefused"];
+      504: components["responses"]["LocalSpeechRefused"];
+    };
+  };
+  actOnLocalComputerSpeech: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LocalSpeechActionRequest"];
+      };
+    };
+    responses: {
+      /** @description The Computer started the local speech action. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalSpeechActionAccepted"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["LocalSpeechRefused"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["LocalSpeechRefused"];
+      502: components["responses"]["LocalSpeechRefused"];
+      503: components["responses"]["LocalSpeechRefused"];
+      504: components["responses"]["LocalSpeechRefused"];
     };
   };
   getLocalComputerModelSource: {
@@ -9634,6 +10205,57 @@ export interface operations {
       502: components["responses"]["ModelSourceRefused"];
       503: components["responses"]["ModelSourceRefused"];
       504: components["responses"]["ModelSourceRefused"];
+    };
+  };
+  listLocalComputerAppGrants: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Active desktop app grants for this Local Computer. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalComputerAppGrantList"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+    };
+  };
+  revokeLocalComputerAppGrant: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+        grantId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Desktop app grant revoked. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
     };
   };
   getLocalComputerPermissions: {
@@ -10942,6 +11564,8 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
+      502: components["responses"]["BrowserConnectionBadGateway"];
+      503: components["responses"]["BrowserConnectionServiceUnavailable"];
     };
   };
   getDecisionScreenshot: {
@@ -11183,6 +11807,59 @@ export interface operations {
           "application/json": components["schemas"]["VoiceMediaPolicy"];
         };
       };
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+    };
+  };
+  getVoiceSettings: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Current voice transcription settings (defaults when not saved yet). */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["VoiceSettings"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+    };
+  };
+  updateVoiceSettings: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UpdateVoiceSettingsRequest"];
+      };
+    };
+    responses: {
+      /** @description Updated voice transcription settings. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["VoiceSettings"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
       401: components["responses"]["Unauthenticated"];
       404: components["responses"]["NotFound"];
     };
@@ -13048,91 +13725,6 @@ export interface operations {
       503: components["responses"]["ServiceUnavailable"];
     };
   };
-  getDocumentLinkShare: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        documentId: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Current policy, including a revoked policy. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["DocumentLinkShare"];
-        };
-      };
-      401: components["responses"]["Unauthenticated"];
-      403: components["responses"]["Forbidden"];
-      404: components["responses"]["NotFound"];
-    };
-  };
-  setDocumentLinkShare: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        documentId: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["SetDocumentLinkShare"];
-      };
-    };
-    responses: {
-      /** @description Committed policy. A new token is returned only on creation or reset. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["DocumentLinkShare"];
-        };
-      };
-      400: components["responses"]["BadRequest"];
-      401: components["responses"]["Unauthenticated"];
-      403: components["responses"]["Forbidden"];
-      404: components["responses"]["NotFound"];
-      409: components["responses"]["Conflict"];
-    };
-  };
-  revokeDocumentLinkShare: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        documentId: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["RevokeDocumentLinkShare"];
-      };
-    };
-    responses: {
-      /** @description Link revoked. */
-      204: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-      400: components["responses"]["BadRequest"];
-      401: components["responses"]["Unauthenticated"];
-      403: components["responses"]["Forbidden"];
-      404: components["responses"]["NotFound"];
-      409: components["responses"]["Conflict"];
-    };
-  };
   listRoomHistoryShares: {
     parameters: {
       query?: never;
@@ -13309,118 +13901,6 @@ export interface operations {
       409: components["responses"]["Conflict"];
     };
   };
-  resolveDocumentLinkShare: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["ResolveDocumentLinkShare"];
-      };
-    };
-    responses: {
-      /** @description Current link access. Content operations must revalidate the token. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["DocumentLinkAccess"];
-        };
-      };
-      400: components["responses"]["BadRequest"];
-      404: components["responses"]["NotFound"];
-    };
-  };
-  downloadSharedDocument: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["ResolveDocumentLinkShare"];
-      };
-    };
-    responses: {
-      /** @description Current file bytes; native Documents are exported as read-only Markdown. */
-      200: {
-        headers: {
-          "X-Document-Id"?: string;
-          "X-Document-Version-Id"?: string;
-          "X-Document-Filename"?: string;
-          "X-Document-Representation-Format"?: string;
-          "X-Document-Read-Only"?: boolean;
-          "X-Content-Sha256"?: string;
-          [name: string]: unknown;
-        };
-        content: {
-          "application/octet-stream": string;
-        };
-      };
-      202: components["responses"]["FileError"];
-      404: components["responses"]["NotFound"];
-    };
-  };
-  getDocumentShareView: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        documentId: components["parameters"]["DocumentId"];
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Caller-scoped Share view. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["DocumentShareViewV2"];
-        };
-      };
-      401: components["responses"]["Unauthenticated"];
-      404: components["responses"]["NotFound"];
-    };
-  };
-  createDocumentDirectCollaborator: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        documentId: components["parameters"]["DocumentId"];
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["DocumentDirectCollaboratorCreateRequest"];
-      };
-    };
-    responses: {
-      /** @description Direct collaborator source created or exactly replayed. */
-      201: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["DocumentAccessSourceV2"];
-        };
-      };
-      400: components["responses"]["BadRequest"];
-      401: components["responses"]["Unauthenticated"];
-      404: components["responses"]["NotFound"];
-      409: components["responses"]["Conflict"];
-    };
-  };
   listDocumentAgentMentionCandidates: {
     parameters: {
       query?: {
@@ -13446,68 +13926,6 @@ export interface operations {
       };
       401: components["responses"]["Unauthenticated"];
       404: components["responses"]["NotFound"];
-    };
-  };
-  updateDocumentDirectCollaborator: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        documentId: components["parameters"]["DocumentId"];
-        sourceId: components["schemas"]["Id"];
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["DocumentDirectCollaboratorUpdateRequest"];
-      };
-    };
-    responses: {
-      /** @description Direct collaborator source updated or exactly replayed. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["DocumentAccessSourceV2"];
-        };
-      };
-      400: components["responses"]["BadRequest"];
-      401: components["responses"]["Unauthenticated"];
-      404: components["responses"]["NotFound"];
-      409: components["responses"]["Conflict"];
-    };
-  };
-  revokeDocumentDirectCollaborator: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        documentId: components["parameters"]["DocumentId"];
-        sourceId: components["schemas"]["Id"];
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["DocumentDirectCollaboratorRevokeRequest"];
-      };
-    };
-    responses: {
-      /** @description Direct collaborator source revoked or exactly replayed. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["DocumentAccessSourceV2"];
-        };
-      };
-      400: components["responses"]["BadRequest"];
-      401: components["responses"]["Unauthenticated"];
-      404: components["responses"]["NotFound"];
-      409: components["responses"]["Conflict"];
     };
   };
   removeDocumentFromRoom: {

@@ -42,6 +42,7 @@ type connectionAuthority interface {
 	ListGrantedAgentToolConnectionsInTx(context.Context, pgx.Tx, string, string, string, string) ([]externalsource.AgentToolConnection, error)
 	LockGrantedAgentToolConnectionInTx(context.Context, pgx.Tx, string, string, string) (externalsource.AgentToolConnection, error)
 	SetAutoRemindersTx(context.Context, pgx.Tx, string, string, bool) error
+	ScheduleConnectionReconcile(context.Context, string, int64) error
 }
 
 type ToolProvider interface {
@@ -257,9 +258,31 @@ func (s *Service) Search(ctx context.Context, token string, input SearchInput) (
 		return nil, err
 	}
 
+	activeConnections, err := s.filterActiveConnections(ctx, connections)
+	if err != nil {
+		return nil, err
+	}
+	return s.searchTools(ctx, activeConnections, input.Query, input.Limit)
+}
+
+func (s *Service) liveConnectionStatus(ctx context.Context, connection externalsource.AgentToolConnection) (composio.ConnectionStatus, error) {
+	status, err := s.provider.GetConnectionStatusForToolkit(ctx, connection.UpstreamConnectionID, connection.ToolkitSlug)
+	if err != nil {
+		if externalsource.IsTerminalConnectionStatusError(err) {
+			s.scheduleConnectionReconcile(ctx, connection)
+		}
+		return "", err
+	}
+	if status != composio.ConnectionActive {
+		s.scheduleConnectionReconcile(ctx, connection)
+	}
+	return status, nil
+}
+
+func (s *Service) filterActiveConnections(ctx context.Context, connections []externalsource.AgentToolConnection) ([]externalsource.AgentToolConnection, error) {
 	activeConnections := make([]externalsource.AgentToolConnection, 0, len(connections))
 	for _, connection := range connections {
-		status, statusErr := s.provider.GetConnectionStatusForToolkit(ctx, connection.UpstreamConnectionID, connection.ToolkitSlug)
+		status, statusErr := s.liveConnectionStatus(ctx, connection)
 		if statusErr != nil {
 			return nil, mapToolError(&providerOperationError{phase: "connection_status", err: statusErr}, "search")
 		}
@@ -270,11 +293,27 @@ func (s *Service) Search(ctx context.Context, token string, input SearchInput) (
 	if len(activeConnections) == 0 {
 		return nil, &Error{Code: "app_not_connected", Message: "No active delegated connected app matches this search"}
 	}
-	return s.searchTools(ctx, activeConnections, input.Query, input.Limit)
+	return activeConnections, nil
+}
+
+func (s *Service) scheduleConnectionReconcile(ctx context.Context, connection externalsource.AgentToolConnection) {
+	if s == nil || s.connections == nil {
+		return
+	}
+	if err := s.connections.ScheduleConnectionReconcile(ctx, connection.ID, connection.Revision); err != nil {
+		logger := s.logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.WarnContext(ctx, "schedule external connection reconcile failed",
+			"connection_id", connection.ID,
+			"revision", connection.Revision,
+			"error", err)
+	}
 }
 
 // Execute runs one tool call, or holds a write that needs the sponsor's
-// confirmation and returns its card instead (see accessOf).
+// confirmation and returns its card instead (see classifyTool).
 func (s *Service) Execute(ctx context.Context, token string, input ExecuteInput) (Result, error) {
 	input.ConnectionID = strings.TrimSpace(input.ConnectionID)
 	input.ToolSlug = strings.TrimSpace(input.ToolSlug)
@@ -304,23 +343,43 @@ func (s *Service) execute(ctx context.Context, input ExecuteInput, authorize fun
 	if err := s.checkConnectionActive(ctx, connection); err != nil {
 		return Result{}, err
 	}
-	if _, err := s.pinnedTool(ctx, connection, input.ToolSlug, input.ToolVersion, "execute"); err != nil {
+	tool, err := s.pinnedTool(ctx, connection, input.ToolSlug, input.ToolVersion, "execute")
+	if err != nil {
 		return Result{}, err
 	}
-	access := accessOf(input.ToolSlug, input.Arguments)
-	if access == accessRead {
+	tier := classifyTool(tool, input.Arguments)
+	if tier == tierReadOnly {
 		inScope, err := s.discordReadInScope(ctx, connection, input.ToolSlug, input.Arguments)
 		if err != nil {
 			return Result{}, err
 		}
 		if !inScope {
-			access = accessConfirm
+			tier = tierConfirmStrict
 		}
 	}
-	if access == accessConfirm {
+	writePolicy := connection.WritePolicy
+	if writePolicy == "" {
+		writePolicy = externalsource.WritePolicyAuto
+	}
+	var hold, canRemember bool
+	switch tier {
+	case tierReadOnly:
+		hold = false
+	case tierDirectWrite:
+		hold = writePolicy == externalsource.WritePolicyAlwaysAsk
+	case tierWorkspaceWrite:
+		if writePolicy != externalsource.WritePolicyAlwaysAllow {
+			hold = true
+			canRemember = writePolicy == externalsource.WritePolicyAuto
+		}
+	case tierConfirmStrict:
+		hold = true
+		canRemember = false
+	}
+	if hold {
 		return s.prepareConfirmation(ctx, connection, confirmationAction{
 			ToolSlug: input.ToolSlug, ToolVersion: input.ToolVersion, Arguments: input.Arguments,
-		})
+		}, canRemember)
 	}
 	// Revalidate Agent authority immediately before admission, including the exact connection
 	// revision that was checked upstream. No network call holds database locks.

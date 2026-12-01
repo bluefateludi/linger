@@ -270,16 +270,22 @@ export class AgentWikiBackend implements LlmWikiBackend {
       });
       return result;
     } catch (error) {
+      // Model calls made outside Generation.#each (such as contextWindow) still
+      // need structured ActorAssetError mapping so offline Computers snooze.
+      const mapped =
+        !request.signal?.aborted && error instanceof ModelCallError
+          ? generationInvocationError(error)
+          : error;
       writeWikiLog(
         "llm_wiki_generation_failed",
         {
           generation_id: request.generationId,
           run_id: runId,
-          error: safeRunError(error),
+          error: safeRunError(mapped),
         },
         "ERROR",
       );
-      throw error;
+      throw mapped;
     } finally {
       if (isolatedRoot)
         await rm(isolatedRoot, { recursive: true, force: true });
@@ -2103,7 +2109,9 @@ function readPrompt(filename: string): string {
   return readFileSync(
     join(promptsRoot, "llm-wiki", "personal", filename),
     "utf8",
-  ).trim();
+  )
+    .replaceAll("\r\n", "\n")
+    .trim();
 }
 
 /** A batch checkpoint resumes only under the prompts that wrote it. */

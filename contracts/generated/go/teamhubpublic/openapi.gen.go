@@ -362,6 +362,21 @@ func (e AgentRuntimeStoppedStatusChangedEventOutcome) Valid() bool {
 	}
 }
 
+// Defines values for AgentRuntimeWorkingStatusChangedEventStage.
+const (
+	LoadingLocalModel AgentRuntimeWorkingStatusChangedEventStage = "loading_local_model"
+)
+
+// Valid indicates whether the value is a known member of the AgentRuntimeWorkingStatusChangedEventStage enum.
+func (e AgentRuntimeWorkingStatusChangedEventStage) Valid() bool {
+	switch e {
+	case LoadingLocalModel:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentRuntimeWorkingStatusChangedEventStatus.
 const (
 	AgentRuntimeWorkingStatusChangedEventStatusQueued            AgentRuntimeWorkingStatusChangedEventStatus = "queued"
@@ -473,6 +488,72 @@ func (e AnotherMePlacementBlockerReason) Valid() bool {
 	}
 }
 
+// Defines values for BrowserConnectionErrorCode.
+const (
+	BrowserConnectionErrorBrowserBusy           BrowserConnectionErrorCode = "BROWSER_BUSY"
+	BrowserConnectionErrorBrowserUnavailable    BrowserConnectionErrorCode = "BROWSER_UNAVAILABLE"
+	BrowserConnectionErrorExtensionUnavailable  BrowserConnectionErrorCode = "BROWSER_EXTENSION_UNAVAILABLE"
+	BrowserConnectionErrorFailed                BrowserConnectionErrorCode = "BROWSER_CONNECTION_FAILED"
+	BrowserConnectionErrorInvalid               BrowserConnectionErrorCode = "BROWSER_CONNECTION_INVALID"
+	BrowserConnectionErrorInvalidToken          BrowserConnectionErrorCode = "INVALID_BROWSER_TOKEN"
+	BrowserConnectionErrorLocalComputerNotFound BrowserConnectionErrorCode = "LOCAL_COMPUTER_NOT_FOUND"
+	BrowserConnectionErrorLocalComputerOffline  BrowserConnectionErrorCode = "LOCAL_COMPUTER_OFFLINE"
+	BrowserConnectionErrorTimeout               BrowserConnectionErrorCode = "BROWSER_CONNECTION_TIMEOUT"
+	BrowserConnectionErrorTokenRejected         BrowserConnectionErrorCode = "BROWSER_TOKEN_REJECTED"
+	BrowserConnectionErrorUnavailable           BrowserConnectionErrorCode = "BROWSER_CONNECTION_UNAVAILABLE"
+	BrowserConnectionErrorUnsupported           BrowserConnectionErrorCode = "BROWSER_CONNECTION_UNSUPPORTED"
+)
+
+// Valid indicates whether the value is a known member of the BrowserConnectionErrorCode enum.
+func (e BrowserConnectionErrorCode) Valid() bool {
+	switch e {
+	case BrowserConnectionErrorBrowserBusy:
+		return true
+	case BrowserConnectionErrorBrowserUnavailable:
+		return true
+	case BrowserConnectionErrorExtensionUnavailable:
+		return true
+	case BrowserConnectionErrorFailed:
+		return true
+	case BrowserConnectionErrorInvalid:
+		return true
+	case BrowserConnectionErrorInvalidToken:
+		return true
+	case BrowserConnectionErrorLocalComputerNotFound:
+		return true
+	case BrowserConnectionErrorLocalComputerOffline:
+		return true
+	case BrowserConnectionErrorTimeout:
+		return true
+	case BrowserConnectionErrorTokenRejected:
+		return true
+	case BrowserConnectionErrorUnavailable:
+		return true
+	case BrowserConnectionErrorUnsupported:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BrowserConnectionExtension.
+const (
+	BrowserConnectionExtensionLinger     BrowserConnectionExtension = "linger"
+	BrowserConnectionExtensionPlaywright BrowserConnectionExtension = "playwright"
+)
+
+// Valid indicates whether the value is a known member of the BrowserConnectionExtension enum.
+func (e BrowserConnectionExtension) Valid() bool {
+	switch e {
+	case BrowserConnectionExtensionLinger:
+		return true
+	case BrowserConnectionExtensionPlaywright:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for BrowserConnectionStatusBrowser.
 const (
 	BrowserConnectionBrowserChrome BrowserConnectionStatusBrowser = "chrome"
@@ -554,6 +635,33 @@ func (e BrowserConnectionStatusState) Valid() bool {
 	case BrowserConnectionStateTokenInvalid:
 		return true
 	case BrowserConnectionStateUnsupported:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BrowserPairingStateState.
+const (
+	BrowserPairingStateCancelled BrowserPairingStateState = "cancelled"
+	BrowserPairingStateExpired   BrowserPairingStateState = "expired"
+	BrowserPairingStateFailed    BrowserPairingStateState = "failed"
+	BrowserPairingStatePending   BrowserPairingStateState = "pending"
+	BrowserPairingStateVerifying BrowserPairingStateState = "verifying"
+)
+
+// Valid indicates whether the value is a known member of the BrowserPairingStateState enum.
+func (e BrowserPairingStateState) Valid() bool {
+	switch e {
+	case BrowserPairingStateCancelled:
+		return true
+	case BrowserPairingStateExpired:
+		return true
+	case BrowserPairingStateFailed:
+		return true
+	case BrowserPairingStatePending:
+		return true
+	case BrowserPairingStateVerifying:
 		return true
 	default:
 		return false
@@ -842,6 +950,27 @@ func (e DecisionAnswerDecision) Valid() bool {
 	case DecisionAnswerSkipped:
 		return true
 	case DecisionAnswerSubmit:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DecisionApprovalScope.
+const (
+	DecisionApprovalScopeAlways DecisionApprovalScope = "always"
+	DecisionApprovalScopeOnce   DecisionApprovalScope = "once"
+	DecisionApprovalScopeTask   DecisionApprovalScope = "task"
+)
+
+// Valid indicates whether the value is a known member of the DecisionApprovalScope enum.
+func (e DecisionApprovalScope) Valid() bool {
+	switch e {
+	case DecisionApprovalScopeAlways:
+		return true
+	case DecisionApprovalScopeOnce:
+		return true
+	case DecisionApprovalScopeTask:
 		return true
 	default:
 		return false
@@ -1364,48 +1493,6 @@ func (e DocumentCreateRequestRepresentationFormat) Valid() bool {
 	}
 }
 
-// Defines values for DocumentDirectCollaboratorCreateRequestRole.
-const (
-	DocumentDirectCollaboratorCreateRequestRoleEditor  DocumentDirectCollaboratorCreateRequestRole = "editor"
-	DocumentDirectCollaboratorCreateRequestRoleManager DocumentDirectCollaboratorCreateRequestRole = "manager"
-	DocumentDirectCollaboratorCreateRequestRoleViewer  DocumentDirectCollaboratorCreateRequestRole = "viewer"
-)
-
-// Valid indicates whether the value is a known member of the DocumentDirectCollaboratorCreateRequestRole enum.
-func (e DocumentDirectCollaboratorCreateRequestRole) Valid() bool {
-	switch e {
-	case DocumentDirectCollaboratorCreateRequestRoleEditor:
-		return true
-	case DocumentDirectCollaboratorCreateRequestRoleManager:
-		return true
-	case DocumentDirectCollaboratorCreateRequestRoleViewer:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for DocumentDirectCollaboratorUpdateRequestRole.
-const (
-	DocumentDirectCollaboratorUpdateRequestRoleEditor  DocumentDirectCollaboratorUpdateRequestRole = "editor"
-	DocumentDirectCollaboratorUpdateRequestRoleManager DocumentDirectCollaboratorUpdateRequestRole = "manager"
-	DocumentDirectCollaboratorUpdateRequestRoleViewer  DocumentDirectCollaboratorUpdateRequestRole = "viewer"
-)
-
-// Valid indicates whether the value is a known member of the DocumentDirectCollaboratorUpdateRequestRole enum.
-func (e DocumentDirectCollaboratorUpdateRequestRole) Valid() bool {
-	switch e {
-	case DocumentDirectCollaboratorUpdateRequestRoleEditor:
-		return true
-	case DocumentDirectCollaboratorUpdateRequestRoleManager:
-		return true
-	case DocumentDirectCollaboratorUpdateRequestRoleViewer:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for DocumentHistoryCheckpointStatus.
 const (
 	DocumentHistoryCheckpointStatusCompleted DocumentHistoryCheckpointStatus = "completed"
@@ -1469,24 +1556,6 @@ func (e DocumentHistoryTrigger) Valid() bool {
 	}
 }
 
-// Defines values for DocumentLinkAccessRole.
-const (
-	DocumentLinkAccessRoleEditor DocumentLinkAccessRole = "editor"
-	DocumentLinkAccessRoleViewer DocumentLinkAccessRole = "viewer"
-)
-
-// Valid indicates whether the value is a known member of the DocumentLinkAccessRole enum.
-func (e DocumentLinkAccessRole) Valid() bool {
-	switch e {
-	case DocumentLinkAccessRoleEditor:
-		return true
-	case DocumentLinkAccessRoleViewer:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for DocumentLinkScopeV2.
 const (
 	DocumentLinkScopeV2AnyoneWithLink DocumentLinkScopeV2 = "anyone_with_link"
@@ -1508,57 +1577,21 @@ func (e DocumentLinkScopeV2) Valid() bool {
 	}
 }
 
-// Defines values for DocumentLinkShareRole.
-const (
-	DocumentLinkShareRoleEditor DocumentLinkShareRole = "editor"
-	DocumentLinkShareRoleViewer DocumentLinkShareRole = "viewer"
-)
-
-// Valid indicates whether the value is a known member of the DocumentLinkShareRole enum.
-func (e DocumentLinkShareRole) Valid() bool {
-	switch e {
-	case DocumentLinkShareRoleEditor:
-		return true
-	case DocumentLinkShareRoleViewer:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for DocumentLinkShareStatus.
-const (
-	DocumentLinkShareStatusActive  DocumentLinkShareStatus = "active"
-	DocumentLinkShareStatusRevoked DocumentLinkShareStatus = "revoked"
-)
-
-// Valid indicates whether the value is a known member of the DocumentLinkShareStatus enum.
-func (e DocumentLinkShareStatus) Valid() bool {
-	switch e {
-	case DocumentLinkShareStatusActive:
-		return true
-	case DocumentLinkShareStatusRevoked:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for DocumentRoomBindingResultV1Role.
 const (
-	DocumentRoomBindingResultV1RoleEditor  DocumentRoomBindingResultV1Role = "editor"
-	DocumentRoomBindingResultV1RoleManager DocumentRoomBindingResultV1Role = "manager"
-	DocumentRoomBindingResultV1RoleViewer  DocumentRoomBindingResultV1Role = "viewer"
+	Editor  DocumentRoomBindingResultV1Role = "editor"
+	Manager DocumentRoomBindingResultV1Role = "manager"
+	Viewer  DocumentRoomBindingResultV1Role = "viewer"
 )
 
 // Valid indicates whether the value is a known member of the DocumentRoomBindingResultV1Role enum.
 func (e DocumentRoomBindingResultV1Role) Valid() bool {
 	switch e {
-	case DocumentRoomBindingResultV1RoleEditor:
+	case Editor:
 		return true
-	case DocumentRoomBindingResultV1RoleManager:
+	case Manager:
 		return true
-	case DocumentRoomBindingResultV1RoleViewer:
+	case Viewer:
 		return true
 	default:
 		return false
@@ -1628,51 +1661,6 @@ func (e DocumentSegmentPresentation) Valid() bool {
 	case DocumentSegmentPresentationCard:
 		return true
 	case DocumentSegmentPresentationInline:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for DocumentShareSourceV2CallerAccessState.
-const (
-	Inactive  DocumentShareSourceV2CallerAccessState = "inactive"
-	NotCaller DocumentShareSourceV2CallerAccessState = "not_caller"
-	Remaining DocumentShareSourceV2CallerAccessState = "remaining"
-	Winning   DocumentShareSourceV2CallerAccessState = "winning"
-)
-
-// Valid indicates whether the value is a known member of the DocumentShareSourceV2CallerAccessState enum.
-func (e DocumentShareSourceV2CallerAccessState) Valid() bool {
-	switch e {
-	case Inactive:
-		return true
-	case NotCaller:
-		return true
-	case Remaining:
-		return true
-	case Winning:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for DocumentShareSourceV2SourceGroup.
-const (
-	DocumentShareSourceV2SourceGroupContext DocumentShareSourceV2SourceGroup = "context"
-	DocumentShareSourceV2SourceGroupDirect  DocumentShareSourceV2SourceGroup = "direct"
-	DocumentShareSourceV2SourceGroupLink    DocumentShareSourceV2SourceGroup = "link"
-)
-
-// Valid indicates whether the value is a known member of the DocumentShareSourceV2SourceGroup enum.
-func (e DocumentShareSourceV2SourceGroup) Valid() bool {
-	switch e {
-	case DocumentShareSourceV2SourceGroupContext:
-		return true
-	case DocumentShareSourceV2SourceGroupDirect:
-		return true
-	case DocumentShareSourceV2SourceGroupLink:
 		return true
 	default:
 		return false
@@ -1811,6 +1799,27 @@ func (e ExternalConnectionStatus) Valid() bool {
 	case ExternalConnectionStatusRevokePending:
 		return true
 	case ExternalConnectionStatusRevoked:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ExternalConnectionWritePolicy.
+const (
+	AlwaysAllow ExternalConnectionWritePolicy = "always_allow"
+	AlwaysAsk   ExternalConnectionWritePolicy = "always_ask"
+	Auto        ExternalConnectionWritePolicy = "auto"
+)
+
+// Valid indicates whether the value is a known member of the ExternalConnectionWritePolicy enum.
+func (e ExternalConnectionWritePolicy) Valid() bool {
+	switch e {
+	case AlwaysAllow:
+		return true
+	case AlwaysAsk:
+		return true
+	case Auto:
 		return true
 	default:
 		return false
@@ -2138,6 +2147,33 @@ func (e LocalModelCapability) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelDegradationReason.
+const (
+	LocalModelDegradationReasonAboveSoftBudget  LocalModelDegradationReason = "above_soft_budget"
+	LocalModelDegradationReasonForcedOvercommit LocalModelDegradationReason = "forced_overcommit"
+	LocalModelDegradationReasonOomRetry         LocalModelDegradationReason = "oom_retry"
+	LocalModelDegradationReasonReducedContext   LocalModelDegradationReason = "reduced_context"
+	LocalModelDegradationReasonReducedSlots     LocalModelDegradationReason = "reduced_slots"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelDegradationReason enum.
+func (e LocalModelDegradationReason) Valid() bool {
+	switch e {
+	case LocalModelDegradationReasonAboveSoftBudget:
+		return true
+	case LocalModelDegradationReasonForcedOvercommit:
+		return true
+	case LocalModelDegradationReasonOomRetry:
+		return true
+	case LocalModelDegradationReasonReducedContext:
+		return true
+	case LocalModelDegradationReasonReducedSlots:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelDownloadProgressStep.
 const (
 	LocalModelDownloadStepDownload LocalModelDownloadProgressStep = "download"
@@ -2375,6 +2411,27 @@ func (e LocalModelHostPlatform) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelKvQuant.
+const (
+	LocalModelKvQuantF16 LocalModelKvQuant = "f16"
+	LocalModelKvQuantQ40 LocalModelKvQuant = "q4_0"
+	LocalModelKvQuantQ80 LocalModelKvQuant = "q8_0"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelKvQuant enum.
+func (e LocalModelKvQuant) Valid() bool {
+	switch e {
+	case LocalModelKvQuantF16:
+		return true
+	case LocalModelKvQuantQ40:
+		return true
+	case LocalModelKvQuantQ80:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelNoteCode.
 const (
 	LocalModelNoteNoRoomToLoad LocalModelNoteCode = "NO_ROOM_TO_LOAD"
@@ -2429,6 +2486,24 @@ func (e LocalModelPoolHolderKind) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelPressureWarningLevel.
+const (
+	LocalModelPressureWarningLevelHigh LocalModelPressureWarningLevel = "high"
+	LocalModelPressureWarningLevelSoft LocalModelPressureWarningLevel = "soft"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelPressureWarningLevel enum.
+func (e LocalModelPressureWarningLevel) Valid() bool {
+	switch e {
+	case LocalModelPressureWarningLevelHigh:
+		return true
+	case LocalModelPressureWarningLevelSoft:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelState.
 const (
 	LocalModelStateAbsent      LocalModelState = "absent"
@@ -2453,6 +2528,27 @@ func (e LocalModelState) Valid() bool {
 	case LocalModelStateLoaded:
 		return true
 	case LocalModelStateLoading:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelStorageFileRole.
+const (
+	LocalModelStorageFileRoleMmproj  LocalModelStorageFileRole = "mmproj"
+	LocalModelStorageFileRoleOther   LocalModelStorageFileRole = "other"
+	LocalModelStorageFileRoleWeights LocalModelStorageFileRole = "weights"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelStorageFileRole enum.
+func (e LocalModelStorageFileRole) Valid() bool {
+	switch e {
+	case LocalModelStorageFileRoleMmproj:
+		return true
+	case LocalModelStorageFileRoleOther:
+		return true
+	case LocalModelStorageFileRoleWeights:
 		return true
 	default:
 		return false
@@ -2744,6 +2840,360 @@ func (e LocalSkillScanRequestRuntimeType) Valid() bool {
 	case LocalSkillScanRequestRuntimeClaude:
 		return true
 	case LocalSkillScanRequestRuntimeCodex:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalSpeechActionAcceptedAction.
+const (
+	LocalSpeechActionAcceptedCancel    LocalSpeechActionAcceptedAction = "cancel"
+	LocalSpeechActionAcceptedConfigure LocalSpeechActionAcceptedAction = "configure"
+	LocalSpeechActionAcceptedDownload  LocalSpeechActionAcceptedAction = "download"
+	LocalSpeechActionAcceptedLoad      LocalSpeechActionAcceptedAction = "load"
+	LocalSpeechActionAcceptedRemove    LocalSpeechActionAcceptedAction = "remove"
+	LocalSpeechActionAcceptedUnload    LocalSpeechActionAcceptedAction = "unload"
+)
+
+// Valid indicates whether the value is a known member of the LocalSpeechActionAcceptedAction enum.
+func (e LocalSpeechActionAcceptedAction) Valid() bool {
+	switch e {
+	case LocalSpeechActionAcceptedCancel:
+		return true
+	case LocalSpeechActionAcceptedConfigure:
+		return true
+	case LocalSpeechActionAcceptedDownload:
+		return true
+	case LocalSpeechActionAcceptedLoad:
+		return true
+	case LocalSpeechActionAcceptedRemove:
+		return true
+	case LocalSpeechActionAcceptedUnload:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalSpeechActionRequestAction.
+const (
+	LocalSpeechActionRequestCancel    LocalSpeechActionRequestAction = "cancel"
+	LocalSpeechActionRequestConfigure LocalSpeechActionRequestAction = "configure"
+	LocalSpeechActionRequestDownload  LocalSpeechActionRequestAction = "download"
+	LocalSpeechActionRequestLoad      LocalSpeechActionRequestAction = "load"
+	LocalSpeechActionRequestRemove    LocalSpeechActionRequestAction = "remove"
+	LocalSpeechActionRequestUnload    LocalSpeechActionRequestAction = "unload"
+)
+
+// Valid indicates whether the value is a known member of the LocalSpeechActionRequestAction enum.
+func (e LocalSpeechActionRequestAction) Valid() bool {
+	switch e {
+	case LocalSpeechActionRequestCancel:
+		return true
+	case LocalSpeechActionRequestConfigure:
+		return true
+	case LocalSpeechActionRequestDownload:
+		return true
+	case LocalSpeechActionRequestLoad:
+		return true
+	case LocalSpeechActionRequestRemove:
+		return true
+	case LocalSpeechActionRequestUnload:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalSpeechDownloadProgressStep.
+const (
+	LocalSpeechDownloadStepDownload LocalSpeechDownloadProgressStep = "download"
+	LocalSpeechDownloadStepVerify   LocalSpeechDownloadProgressStep = "verify"
+)
+
+// Valid indicates whether the value is a known member of the LocalSpeechDownloadProgressStep enum.
+func (e LocalSpeechDownloadProgressStep) Valid() bool {
+	switch e {
+	case LocalSpeechDownloadStepDownload:
+		return true
+	case LocalSpeechDownloadStepVerify:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalSpeechEffectiveDevice.
+const (
+	LocalSpeechEffectiveDeviceCpu      LocalSpeechEffectiveDevice = "cpu"
+	LocalSpeechEffectiveDeviceCuda     LocalSpeechEffectiveDevice = "cuda"
+	LocalSpeechEffectiveDeviceDirectml LocalSpeechEffectiveDevice = "directml"
+	LocalSpeechEffectiveDeviceMetal    LocalSpeechEffectiveDevice = "metal"
+	LocalSpeechEffectiveDeviceVulkan   LocalSpeechEffectiveDevice = "vulkan"
+)
+
+// Valid indicates whether the value is a known member of the LocalSpeechEffectiveDevice enum.
+func (e LocalSpeechEffectiveDevice) Valid() bool {
+	switch e {
+	case LocalSpeechEffectiveDeviceCpu:
+		return true
+	case LocalSpeechEffectiveDeviceCuda:
+		return true
+	case LocalSpeechEffectiveDeviceDirectml:
+		return true
+	case LocalSpeechEffectiveDeviceMetal:
+		return true
+	case LocalSpeechEffectiveDeviceVulkan:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalSpeechEngine.
+const (
+	LocalSpeechEngineSherpaOnnx LocalSpeechEngine = "sherpa-onnx"
+	LocalSpeechEngineWhisperCpp LocalSpeechEngine = "whisper.cpp"
+)
+
+// Valid indicates whether the value is a known member of the LocalSpeechEngine enum.
+func (e LocalSpeechEngine) Valid() bool {
+	switch e {
+	case LocalSpeechEngineSherpaOnnx:
+		return true
+	case LocalSpeechEngineWhisperCpp:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalSpeechErrorCode.
+const (
+	LOCALCOMPUTEROFFLINE           LocalSpeechErrorCode = "LOCAL_COMPUTER_OFFLINE"
+	LOCALSPEECHACTIONFAILED        LocalSpeechErrorCode = "LOCAL_SPEECH_ACTION_FAILED"
+	LOCALSPEECHACTIONFORBIDDEN     LocalSpeechErrorCode = "LOCAL_SPEECH_ACTION_FORBIDDEN"
+	LOCALSPEECHACTIONUNCONFIRMED   LocalSpeechErrorCode = "LOCAL_SPEECH_ACTION_UNCONFIRMED"
+	LOCALSPEECHDISKINSUFFICIENT    LocalSpeechErrorCode = "LOCAL_SPEECH_DISK_INSUFFICIENT"
+	LOCALSPEECHINVALIDSTATE        LocalSpeechErrorCode = "LOCAL_SPEECH_INVALID_STATE"
+	LOCALSPEECHJOBRUNNING          LocalSpeechErrorCode = "LOCAL_SPEECH_JOB_RUNNING"
+	LOCALSPEECHMEMORYINSUFFICIENT  LocalSpeechErrorCode = "LOCAL_SPEECH_MEMORY_INSUFFICIENT"
+	LOCALSPEECHMODELUNKNOWN        LocalSpeechErrorCode = "LOCAL_SPEECH_MODEL_UNKNOWN"
+	LOCALSPEECHPLATFORMUNSUPPORTED LocalSpeechErrorCode = "LOCAL_SPEECH_PLATFORM_UNSUPPORTED"
+	LOCALSPEECHSERVICEUNAVAILABLE  LocalSpeechErrorCode = "LOCAL_SPEECH_SERVICE_UNAVAILABLE"
+	LOCALSPEECHUNAVAILABLE         LocalSpeechErrorCode = "LOCAL_SPEECH_UNAVAILABLE"
+)
+
+// Valid indicates whether the value is a known member of the LocalSpeechErrorCode enum.
+func (e LocalSpeechErrorCode) Valid() bool {
+	switch e {
+	case LOCALCOMPUTEROFFLINE:
+		return true
+	case LOCALSPEECHACTIONFAILED:
+		return true
+	case LOCALSPEECHACTIONFORBIDDEN:
+		return true
+	case LOCALSPEECHACTIONUNCONFIRMED:
+		return true
+	case LOCALSPEECHDISKINSUFFICIENT:
+		return true
+	case LOCALSPEECHINVALIDSTATE:
+		return true
+	case LOCALSPEECHJOBRUNNING:
+		return true
+	case LOCALSPEECHMEMORYINSUFFICIENT:
+		return true
+	case LOCALSPEECHMODELUNKNOWN:
+		return true
+	case LOCALSPEECHPLATFORMUNSUPPORTED:
+		return true
+	case LOCALSPEECHSERVICEUNAVAILABLE:
+		return true
+	case LOCALSPEECHUNAVAILABLE:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalSpeechFallbackReason.
+const (
+	LocalSpeechFallbackCpuOptimalForInt8         LocalSpeechFallbackReason = "cpu_optimal_for_int8"
+	LocalSpeechFallbackDriverUpdateRequired      LocalSpeechFallbackReason = "driver_update_required"
+	LocalSpeechFallbackGpuEngineUnavailable      LocalSpeechFallbackReason = "gpu_engine_unavailable"
+	LocalSpeechFallbackGpuInitFailed             LocalSpeechFallbackReason = "gpu_init_failed"
+	LocalSpeechFallbackGpuUnsupportedPlatform    LocalSpeechFallbackReason = "gpu_unsupported_platform"
+	LocalSpeechFallbackInsufficientUnifiedMemory LocalSpeechFallbackReason = "insufficient_unified_memory"
+	LocalSpeechFallbackInsufficientVram          LocalSpeechFallbackReason = "insufficient_vram"
+	LocalSpeechFallbackMemoryPressureCritical    LocalSpeechFallbackReason = "memory_pressure_critical"
+	LocalSpeechFallbackMemoryPressureWarn        LocalSpeechFallbackReason = "memory_pressure_warn"
+	LocalSpeechFallbackNoSupportedGpu            LocalSpeechFallbackReason = "no_supported_gpu"
+	LocalSpeechFallbackRuntimeOomFallback        LocalSpeechFallbackReason = "runtime_oom_fallback"
+	LocalSpeechFallbackVulkanUnavailable         LocalSpeechFallbackReason = "vulkan_unavailable"
+	LocalSpeechFallbackYieldedToLlm              LocalSpeechFallbackReason = "yielded_to_llm"
+)
+
+// Valid indicates whether the value is a known member of the LocalSpeechFallbackReason enum.
+func (e LocalSpeechFallbackReason) Valid() bool {
+	switch e {
+	case LocalSpeechFallbackCpuOptimalForInt8:
+		return true
+	case LocalSpeechFallbackDriverUpdateRequired:
+		return true
+	case LocalSpeechFallbackGpuEngineUnavailable:
+		return true
+	case LocalSpeechFallbackGpuInitFailed:
+		return true
+	case LocalSpeechFallbackGpuUnsupportedPlatform:
+		return true
+	case LocalSpeechFallbackInsufficientUnifiedMemory:
+		return true
+	case LocalSpeechFallbackInsufficientVram:
+		return true
+	case LocalSpeechFallbackMemoryPressureCritical:
+		return true
+	case LocalSpeechFallbackMemoryPressureWarn:
+		return true
+	case LocalSpeechFallbackNoSupportedGpu:
+		return true
+	case LocalSpeechFallbackRuntimeOomFallback:
+		return true
+	case LocalSpeechFallbackVulkanUnavailable:
+		return true
+	case LocalSpeechFallbackYieldedToLlm:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalSpeechModelState.
+const (
+	LocalSpeechModelStateAbsent      LocalSpeechModelState = "absent"
+	LocalSpeechModelStateDownloading LocalSpeechModelState = "downloading"
+	LocalSpeechModelStateFailed      LocalSpeechModelState = "failed"
+	LocalSpeechModelStateIdle        LocalSpeechModelState = "idle"
+	LocalSpeechModelStateLoaded      LocalSpeechModelState = "loaded"
+	LocalSpeechModelStateLoading     LocalSpeechModelState = "loading"
+)
+
+// Valid indicates whether the value is a known member of the LocalSpeechModelState enum.
+func (e LocalSpeechModelState) Valid() bool {
+	switch e {
+	case LocalSpeechModelStateAbsent:
+		return true
+	case LocalSpeechModelStateDownloading:
+		return true
+	case LocalSpeechModelStateFailed:
+		return true
+	case LocalSpeechModelStateIdle:
+		return true
+	case LocalSpeechModelStateLoaded:
+		return true
+	case LocalSpeechModelStateLoading:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalSpeechQualityRating.
+const (
+	LocalSpeechQualityFastCjk          LocalSpeechQualityRating = "fast-cjk"
+	LocalSpeechQualityHighMultilingual LocalSpeechQualityRating = "high-multilingual"
+)
+
+// Valid indicates whether the value is a known member of the LocalSpeechQualityRating enum.
+func (e LocalSpeechQualityRating) Valid() bool {
+	switch e {
+	case LocalSpeechQualityFastCjk:
+		return true
+	case LocalSpeechQualityHighMultilingual:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalSpeechRefreshAcceptedAction.
+const (
+	LocalSpeechRefreshAcceptedRefresh LocalSpeechRefreshAcceptedAction = "refresh"
+)
+
+// Valid indicates whether the value is a known member of the LocalSpeechRefreshAcceptedAction enum.
+func (e LocalSpeechRefreshAcceptedAction) Valid() bool {
+	switch e {
+	case LocalSpeechRefreshAcceptedRefresh:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalSpeechRequestedDevice.
+const (
+	LocalSpeechRequestedDeviceCpu LocalSpeechRequestedDevice = "cpu"
+	LocalSpeechRequestedDeviceGpu LocalSpeechRequestedDevice = "gpu"
+)
+
+// Valid indicates whether the value is a known member of the LocalSpeechRequestedDevice enum.
+func (e LocalSpeechRequestedDevice) Valid() bool {
+	switch e {
+	case LocalSpeechRequestedDeviceCpu:
+		return true
+	case LocalSpeechRequestedDeviceGpu:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalSpeechRuntimeState.
+const (
+	LocalSpeechRuntimeStateError   LocalSpeechRuntimeState = "error"
+	LocalSpeechRuntimeStateLoaded  LocalSpeechRuntimeState = "loaded"
+	LocalSpeechRuntimeStateLoading LocalSpeechRuntimeState = "loading"
+	LocalSpeechRuntimeStateStandby LocalSpeechRuntimeState = "standby"
+	LocalSpeechRuntimeStateStopped LocalSpeechRuntimeState = "stopped"
+)
+
+// Valid indicates whether the value is a known member of the LocalSpeechRuntimeState enum.
+func (e LocalSpeechRuntimeState) Valid() bool {
+	switch e {
+	case LocalSpeechRuntimeStateError:
+		return true
+	case LocalSpeechRuntimeStateLoaded:
+		return true
+	case LocalSpeechRuntimeStateLoading:
+		return true
+	case LocalSpeechRuntimeStateStandby:
+		return true
+	case LocalSpeechRuntimeStateStopped:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalSpeechViewUnavailableReasonCode.
+const (
+	LocalSpeechViewNotReported       LocalSpeechViewUnavailableReasonCode = "NOT_REPORTED"
+	LocalSpeechViewSpeechUnsupported LocalSpeechViewUnavailableReasonCode = "SPEECH_UNSUPPORTED"
+	LocalSpeechViewToolFailed        LocalSpeechViewUnavailableReasonCode = "TOOL_FAILED"
+	LocalSpeechViewToolNotInstalled  LocalSpeechViewUnavailableReasonCode = "TOOL_NOT_INSTALLED"
+)
+
+// Valid indicates whether the value is a known member of the LocalSpeechViewUnavailableReasonCode enum.
+func (e LocalSpeechViewUnavailableReasonCode) Valid() bool {
+	switch e {
+	case LocalSpeechViewNotReported:
+		return true
+	case LocalSpeechViewSpeechUnsupported:
+		return true
+	case LocalSpeechViewToolFailed:
+		return true
+	case LocalSpeechViewToolNotInstalled:
 		return true
 	default:
 		return false
@@ -3506,6 +3956,36 @@ func (e RoomRunStatusState) Valid() bool {
 	}
 }
 
+// Defines values for RoomRunVisibilityKind.
+const (
+	BackgroundCallback  RoomRunVisibilityKind = "background_callback"
+	BackgroundCheck     RoomRunVisibilityKind = "background_check"
+	BackgroundProactive RoomRunVisibilityKind = "background_proactive"
+	BackgroundRoutine   RoomRunVisibilityKind = "background_routine"
+	Foreground          RoomRunVisibilityKind = "foreground"
+	Starting            RoomRunVisibilityKind = "starting"
+)
+
+// Valid indicates whether the value is a known member of the RoomRunVisibilityKind enum.
+func (e RoomRunVisibilityKind) Valid() bool {
+	switch e {
+	case BackgroundCallback:
+		return true
+	case BackgroundCheck:
+		return true
+	case BackgroundProactive:
+		return true
+	case BackgroundRoutine:
+		return true
+	case Foreground:
+		return true
+	case Starting:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for RoomSnapshotPayloadKind.
 const (
 	RoomCreated RoomSnapshotPayloadKind = "room.created"
@@ -3689,24 +4169,6 @@ func (e SearchKeyDecisionViewReason) Valid() bool {
 	case SearchKeyDecisionViewReasonMissing:
 		return true
 	case SearchKeyDecisionViewReasonRejected:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for SetDocumentLinkShareRole.
-const (
-	Editor SetDocumentLinkShareRole = "editor"
-	Viewer SetDocumentLinkShareRole = "viewer"
-)
-
-// Valid indicates whether the value is a known member of the SetDocumentLinkShareRole enum.
-func (e SetDocumentLinkShareRole) Valid() bool {
-	switch e {
-	case Editor:
-		return true
-	case Viewer:
 		return true
 	default:
 		return false
@@ -4130,6 +4592,27 @@ func (e VoiceEventKind) Valid() bool {
 	}
 }
 
+// Defines values for VoiceMediaPolicyActiveSpeechProvider.
+const (
+	VoiceMediaActiveSpeechProviderCloud VoiceMediaPolicyActiveSpeechProvider = "cloud"
+	VoiceMediaActiveSpeechProviderLocal VoiceMediaPolicyActiveSpeechProvider = "local"
+	VoiceMediaActiveSpeechProviderNone  VoiceMediaPolicyActiveSpeechProvider = "none"
+)
+
+// Valid indicates whether the value is a known member of the VoiceMediaPolicyActiveSpeechProvider enum.
+func (e VoiceMediaPolicyActiveSpeechProvider) Valid() bool {
+	switch e {
+	case VoiceMediaActiveSpeechProviderCloud:
+		return true
+	case VoiceMediaActiveSpeechProviderLocal:
+		return true
+	case VoiceMediaActiveSpeechProviderNone:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for VoiceProvider.
 const (
 	Soniox VoiceProvider = "soniox"
@@ -4247,6 +4730,27 @@ func (e VoiceSessionStatus) Valid() bool {
 	case Provisioning:
 		return true
 	case Reconnecting:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for VoiceSpeechProvider.
+const (
+	VoiceSpeechProviderAuto  VoiceSpeechProvider = "auto"
+	VoiceSpeechProviderCloud VoiceSpeechProvider = "cloud"
+	VoiceSpeechProviderLocal VoiceSpeechProvider = "local"
+)
+
+// Valid indicates whether the value is a known member of the VoiceSpeechProvider enum.
+func (e VoiceSpeechProvider) Valid() bool {
+	switch e {
+	case VoiceSpeechProviderAuto:
+		return true
+	case VoiceSpeechProviderCloud:
+		return true
+	case VoiceSpeechProviderLocal:
 		return true
 	default:
 		return false
@@ -4648,22 +5152,22 @@ func (e WorkItemPriority) Valid() bool {
 
 // Defines values for WorkItemResolution.
 const (
-	Completed  WorkItemResolution = "completed"
-	Duplicate  WorkItemResolution = "duplicate"
-	Failed     WorkItemResolution = "failed"
-	NotPlanned WorkItemResolution = "not_planned"
+	WorkItemResolutionCompleted  WorkItemResolution = "completed"
+	WorkItemResolutionDuplicate  WorkItemResolution = "duplicate"
+	WorkItemResolutionFailed     WorkItemResolution = "failed"
+	WorkItemResolutionNotPlanned WorkItemResolution = "not_planned"
 )
 
 // Valid indicates whether the value is a known member of the WorkItemResolution enum.
 func (e WorkItemResolution) Valid() bool {
 	switch e {
-	case Completed:
+	case WorkItemResolutionCompleted:
 		return true
-	case Duplicate:
+	case WorkItemResolutionDuplicate:
 		return true
-	case Failed:
+	case WorkItemResolutionFailed:
 		return true
-	case NotPlanned:
+	case WorkItemResolutionNotPlanned:
 		return true
 	default:
 		return false
@@ -5098,12 +5602,20 @@ type AgentRuntimeStoppedStatusChangedEventOutcome string
 
 // AgentRuntimeWorkingStatusChangedEvent defines model for AgentRuntimeWorkingStatusChangedEvent.
 type AgentRuntimeWorkingStatusChangedEvent struct {
+	// QueueAhead Optional count of active or queued runs ahead when status is queued.
+	QueueAhead *int32 `json:"queue_ahead,omitempty"`
+
+	// Stage Optional structured stage for queued status (for example loading_local_model while a standby local model loads before the Runtime starts). Clients branch on stage, never title prose.
+	Stage  *AgentRuntimeWorkingStatusChangedEventStage `json:"stage,omitempty"`
 	Status AgentRuntimeWorkingStatusChangedEventStatus `json:"status"`
 
 	// Title Optional public queue label for queued, or the full provider-visible reasoning summary title for thinking. Omit for working and waiting_background; raw reasoning is never allowed.
 	Title *string `json:"title,omitempty"`
 	Type  string  `json:"type"`
 }
+
+// AgentRuntimeWorkingStatusChangedEventStage Optional structured stage for queued status (for example loading_local_model while a standby local model loads before the Runtime starts). Clients branch on stage, never title prose.
+type AgentRuntimeWorkingStatusChangedEventStage string
 
 // AgentRuntimeWorkingStatusChangedEventStatus defines model for AgentRuntimeWorkingStatusChangedEvent.Status.
 type AgentRuntimeWorkingStatusChangedEventStatus string
@@ -5275,15 +5787,48 @@ type BrowserConnectionDecisionView struct {
 	ComputerId string `json:"computer_id"`
 }
 
-// BrowserConnectionStatus The browser that browser tools of this owner's Agents drive on one Local Computer. It never contains the Playwright Extension token.
+// BrowserConnectionError The common error body with error.code narrowed to BrowserConnectionErrorCode.
+type BrowserConnectionError struct {
+	// Code error.code returned when forwarding a browser connection action (including skipping a browser_connection decision card) to a Local Computer fails. LOCAL_COMPUTER_NOT_FOUND (404): the Computer is not found for this owner. BROWSER_CONNECTION_UNSUPPORTED (409): the Computer must be upgraded before browser connection management works. BROWSER_CONNECTION_FAILED (502): the Computer could not complete or save the browser preference; known Computer failure codes (BROWSER_TOKEN_REJECTED, BROWSER_EXTENSION_UNAVAILABLE, BROWSER_UNAVAILABLE, BROWSER_BUSY, BROWSER_CONNECTION_INVALID, INVALID_BROWSER_TOKEN) are also returned with 502. LOCAL_COMPUTER_OFFLINE, BROWSER_CONNECTION_TIMEOUT, and BROWSER_CONNECTION_UNAVAILABLE are returned with 503.
+	Code    BrowserConnectionErrorCode `json:"code"`
+	Details *[]ErrorDetail             `json:"details,omitempty"`
+
+	// Message Human-readable summary safe to display; clients branch on code, not message.
+	Message   string `json:"message"`
+	RequestId string `json:"request_id"`
+	Retryable *bool  `json:"retryable,omitempty"`
+}
+
+// BrowserConnectionErrorCode error.code returned when forwarding a browser connection action (including skipping a browser_connection decision card) to a Local Computer fails. LOCAL_COMPUTER_NOT_FOUND (404): the Computer is not found for this owner. BROWSER_CONNECTION_UNSUPPORTED (409): the Computer must be upgraded before browser connection management works. BROWSER_CONNECTION_FAILED (502): the Computer could not complete or save the browser preference; known Computer failure codes (BROWSER_TOKEN_REJECTED, BROWSER_EXTENSION_UNAVAILABLE, BROWSER_UNAVAILABLE, BROWSER_BUSY, BROWSER_CONNECTION_INVALID, INVALID_BROWSER_TOKEN) are also returned with 502. LOCAL_COMPUTER_OFFLINE, BROWSER_CONNECTION_TIMEOUT, and BROWSER_CONNECTION_UNAVAILABLE are returned with 503.
+type BrowserConnectionErrorCode string
+
+// BrowserConnectionErrorResponse defines model for BrowserConnectionErrorResponse.
+type BrowserConnectionErrorResponse struct {
+	// Error The common error body with error.code narrowed to BrowserConnectionErrorCode.
+	Error BrowserConnectionError `json:"error"`
+}
+
+// BrowserConnectionExtension Which browser extension backs this user Chrome connection.
+type BrowserConnectionExtension string
+
+// BrowserConnectionStatus The browser that browser tools of this owner's Agents drive on one Local Computer. It never contains any extension credential.
 type BrowserConnectionStatus struct {
 	Browser *BrowserConnectionStatusBrowser `json:"browser,omitempty"`
 
 	// ConfiguredAt UTC timestamp in RFC 3339 format with an explicit offset.
-	ConfiguredAt *Timestamp                      `json:"configured_at,omitempty"`
-	Message      *string                         `json:"message,omitempty"`
-	Mode         BrowserConnectionStatusMode     `json:"mode"`
-	Platform     BrowserConnectionStatusPlatform `json:"platform"`
+	ConfiguredAt *Timestamp `json:"configured_at,omitempty"`
+
+	// Extension Which browser extension backs this user Chrome connection.
+	Extension          *BrowserConnectionExtension `json:"extension,omitempty"`
+	ExtensionInstalled *bool                       `json:"extension_installed,omitempty"`
+	FileAccessAllowed  *bool                       `json:"file_access_allowed,omitempty"`
+	Message            *string                     `json:"message,omitempty"`
+	Mode               BrowserConnectionStatusMode `json:"mode"`
+
+	// Pairing Status of an in-flight asynchronous Chrome extension pairing request.
+	Pairing          *BrowserPairingState            `json:"pairing,omitempty"`
+	PairingSupported *bool                           `json:"pairing_supported,omitempty"`
+	Platform         BrowserConnectionStatusPlatform `json:"platform"`
 
 	// Profile A Chrome profile directory name inside the user's Chrome data directory.
 	Profile *BrowserProfile              `json:"profile,omitempty"`
@@ -5304,6 +5849,27 @@ type BrowserConnectionStatusPlatform string
 
 // BrowserConnectionStatusState defines model for BrowserConnectionStatus.State.
 type BrowserConnectionStatusState string
+
+// BrowserPairingStartRequest Optional Chrome profile hint when starting asynchronous extension pairing.
+type BrowserPairingStartRequest struct {
+	// Profile A Chrome profile directory name inside the user's Chrome data directory.
+	Profile *BrowserProfile `json:"profile,omitempty"`
+}
+
+// BrowserPairingState Status of an in-flight asynchronous Chrome extension pairing request.
+type BrowserPairingState struct {
+	Code      *string `json:"code,omitempty"`
+	ErrorCode *string `json:"error_code,omitempty"`
+
+	// ExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ExpiresAt *Timestamp               `json:"expires_at,omitempty"`
+	Message   *string                  `json:"message,omitempty"`
+	RequestId *string                  `json:"request_id,omitempty"`
+	State     BrowserPairingStateState `json:"state"`
+}
+
+// BrowserPairingStateState defines model for BrowserPairingState.State.
+type BrowserPairingStateState string
 
 // BrowserProfile A Chrome profile directory name inside the user's Chrome data directory.
 type BrowserProfile = string
@@ -5542,6 +6108,9 @@ type ConnectorWriteDecisionView struct {
 	// App Connected application key, such as gmail or slack.
 	App string `json:"app"`
 
+	// CanRemember Whether approving this write may also remember "Always allow" for non-destructive workspace writes on this connection.
+	CanRemember *bool `json:"can_remember,omitempty"`
+
 	// Fields Target and key values of a change, in display order.
 	Fields *[]ConnectorConfirmationField `json:"fields,omitempty"`
 
@@ -5617,6 +6186,9 @@ type DecisionAnswer struct {
 	// Answers Map of question id to the Human's answer; only with submit.
 	Answers *map[string]DecisionAnswerValue `json:"answers,omitempty"`
 
+	// ApprovalScope Scope of a runtime_permission approval: once (single retry), task (for the current Context lifetime), or always (persistent per-app grant on the Local Computer).
+	ApprovalScope *DecisionApprovalScope `json:"approval_scope,omitempty"`
+
 	// AttachmentUploadIds Message attachment uploads a profile_setup_sources "done" answer attaches to the Human's message; same rules as message creation.
 	AttachmentUploadIds *[]AttachmentUploadToken `json:"attachment_upload_ids,omitempty"`
 
@@ -5629,14 +6201,17 @@ type DecisionAnswer struct {
 	// ConnectionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	ConnectionId *Id `json:"connection_id,omitempty"`
 
-	// Decision approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps; done or skipped for profile_setup_sources.
+	// Decision approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny, skipped, or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps; done or skipped for profile_setup_sources.
 	Decision DecisionAnswerDecision `json:"decision"`
 
 	// Links Absolute http(s) URLs a profile_setup_sources "done" answer shares; trimmed and deduplicated by TeamHub.
 	Links *[]string `json:"links,omitempty"`
+
+	// Remember Whether a connector_write approval also saved "always_allow" for future non-destructive writes on this connection.
+	Remember *bool `json:"remember,omitempty"`
 }
 
-// DecisionAnswerDecision approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps; done or skipped for profile_setup_sources.
+// DecisionAnswerDecision approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny, skipped, or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps; done or skipped for profile_setup_sources.
 type DecisionAnswerDecision string
 
 // DecisionAnswerValue A radio or checkbox answer names option ids. Any other value is the Human's own written answer, which every option question accepts, so a checkbox answer holds up to 20 options and one written answer.
@@ -5649,6 +6224,9 @@ type DecisionAnswerValue0 = string
 
 // DecisionAnswerValue1 defines model for .
 type DecisionAnswerValue1 = []string
+
+// DecisionApprovalScope Scope of a runtime_permission approval: once (single retry), task (for the current Context lifetime), or always (persistent per-app grant on the Local Computer).
+type DecisionApprovalScope string
 
 // DecisionKind profile_setup_apps and profile_setup_sources are the AnotherMe setup cards; only TeamHub opens them, never an Agent.
 type DecisionKind string
@@ -5672,8 +6250,11 @@ type DecisionQuestionOption struct {
 
 // DecisionRequest The answer the card's kind takes, with the fields DecisionAnswer describes for it.
 type DecisionRequest struct {
-	Answers             *map[string]DecisionAnswerValue `json:"answers,omitempty"`
-	AttachmentUploadIds *[]AttachmentUploadToken        `json:"attachment_upload_ids,omitempty"`
+	Answers *map[string]DecisionAnswerValue `json:"answers,omitempty"`
+
+	// ApprovalScope Scope of a runtime_permission approval: once (single retry), task (for the current Context lifetime), or always (persistent per-app grant on the Local Computer).
+	ApprovalScope       *DecisionApprovalScope   `json:"approval_scope,omitempty"`
+	AttachmentUploadIds *[]AttachmentUploadToken `json:"attachment_upload_ids,omitempty"`
 
 	// Comment A reason with deny (required for room_creation), or a note with submit.
 	Comment *string `json:"comment,omitempty"`
@@ -5683,6 +6264,9 @@ type DecisionRequest struct {
 	Decision        DecisionRequestDecision `json:"decision"`
 	ExpectedVersion int64                   `json:"expected_version"`
 	Links           *[]string               `json:"links,omitempty"`
+
+	// Remember Save "always_allow" for non-destructive writes on this connection; only valid with approve on a connector_write card with can_remember=true.
+	Remember *bool `json:"remember,omitempty"`
 }
 
 // DecisionRequestDecision defines model for DecisionRequest.Decision.
@@ -5750,7 +6334,7 @@ type DecisionRequestedMessageCard struct {
 	// SearchKey The view of a search_key decision: the web search backend the card shows. origin is requested when the Agent's command named it, and suggested when the command named none and nothing was usable, so TeamHub picked the first backend in its order that still needs a key. reason says why: no key is saved (missing), the provider refused the saved one (rejected), or the keyless You.com searches are used up (free_limit). The Human may add a key for any other backend instead; saving any web search key answers the card configured with that backend.
 	SearchKey *SearchKeyDecisionView `json:"search_key,omitempty"`
 
-	// Status For connector_write and agent_change, approved and executing mean TeamHub is running the approved request, and unknown means a run stopped midway and may have taken effect; TeamHub does not run it again. A question or AnotherMe setup card ends answered. An approved runtime_permission lets the Agent retry that one call until expires_at, and ends consumed once it does. An approved connection_auth is authorizing until the OAuth it started completes (succeeded), fails, or expires. A provider_key ends answered when someone saves a Composio key, denied when its Human declines. A browser_connection ends answered when its owner connects, denied when they decline. A room_creation ends succeeded with its Room created, or denied. A computer_permission ends answered once every permission it asks for is granted, denied when its owner declines. A search_key ends answered when someone saves any web search key, denied when its Human declines.
+	// Status For connector_write and agent_change, approved and executing mean TeamHub is running the approved request, and unknown means a run stopped midway and may have taken effect; TeamHub does not run it again. A question or AnotherMe setup card ends answered. An approved runtime_permission lets the Agent retry that one call until expires_at, and ends consumed once it does. An approved connection_auth is authorizing until the OAuth it started completes (succeeded), fails, or expires. A provider_key ends answered when someone saves a Composio key, denied when its Human declines. A browser_connection ends answered when its owner connects or skips to the built-in browser, denied when they decline. A room_creation ends succeeded with its Room created, or denied. A computer_permission ends answered once every permission it asks for is granted, denied when its owner declines. A search_key ends answered when someone saves any web search key, denied when its Human declines.
 	Status DecisionStatus `json:"status"`
 
 	// Title What the card asks; a question card's prompt.
@@ -5758,7 +6342,7 @@ type DecisionRequestedMessageCard struct {
 	Version int64  `json:"version"`
 }
 
-// DecisionStatus For connector_write and agent_change, approved and executing mean TeamHub is running the approved request, and unknown means a run stopped midway and may have taken effect; TeamHub does not run it again. A question or AnotherMe setup card ends answered. An approved runtime_permission lets the Agent retry that one call until expires_at, and ends consumed once it does. An approved connection_auth is authorizing until the OAuth it started completes (succeeded), fails, or expires. A provider_key ends answered when someone saves a Composio key, denied when its Human declines. A browser_connection ends answered when its owner connects, denied when they decline. A room_creation ends succeeded with its Room created, or denied. A computer_permission ends answered once every permission it asks for is granted, denied when its owner declines. A search_key ends answered when someone saves any web search key, denied when its Human declines.
+// DecisionStatus For connector_write and agent_change, approved and executing mean TeamHub is running the approved request, and unknown means a run stopped midway and may have taken effect; TeamHub does not run it again. A question or AnotherMe setup card ends answered. An approved runtime_permission lets the Agent retry that one call until expires_at, and ends consumed once it does. An approved connection_auth is authorizing until the OAuth it started completes (succeeded), fails, or expires. A provider_key ends answered when someone saves a Composio key, denied when its Human declines. A browser_connection ends answered when its owner connects or skips to the built-in browser, denied when they decline. A room_creation ends succeeded with its Room created, or denied. A computer_permission ends answered once every permission it asks for is granted, denied when its owner declines. A search_key ends answered when someone saves any web search key, denied when its Human declines.
 type DecisionStatus string
 
 // DirectRoomOpenRequest defines model for DirectRoomOpenRequest.
@@ -6204,31 +6788,6 @@ type DocumentCreateRequest struct {
 // DocumentCreateRequestRepresentationFormat User-facing representation for the native BlockNote Draft. Defaults to markdown.
 type DocumentCreateRequestRepresentationFormat string
 
-// DocumentDirectCollaboratorCreateRequest defines model for DocumentDirectCollaboratorCreateRequest.
-type DocumentDirectCollaboratorCreateRequest struct {
-	Role DocumentDirectCollaboratorCreateRequestRole `json:"role"`
-
-	// TargetActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	TargetActorId Id `json:"target_actor_id"`
-}
-
-// DocumentDirectCollaboratorCreateRequestRole defines model for DocumentDirectCollaboratorCreateRequest.Role.
-type DocumentDirectCollaboratorCreateRequestRole string
-
-// DocumentDirectCollaboratorRevokeRequest defines model for DocumentDirectCollaboratorRevokeRequest.
-type DocumentDirectCollaboratorRevokeRequest struct {
-	ExpectedVersion int64 `json:"expected_version"`
-}
-
-// DocumentDirectCollaboratorUpdateRequest defines model for DocumentDirectCollaboratorUpdateRequest.
-type DocumentDirectCollaboratorUpdateRequest struct {
-	ExpectedVersion int64                                       `json:"expected_version"`
-	Role            DocumentDirectCollaboratorUpdateRequestRole `json:"role"`
-}
-
-// DocumentDirectCollaboratorUpdateRequestRole defines model for DocumentDirectCollaboratorUpdateRequest.Role.
-type DocumentDirectCollaboratorUpdateRequestRole string
-
 // DocumentDraftTitleUpdateRequest defines model for DocumentDraftTitleUpdateRequest.
 type DocumentDraftTitleUpdateRequest struct {
 	Title string `json:"title"`
@@ -6246,13 +6805,6 @@ type DocumentFolderCreateRequest struct {
 
 	// ParentId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	ParentId *Id `json:"parent_id,omitempty"`
-}
-
-// DocumentGeneralAccessV1 defines model for DocumentGeneralAccessV1.
-type DocumentGeneralAccessV1 struct {
-	// CanonicalUrl Stable Product Client URL. Reading or copying it never mutates authorization state.
-	CanonicalUrl string              `json:"canonical_url"`
-	Scope        DocumentLinkScopeV2 `json:"scope"`
 }
 
 // DocumentHistoryCheckpoint defines model for DocumentHistoryCheckpoint.
@@ -6318,48 +6870,8 @@ type DocumentHistoryRestoreResultStatus string
 // DocumentHistoryTrigger defines model for DocumentHistoryTrigger.
 type DocumentHistoryTrigger string
 
-// DocumentLinkAccess defines model for DocumentLinkAccess.
-type DocumentLinkAccess struct {
-	DocumentId string                 `json:"document_id"`
-	LinkId     string                 `json:"link_id"`
-	Role       DocumentLinkAccessRole `json:"role"`
-	TenantId   string                 `json:"tenant_id"`
-	Version    int64                  `json:"version"`
-}
-
-// DocumentLinkAccessRole defines model for DocumentLinkAccess.Role.
-type DocumentLinkAccessRole string
-
 // DocumentLinkScopeV2 defines model for DocumentLinkScopeV2.
 type DocumentLinkScopeV2 string
-
-// DocumentLinkShare defines model for DocumentLinkShare.
-type DocumentLinkShare struct {
-	DocumentId string                  `json:"document_id"`
-	Id         string                  `json:"id"`
-	Role       DocumentLinkShareRole   `json:"role"`
-	Status     DocumentLinkShareStatus `json:"status"`
-
-	// Token Returned only on creation or reset. Never persisted as plaintext.
-	Token *string `json:"token,omitempty"`
-
-	// Url Public Web URL with the capability in its fragment; returned only with a new token.
-	Url     *string `json:"url,omitempty"`
-	Version int64   `json:"version"`
-}
-
-// DocumentLinkShareRole defines model for DocumentLinkShare.Role.
-type DocumentLinkShareRole string
-
-// DocumentLinkShareStatus defines model for DocumentLinkShare.Status.
-type DocumentLinkShareStatus string
-
-// DocumentManagementCapabilitiesV2 defines model for DocumentManagementCapabilitiesV2.
-type DocumentManagementCapabilitiesV2 struct {
-	CanChangeOwnership      bool `json:"can_change_ownership"`
-	CanUpdateExternalPolicy bool `json:"can_update_external_policy"`
-	CanUpdateLinkPolicy     bool `json:"can_update_link_policy"`
-}
 
 // DocumentMetadataUpdateRequest defines model for DocumentMetadataUpdateRequest.
 type DocumentMetadataUpdateRequest struct {
@@ -6503,34 +7015,6 @@ type DocumentSegment struct {
 // DocumentSegmentPresentation Optional presentation intent. inline preserves an in-text @Document reference; card presents a delivered Document with the shared Human/Agent Document card; canvas presents the card and asks clients viewing the Room live to open the Document in the side panel. Omitted values remain inline for historical compatibility.
 type DocumentSegmentPresentation string
 
-// DocumentShareSourceV2 defines model for DocumentShareSourceV2.
-type DocumentShareSourceV2 struct {
-	// CallerAccessState Explains whether this source currently determines or still contributes to the caller's effective role.
-	CallerAccessState *DocumentShareSourceV2CallerAccessState `json:"caller_access_state,omitempty"`
-	Label             string                                  `json:"label"`
-	Source            DocumentAccessSourceV2                  `json:"source"`
-
-	// SourceGroup Stable Share panel group for this provenance source.
-	SourceGroup *DocumentShareSourceV2SourceGroup `json:"source_group,omitempty"`
-	TargetActor *ActorRef                         `json:"target_actor,omitempty"`
-}
-
-// DocumentShareSourceV2CallerAccessState Explains whether this source currently determines or still contributes to the caller's effective role.
-type DocumentShareSourceV2CallerAccessState string
-
-// DocumentShareSourceV2SourceGroup Stable Share panel group for this provenance source.
-type DocumentShareSourceV2SourceGroup string
-
-// DocumentShareViewV2 defines model for DocumentShareViewV2.
-type DocumentShareViewV2 struct {
-	CallerContentRole      DocumentContentRoleV2             `json:"caller_content_role"`
-	CanManageCollaborators bool                              `json:"can_manage_collaborators"`
-	GeneralAccess          *DocumentGeneralAccessV1          `json:"general_access,omitempty"`
-	ManagementCapabilities *DocumentManagementCapabilitiesV2 `json:"management_capabilities,omitempty"`
-	SchemaVersion          int                               `json:"schema_version"`
-	Sources                []DocumentShareSourceV2           `json:"sources"`
-}
-
 // DocumentStateBytes defines model for DocumentStateBytes.
 type DocumentStateBytes = string
 
@@ -6610,13 +7094,10 @@ type DocumentVersionUploadRequest struct {
 	Content openapi_types.File `json:"content"`
 
 	// ExpectedCurrentVersionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	ExpectedCurrentVersionId Id     `json:"expected_current_version_id"`
-	Filename                 string `json:"filename"`
-
-	// LinkToken Optional editor capability; revalidated on every write and replay, without creating an Actor grant.
-	LinkToken            *string `json:"link_token,omitempty"`
-	MediaType            *string `json:"media_type,omitempty"`
-	RepresentationFormat string  `json:"representation_format"`
+	ExpectedCurrentVersionId Id      `json:"expected_current_version_id"`
+	Filename                 string  `json:"filename"`
+	MediaType                *string `json:"media_type,omitempty"`
+	RepresentationFormat     string  `json:"representation_format"`
 }
 
 // Error defines model for Error.
@@ -6744,6 +7225,9 @@ type ExternalConnectionAgentAccess struct {
 
 	// TenantId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	TenantId Id `json:"tenant_id"`
+
+	// WritePolicy Controls whether non-destructive workspace writes on this delegated connection ask on a card, run automatically, or always prompt.
+	WritePolicy ExternalConnectionWritePolicy `json:"write_policy"`
 }
 
 // ExternalConnectionAgentAccessList defines model for ExternalConnectionAgentAccessList.
@@ -6766,6 +7250,9 @@ type ExternalConnectionStatus string
 type ExternalConnectionStatusCheckRequest struct {
 	ExpectedRevision int64 `json:"expected_revision"`
 }
+
+// ExternalConnectionWritePolicy Controls whether non-destructive workspace writes on this delegated connection ask on a card, run automatically, or always prompt.
+type ExternalConnectionWritePolicy string
 
 // ExternalProviderKeyStatus Where the Composio API key comes from. The key itself is never returned.
 type ExternalProviderKeyStatus struct {
@@ -6934,6 +7421,27 @@ type LocalComputerPlatform string
 // LocalComputerStatus defines model for LocalComputer.Status.
 type LocalComputerStatus string
 
+// LocalComputerAppGrant defines model for LocalComputerAppGrant.
+type LocalComputerAppGrant struct {
+	// AgentActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	AgentActorId     Id     `json:"agent_actor_id"`
+	AgentDisplayName string `json:"agent_display_name"`
+	AppName          string `json:"app_name"`
+	BundleId         string `json:"bundle_id"`
+	ComputerId       string `json:"computer_id"`
+
+	// CreatedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	CreatedAt Timestamp `json:"created_at"`
+
+	// Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	Id Id `json:"id"`
+}
+
+// LocalComputerAppGrantList defines model for LocalComputerAppGrantList.
+type LocalComputerAppGrantList struct {
+	Items []LocalComputerAppGrant `json:"items"`
+}
+
 // LocalComputerCredentialBundle defines model for LocalComputerCredentialBundle.
 type LocalComputerCredentialBundle struct {
 	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
@@ -7038,12 +7546,21 @@ type LocalModel struct {
 	Concurrency *int `json:"concurrency,omitempty"`
 
 	// ConcurrencyProbing True while a loaded or loading local model is running its post-load max-concurrency probe before reporting loaded.
-	ConcurrencyProbing *bool                       `json:"concurrency_probing,omitempty"`
-	ContextTokens      int64                       `json:"context_tokens"`
-	Description        string                      `json:"description"`
-	Download           *LocalModelDownloadProgress `json:"download,omitempty"`
-	DownloadBytes      int64                       `json:"download_bytes"`
-	Endpoint           *LocalModelEndpoint         `json:"endpoint,omitempty"`
+	ConcurrencyProbing *bool `json:"concurrency_probing,omitempty"`
+	ContextTokens      int64 `json:"context_tokens"`
+
+	// DegradationReason Why a loaded model stepped down from its requested posture or overrode normal memory headroom.
+	DegradationReason *LocalModelDegradationReason `json:"degradation_reason,omitempty"`
+
+	// Degraded True when loaded on a lower-memory posture rung than requested or after an OOM retry.
+	Degraded      *bool                       `json:"degraded,omitempty"`
+	Description   string                      `json:"description"`
+	Download      *LocalModelDownloadProgress `json:"download,omitempty"`
+	DownloadBytes int64                       `json:"download_bytes"`
+
+	// EffectivePosture Context length, concurrent slots, and optional KV-cache quantization for a loaded or requested model posture.
+	EffectivePosture *LocalModelPosture  `json:"effective_posture,omitempty"`
+	Endpoint         *LocalModelEndpoint `json:"endpoint,omitempty"`
 
 	// Engine Inference engine family that runs this model entry. Never inferred from name or description.
 	Engine *LocalModelEngine `json:"engine,omitempty"`
@@ -7058,6 +7575,9 @@ type LocalModel struct {
 	// Fit Where the model can live, judged on total capacity so it stays stable across loads. system means localmodels can run it from RAM, slower.
 	Fit LocalModelFit `json:"fit"`
 
+	// Forced True when loaded via --force overriding normal memory headroom checks; omitted when false.
+	Forced *bool `json:"forced,omitempty"`
+
 	// HostRamBytes Additional host system RAM used alongside GPU VRAM for hybrid offload engines (such as PolyStrata); absent when all weights stay in the model's primary pool.
 	HostRamBytes *int64 `json:"host_ram_bytes,omitempty"`
 
@@ -7068,9 +7588,18 @@ type LocalModel struct {
 	License *string `json:"license,omitempty"`
 
 	// MemoryBytes Footprint when loaded at its context policy, from the localmodels estimator.
-	MemoryBytes int64           `json:"memory_bytes"`
-	Name        string          `json:"name"`
-	Note        *LocalModelNote `json:"note,omitempty"`
+	MemoryBytes int64 `json:"memory_bytes"`
+
+	// MemoryPressureWarning Present when loaded under tight memory without failing.
+	MemoryPressureWarning *LocalModelPressureWarning `json:"memory_pressure_warning,omitempty"`
+
+	// MinimumMemoryBytes Estimated footprint at the lowest elastic posture rung (floor context and 1 slot).
+	MinimumMemoryBytes *int64          `json:"minimum_memory_bytes,omitempty"`
+	Name               string          `json:"name"`
+	Note               *LocalModelNote `json:"note,omitempty"`
+
+	// OomRetries Number of automatic OOM step-down retries taken before this load succeeded; omitted when 0.
+	OomRetries *int `json:"oom_retries,omitempty"`
 
 	// Parameters Total parameter scale for display, such as 30B or 4B.
 	Parameters *string `json:"parameters,omitempty"`
@@ -7091,11 +7620,17 @@ type LocalModel struct {
 	// Recommended True on at most one model, an absent downloadable one.
 	Recommended bool `json:"recommended"`
 
+	// RequestedPosture Context length, concurrent slots, and optional KV-cache quantization for a loaded or requested model posture.
+	RequestedPosture *LocalModelPosture `json:"requested_posture,omitempty"`
+
 	// SourceUrl HTTPS model card or repository URL.
 	SourceUrl *string `json:"source_url,omitempty"`
 
 	// State absent: not on disk. idle: on disk, holding no memory. loading reserves its memory before it finishes; loaded is registered with the local gateway and Pi.
 	State LocalModelState `json:"state"`
+
+	// Storage On-disk storage location and files for a model on the Computer. Present only for non-absent models when reported by localmodels and service_features declares local_models_storage; omitted for non-owners in the public view.
+	Storage *LocalModelStorage `json:"storage,omitempty"`
 
 	// TokensPerSecond Warm speed measured at the last load; absent when unknown.
 	TokensPerSecond *float32 `json:"tokens_per_second,omitempty"`
@@ -7116,9 +7651,12 @@ type LocalModelActionAccepted struct {
 // LocalModelActionAcceptedAction defines model for LocalModelActionAccepted.Action.
 type LocalModelActionAcceptedAction string
 
-// LocalModelActionRequest A Human's action on one model. The click is the approval; there is no separate confirm step on the Computer. unload_first only with load.
+// LocalModelActionRequest A Human's action on one model. The click is the approval; there is no separate confirm step on the Computer. unload_first and force only with load.
 type LocalModelActionRequest struct {
 	Action LocalModelActionRequestAction `json:"action"`
+
+	// Force Only with load. Override the memory safety guard when the Computer allows forced loading.
+	Force *bool `json:"force,omitempty"`
 
 	// UnloadFirst Loaded models in the same pool to unload before the load starts.
 	UnloadFirst *[]LocalModelId `json:"unload_first,omitempty"`
@@ -7179,6 +7717,9 @@ type LocalModelAvailabilityReasonMemoryKind string
 // LocalModelCapability Model capability verified by localmodels on this platform.
 type LocalModelCapability string
 
+// LocalModelDegradationReason Why a loaded model stepped down from its requested posture or overrode normal memory headroom.
+type LocalModelDegradationReason string
+
 // LocalModelDownloadProgress defines model for LocalModelDownloadProgress.
 type LocalModelDownloadProgress struct {
 	BytesPerSecond *int64                         `json:"bytes_per_second,omitempty"`
@@ -7200,6 +7741,9 @@ type LocalModelEngine string
 
 // LocalModelError defines model for LocalModelError.
 type LocalModelError struct {
+	// CanForce True when the owner may override admission with Load Anyway (--force).
+	CanForce *bool `json:"can_force,omitempty"`
+
 	// Cause Why a GATEWAY_REGISTRATION_FAILED happened, when the Computer supervised the failed job. GATEWAY_HOME_NOT_PRIVATE: the local gateway's private folder at path has another owner; closing Linger and renaming that folder lets the model load.
 	Cause *LocalModelErrorCause `json:"cause,omitempty"`
 
@@ -7207,10 +7751,18 @@ type LocalModelError struct {
 	Code LocalModelErrorCode `json:"code"`
 
 	// Detail Diagnostic text for display; never matched on.
-	Detail *string `json:"detail,omitempty"`
+	Detail    *string `json:"detail,omitempty"`
+	FreeBytes *int64  `json:"free_bytes,omitempty"`
+	NeedBytes *int64  `json:"need_bytes,omitempty"`
 
 	// Path The folder the cause names, on the Computer. The public view carries it only for the Computer's owner.
 	Path *string `json:"path,omitempty"`
+
+	// Pool A place a model can live: gpu:<index>, system (RAM beside GPUs), or unified (RAM of a host without discrete GPUs).
+	Pool *LocalModelPoolId `json:"pool,omitempty"`
+
+	// ShortfallBytes Minimum additional free memory needed to load even at the lowest posture rung.
+	ShortfallBytes *int64 `json:"shortfall_bytes,omitempty"`
 }
 
 // LocalModelErrorCause Why a GATEWAY_REGISTRATION_FAILED happened, when the Computer supervised the failed job. GATEWAY_HOME_NOT_PRIVATE: the local gateway's private folder at path has another owner; closing Linger and renaming that folder lets the model load.
@@ -7243,6 +7795,12 @@ type LocalModelHost struct {
 	EngineLabel string          `json:"engine_label"`
 	Gpus        []LocalModelGpu `json:"gpus"`
 
+	// ModelsDir Absolute directory on the Computer where local model weight files are stored (<base_dir>/models). Sent only when service_features declares local_models_storage; omitted for non-owners in the public view.
+	ModelsDir *string `json:"models_dir,omitempty"`
+
+	// ModelsDirExists Whether models_dir currently exists on disk on the Computer. Sent only when service_features declares local_models_storage; omitted for non-owners in the public view.
+	ModelsDirExists *bool `json:"models_dir_exists,omitempty"`
+
 	// OsLabel Display only, such as Ubuntu 24.04.
 	OsLabel       string                 `json:"os_label"`
 	Platform      LocalModelHostPlatform `json:"platform"`
@@ -7257,6 +7815,9 @@ type LocalModelHostPlatform string
 
 // LocalModelId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
 type LocalModelId = string
+
+// LocalModelKvQuant Symmetric KV-cache quantization of a model posture; omitted when asymmetric or unknown.
+type LocalModelKvQuant string
 
 // LocalModelNote defines model for LocalModelNote.
 type LocalModelNote struct {
@@ -7305,8 +7866,68 @@ type LocalModelPoolHolderKind string
 // LocalModelPoolId A place a model can live: gpu:<index>, system (RAM beside GPUs), or unified (RAM of a host without discrete GPUs).
 type LocalModelPoolId = string
 
+// LocalModelPosture Context length, concurrent slots, and optional KV-cache quantization for a loaded or requested model posture.
+type LocalModelPosture struct {
+	ContextTokens int64 `json:"context_tokens"`
+
+	// KvCacheQuant Symmetric KV-cache quantization of a model posture; omitted when asymmetric or unknown.
+	KvCacheQuant *LocalModelKvQuant `json:"kv_cache_quant,omitempty"`
+	Slots        int                `json:"slots"`
+}
+
+// LocalModelPressureWarning Present when loaded under tight memory without failing.
+type LocalModelPressureWarning struct {
+	BudgetBytes *int64                         `json:"budget_bytes,omitempty"`
+	FreeBytes   *int64                         `json:"free_bytes,omitempty"`
+	Level       LocalModelPressureWarningLevel `json:"level"`
+
+	// Pool A place a model can live: gpu:<index>, system (RAM beside GPUs), or unified (RAM of a host without discrete GPUs).
+	Pool *LocalModelPoolId `json:"pool,omitempty"`
+}
+
+// LocalModelPressureWarningLevel defines model for LocalModelPressureWarning.Level.
+type LocalModelPressureWarningLevel string
+
 // LocalModelState absent: not on disk. idle: on disk, holding no memory. loading reserves its memory before it finishes; loaded is registered with the local gateway and Pi.
 type LocalModelState string
+
+// LocalModelStorage On-disk storage location and files for a model on the Computer. Present only for non-absent models when reported by localmodels and service_features declares local_models_storage; omitted for non-owners in the public view.
+type LocalModelStorage struct {
+	// DedicatedDir True when dir holds only this model's files rather than a shared flat folder.
+	DedicatedDir bool `json:"dedicated_dir"`
+
+	// Dir Absolute native OS directory containing primary_path.
+	Dir string `json:"dir"`
+
+	// DiskBytes Total actual bytes currently on disk across files.
+	DiskBytes int64                   `json:"disk_bytes"`
+	Files     []LocalModelStorageFile `json:"files"`
+
+	// FilesPresent True when every required file in files currently exists on disk.
+	FilesPresent bool `json:"files_present"`
+
+	// PrimaryPath Absolute native OS path to the primary weight file for this model.
+	PrimaryPath string `json:"primary_path"`
+}
+
+// LocalModelStorageFile One local weight or companion file belonging to a model on disk. Omitted for non-owners in the public view.
+type LocalModelStorageFile struct {
+	// Path Absolute native OS path to the file on the Computer.
+	Path string `json:"path"`
+
+	// Present Whether the final file currently exists on disk.
+	Present bool                      `json:"present"`
+	Role    LocalModelStorageFileRole `json:"role"`
+
+	// Shared Whether another downloaded model or deployment shares this file.
+	Shared bool `json:"shared"`
+
+	// SizeBytes Actual bytes currently on disk (or partial download bytes); 0 when missing.
+	SizeBytes int64 `json:"size_bytes"`
+}
+
+// LocalModelStorageFileRole defines model for LocalModelStorageFile.Role.
+type LocalModelStorageFileRole string
 
 // LocalModelUser An Agent whose runtime model is this model on this Computer.
 type LocalModelUser struct {
@@ -7425,6 +8046,18 @@ type LocalRuntimeDiagnosticStatus string
 // LocalRuntimeType defines model for LocalRuntimeType.
 type LocalRuntimeType string
 
+// LocalSessionRequest defines model for LocalSessionRequest.
+type LocalSessionRequest struct {
+	// Nonce 32 fresh random bytes in unpadded base64url.
+	Nonce string `json:"nonce"`
+
+	// Proof Unpadded base64url HMAC-SHA256 of the local session proof payload.
+	Proof string `json:"proof"`
+
+	// Timestamp Unix timestamp in seconds UTC when the proof was created.
+	Timestamp int64 `json:"timestamp"`
+}
+
 // LocalSkillCandidate defines model for LocalSkillCandidate.
 type LocalSkillCandidate struct {
 	// CandidateRef Opaque, case-sensitive identifier. Clients must not infer type or time from it.
@@ -7471,6 +8104,189 @@ type LocalSkillScanRequest struct {
 
 // LocalSkillScanRequestRuntimeType defines model for LocalSkillScanRequest.RuntimeType.
 type LocalSkillScanRequestRuntimeType string
+
+// LocalSpeechActionAccepted defines model for LocalSpeechActionAccepted.
+type LocalSpeechActionAccepted struct {
+	Action LocalSpeechActionAcceptedAction `json:"action"`
+
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId Id `json:"computer_id"`
+
+	// ModelId Stable localmodels speech catalog id, such as sensevoice-small or whisper-large-v3-turbo.
+	ModelId *LocalSpeechModelId `json:"model_id,omitempty"`
+}
+
+// LocalSpeechActionAcceptedAction defines model for LocalSpeechActionAccepted.Action.
+type LocalSpeechActionAcceptedAction string
+
+// LocalSpeechActionRequest A Computer owner's action on local speech models or speech runtime config.
+type LocalSpeechActionRequest struct {
+	Action            LocalSpeechActionRequestAction `json:"action"`
+	IncludeGpuEngine  *bool                          `json:"include_gpu_engine,omitempty"`
+	KeepLoadedSeconds *int                           `json:"keep_loaded_seconds,omitempty"`
+
+	// Language Speech recognition language: auto (default) or an ISO-639-1 / BCP-47 language tag such as zh, en, ja, ko, or yue.
+	Language *LocalSpeechLanguage `json:"language,omitempty"`
+
+	// ModelId Stable localmodels speech catalog id, such as sensevoice-small or whisper-large-v3-turbo.
+	ModelId *LocalSpeechModelId `json:"model_id,omitempty"`
+	UseGpu  *bool               `json:"use_gpu,omitempty"`
+}
+
+// LocalSpeechActionRequestAction defines model for LocalSpeechActionRequest.Action.
+type LocalSpeechActionRequestAction string
+
+// LocalSpeechConfig defines model for LocalSpeechConfig.
+type LocalSpeechConfig struct {
+	// KeepLoadedSeconds -1 never unloads while the sidecar runs; 0 unloads immediately after transcription; positive values set idle TTL seconds (default 900).
+	KeepLoadedSeconds int `json:"keep_loaded_seconds"`
+
+	// Language Speech recognition language: auto (default) or an ISO-639-1 / BCP-47 language tag such as zh, en, ja, ko, or yue.
+	Language LocalSpeechLanguage `json:"language"`
+
+	// ModelId Stable localmodels speech catalog id, such as sensevoice-small or whisper-large-v3-turbo.
+	ModelId *LocalSpeechModelId `json:"model_id,omitempty"`
+	UseGpu  bool                `json:"use_gpu"`
+}
+
+// LocalSpeechDownloadProgress defines model for LocalSpeechDownloadProgress.
+type LocalSpeechDownloadProgress struct {
+	BytesPerSecond int64                           `json:"bytes_per_second"`
+	Connections    *int                            `json:"connections,omitempty"`
+	DoneBytes      int64                           `json:"done_bytes"`
+	Source         *string                         `json:"source,omitempty"`
+	Step           LocalSpeechDownloadProgressStep `json:"step"`
+	TotalBytes     int64                           `json:"total_bytes"`
+}
+
+// LocalSpeechDownloadProgressStep defines model for LocalSpeechDownloadProgress.Step.
+type LocalSpeechDownloadProgressStep string
+
+// LocalSpeechEffectiveDevice defines model for LocalSpeechEffectiveDevice.
+type LocalSpeechEffectiveDevice string
+
+// LocalSpeechEngine defines model for LocalSpeechEngine.
+type LocalSpeechEngine string
+
+// LocalSpeechError defines model for LocalSpeechError.
+type LocalSpeechError struct {
+	Code      LocalSpeechErrorCode `json:"code"`
+	Details   *[]ErrorDetail       `json:"details,omitempty"`
+	Message   string               `json:"message"`
+	RequestId string               `json:"request_id"`
+	Retryable *bool                `json:"retryable,omitempty"`
+}
+
+// LocalSpeechErrorCode defines model for LocalSpeechErrorCode.
+type LocalSpeechErrorCode string
+
+// LocalSpeechErrorResponse defines model for LocalSpeechErrorResponse.
+type LocalSpeechErrorResponse struct {
+	Error LocalSpeechError `json:"error"`
+}
+
+// LocalSpeechFallbackReason defines model for LocalSpeechFallbackReason.
+type LocalSpeechFallbackReason string
+
+// LocalSpeechLanguage Speech recognition language: auto (default) or an ISO-639-1 / BCP-47 language tag such as zh, en, ja, ko, or yue.
+type LocalSpeechLanguage = string
+
+// LocalSpeechModel defines model for LocalSpeechModel.
+type LocalSpeechModel struct {
+	Active           bool                         `json:"active"`
+	CommercialNotice *string                      `json:"commercial_notice,omitempty"`
+	DiskSizeBytes    int64                        `json:"disk_size_bytes"`
+	Download         *LocalSpeechDownloadProgress `json:"download,omitempty"`
+	Engine           LocalSpeechEngine            `json:"engine"`
+	Error            *LocalSpeechModelError       `json:"error,omitempty"`
+	GpuSupported     bool                         `json:"gpu_supported"`
+
+	// Id Stable localmodels speech catalog id, such as sensevoice-small or whisper-large-v3-turbo.
+	Id                LocalSpeechModelId       `json:"id"`
+	LanguageCount     int                      `json:"language_count"`
+	Languages         []string                 `json:"languages"`
+	License           string                   `json:"license"`
+	LicenseUrl        string                   `json:"license_url"`
+	Name              string                   `json:"name"`
+	QualityRating     LocalSpeechQualityRating `json:"quality_rating"`
+	RamEstimateBytes  int64                    `json:"ram_estimate_bytes"`
+	State             LocalSpeechModelState    `json:"state"`
+	VramEstimateBytes int64                    `json:"vram_estimate_bytes"`
+}
+
+// LocalSpeechModelError defines model for LocalSpeechModelError.
+type LocalSpeechModelError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// LocalSpeechModelId Stable localmodels speech catalog id, such as sensevoice-small or whisper-large-v3-turbo.
+type LocalSpeechModelId = string
+
+// LocalSpeechModelState defines model for LocalSpeechModelState.
+type LocalSpeechModelState string
+
+// LocalSpeechQualityRating defines model for LocalSpeechQualityRating.
+type LocalSpeechQualityRating string
+
+// LocalSpeechRefreshAccepted defines model for LocalSpeechRefreshAccepted.
+type LocalSpeechRefreshAccepted struct {
+	Action LocalSpeechRefreshAcceptedAction `json:"action"`
+
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId Id `json:"computer_id"`
+}
+
+// LocalSpeechRefreshAcceptedAction defines model for LocalSpeechRefreshAccepted.Action.
+type LocalSpeechRefreshAcceptedAction string
+
+// LocalSpeechRequestedDevice defines model for LocalSpeechRequestedDevice.
+type LocalSpeechRequestedDevice string
+
+// LocalSpeechRuntime defines model for LocalSpeechRuntime.
+type LocalSpeechRuntime struct {
+	// ActiveModel Stable localmodels speech catalog id, such as sensevoice-small or whisper-large-v3-turbo.
+	ActiveModel          *LocalSpeechModelId         `json:"active_model,omitempty"`
+	ActiveSessions       int                         `json:"active_sessions"`
+	EffectiveDevice      *LocalSpeechEffectiveDevice `json:"effective_device,omitempty"`
+	Engine               *LocalSpeechEngine          `json:"engine,omitempty"`
+	FallbackDetail       *string                     `json:"fallback_detail,omitempty"`
+	FallbackReason       *LocalSpeechFallbackReason  `json:"fallback_reason,omitempty"`
+	IdleRemainingSeconds *int                        `json:"idle_remaining_seconds,omitempty"`
+	KeepLoadedSeconds    int                         `json:"keep_loaded_seconds"`
+	RamUsedBytes         int64                       `json:"ram_used_bytes"`
+	RequestedDevice      LocalSpeechRequestedDevice  `json:"requested_device"`
+	Running              bool                        `json:"running"`
+	State                LocalSpeechRuntimeState     `json:"state"`
+	VramUsedBytes        int64                       `json:"vram_used_bytes"`
+}
+
+// LocalSpeechRuntimeState defines model for LocalSpeechRuntimeState.
+type LocalSpeechRuntimeState string
+
+// LocalSpeechView One Computer's local speech status as last reported. Tenant members who can see the Computer may read; only its owner may act.
+type LocalSpeechView struct {
+	Available bool                `json:"available"`
+	Computer  LocalModelsComputer `json:"computer"`
+	Config    *LocalSpeechConfig  `json:"config,omitempty"`
+	Models    []LocalSpeechModel  `json:"models"`
+
+	// ObservedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ObservedAt    *Timestamp                        `json:"observed_at,omitempty"`
+	Reason        *LocalSpeechViewUnavailableReason `json:"reason,omitempty"`
+	Runtime       *LocalSpeechRuntime               `json:"runtime,omitempty"`
+	ToolVersion   *string                           `json:"tool_version,omitempty"`
+	ViewerIsOwner bool                              `json:"viewer_is_owner"`
+}
+
+// LocalSpeechViewUnavailableReason defines model for LocalSpeechViewUnavailableReason.
+type LocalSpeechViewUnavailableReason struct {
+	Code   LocalSpeechViewUnavailableReasonCode `json:"code"`
+	Detail *string                              `json:"detail,omitempty"`
+}
+
+// LocalSpeechViewUnavailableReasonCode defines model for LocalSpeechViewUnavailableReason.Code.
+type LocalSpeechViewUnavailableReasonCode string
 
 // LoginRequest defines model for LoginRequest.
 type LoginRequest struct {
@@ -8325,16 +9141,6 @@ type ReferenceSegment struct {
 // ReferenceSegmentTargetType user references a Human Actor; agent references an Agent Actor.
 type ReferenceSegmentTargetType string
 
-// ResolveDocumentLinkShare defines model for ResolveDocumentLinkShare.
-type ResolveDocumentLinkShare struct {
-	Token string `json:"token"`
-}
-
-// RevokeDocumentLinkShare defines model for RevokeDocumentLinkShare.
-type RevokeDocumentLinkShare struct {
-	ExpectedVersion int64 `json:"expected_version"`
-}
-
 // Room A member-scoped collaboration space. Current Room members can read the complete Room history, including data committed before they joined. Non-members and callers from another Tenant receive the same not-found response even if they know the Room ID.
 type Room struct {
 	// CreatedAt UTC timestamp in RFC 3339 format with an explicit offset.
@@ -8737,6 +9543,12 @@ type RoomRunStatus struct {
 	// EventOrdinal Ordinal of the Run's last committed Runtime presentation event; 0 before the first. It only grows, so clients use it to deduplicate and to fetch newer events.
 	EventOrdinal int64 `json:"event_ordinal"`
 
+	// QueueAhead Optional count of active or queued runs ahead of a starting Run waiting to run.
+	QueueAhead *int32 `json:"queue_ahead,omitempty"`
+
+	// Queued True while the active Run is still queued and has not started running yet; omitted once running or terminal.
+	Queued *bool `json:"queued,omitempty"`
+
 	// Replied The active Run's latest output is the Agent's final reply and nothing it must still answer or do came after it, while its native turn may still be ending. Clients show the Agent as no longer working; the Room list leaves the Run out the same way.
 	Replied bool `json:"replied"`
 
@@ -8754,6 +9566,12 @@ type RoomRunStatus struct {
 
 	// UpdatedAt UTC timestamp in RFC 3339 format with an explicit offset.
 	UpdatedAt Timestamp `json:"updated_at"`
+
+	// VisibilityKind Presentation classification for a Room Run status dock: foreground for active human chat or human-steered work, starting while queued or cold-starting before provider readiness, and background_* for quiet special wakes.
+	VisibilityKind *RoomRunVisibilityKind `json:"visibility_kind,omitempty"`
+
+	// VisibilityTitle Optional context label for background visibility kinds, such as the Task title for a background_callback Run.
+	VisibilityTitle *string `json:"visibility_title,omitempty"`
 }
 
 // RoomRunStatusAgentRef defines model for RoomRunStatusAgentRef.
@@ -8775,6 +9593,9 @@ type RoomRunStatusList struct {
 
 // RoomRunStatusState active while the Run is queued or running, completed once it succeeded, aborted once it failed or was canceled.
 type RoomRunStatusState string
+
+// RoomRunVisibilityKind Presentation classification for a Room Run status dock: foreground for active human chat or human-steered work, starting while queued or cold-starting before provider readiness, and background_* for quiet special wakes.
+type RoomRunVisibilityKind string
 
 // RoomSeq Monotonically increasing sequence allocated within one Room.
 type RoomSeq = int64
@@ -8914,8 +9735,19 @@ type RoutineUpdateRequest struct {
 // RoutineWeekday defines model for RoutineWeekday.
 type RoutineWeekday string
 
+// RuntimePermissionComputerApp Per-app desktop control approval metadata when a runtime_permission card grants window-scoped control of one macOS application.
+type RuntimePermissionComputerApp struct {
+	AppName     string `json:"app_name"`
+	BundleId    string `json:"bundle_id"`
+	CanRemember bool   `json:"can_remember"`
+	ComputerId  string `json:"computer_id"`
+}
+
 // RuntimePermissionDecisionView The view of a runtime_permission decision: a tool call that needs the sponsor's approval. title is built by rules from the call and host evidence, never by the judge model; tool and input are the full call.
 type RuntimePermissionDecisionView struct {
+	// ComputerApp Per-app desktop control approval metadata when a runtime_permission card grants window-scoped control of one macOS application.
+	ComputerApp *RuntimePermissionComputerApp `json:"computer_app,omitempty"`
+
 	// Input The shell command or the native tool input as JSON.
 	Input string `json:"input"`
 
@@ -9038,19 +9870,15 @@ type Session struct {
 	Identity CurrentIdentity `json:"identity"`
 }
 
-// SetDocumentLinkShare defines model for SetDocumentLinkShare.
-type SetDocumentLinkShare struct {
-	ExpectedVersion int64                    `json:"expected_version"`
-	Reset           *bool                    `json:"reset,omitempty"`
-	Role            SetDocumentLinkShareRole `json:"role"`
-}
-
-// SetDocumentLinkShareRole defines model for SetDocumentLinkShare.Role.
-type SetDocumentLinkShareRole string
-
 // SetExternalConnectionAgentAccessRequest defines model for SetExternalConnectionAgentAccessRequest.
 type SetExternalConnectionAgentAccessRequest struct {
 	Granted bool `json:"granted"`
+
+	// RequireActive When true with granted=true, requires an existing active grant and returns 409 instead of activating a missing or revoked grant.
+	RequireActive *bool `json:"require_active,omitempty"`
+
+	// WritePolicy Controls whether non-destructive workspace writes on this delegated connection ask on a card, run automatically, or always prompt.
+	WritePolicy *ExternalConnectionWritePolicy `json:"write_policy,omitempty"`
 }
 
 // SetExternalConnectionAutoRemindersRequest defines model for SetExternalConnectionAutoRemindersRequest.
@@ -9505,7 +10333,7 @@ type TenantRoomActivity struct {
 	// FailedRoomIds Room IDs whose latest visible Local Run in the last 7 days is failed and that have no running Local Run. An empty array means no visible Room has a current failed run.
 	FailedRoomIds []string `json:"failed_room_ids"`
 
-	// RunningRoomIds Room IDs with at least one running Local Run in an active Room Agent membership that has not replied (see RoomRunStatus.replied). Work in a Thread counts for its parent Room. An empty array means no visible Room is working.
+	// RunningRoomIds Room IDs with at least one visible active (queued or running) Local Run in an active Room Agent membership that has not replied (see RoomRunStatus.replied). Work in a Thread counts for its parent Room. An empty array means no visible Room is working.
 	RunningRoomIds []string `json:"running_room_ids"`
 }
 
@@ -9566,6 +10394,25 @@ type UnifiedDocumentVersionRef struct {
 	Id            Id     `json:"id"`
 	Sha256        string `json:"sha256"`
 	VersionNumber int    `json:"version_number"`
+}
+
+// UpdateVoiceSettingsRequest defines model for UpdateVoiceSettingsRequest.
+type UpdateVoiceSettingsRequest struct {
+	KeepLoadedSeconds *int `json:"keep_loaded_seconds,omitempty"`
+
+	// Language Speech recognition language: auto (default) or an ISO-639-1 / BCP-47 language tag such as zh, en, ja, ko, or yue.
+	Language *LocalSpeechLanguage `json:"language,omitempty"`
+
+	// LocalComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	LocalComputerId *Id `json:"local_computer_id,omitempty"`
+
+	// LocalModelId Stable localmodels speech catalog id, such as sensevoice-small or whisper-large-v3-turbo.
+	LocalModelId *LocalSpeechModelId `json:"local_model_id,omitempty"`
+
+	// SilenceTimeoutSeconds Seconds of silence before dictation auto-stops (0 disables auto-stop). Enforced client-side by the Web dictation client across both local and cloud transcription.
+	SilenceTimeoutSeconds *int                 `json:"silence_timeout_seconds,omitempty"`
+	SpeechProvider        *VoiceSpeechProvider `json:"speech_provider,omitempty"`
+	UseGpu                *bool                `json:"use_gpu,omitempty"`
 }
 
 // UrlPreviewFraming defines model for UrlPreviewFraming.
@@ -9759,20 +10606,35 @@ type VoiceMediaPolicy struct {
 	// ActiveRoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	ActiveRoomId *Id `json:"active_room_id,omitempty"`
 
+	// ActiveSpeechProvider Effective speech transcription backend resolved from voice settings, online local speech availability, and cloud Soniox configuration.
+	ActiveSpeechProvider *VoiceMediaPolicyActiveSpeechProvider `json:"active_speech_provider,omitempty"`
+
 	// LiveEnabled Whether this tenant may enter live voice mode.
 	LiveEnabled *bool `json:"live_enabled,omitempty"`
 
 	// LiveSupported Whether the xAI live voice provider is configured; Live does not need Soniox.
-	LiveSupported *bool                   `json:"live_supported,omitempty"`
-	SonioxKey     *VoiceProviderKeyStatus `json:"soniox_key,omitempty"`
+	LiveSupported *bool `json:"live_supported,omitempty"`
+
+	// LocalSpeechAvailable At least one owned online Local Computer reports local speech support.
+	LocalSpeechAvailable *bool `json:"local_speech_available,omitempty"`
+
+	// LocalSpeechEnabled The deployment offers local speech (LINGER_LOCAL_SPEECH=on). Clients show local speech settings, the Models Voice tab, and local setup only when true; absent means off.
+	LocalSpeechEnabled *bool `json:"local_speech_enabled,omitempty"`
+
+	// LocalSpeechReady The selected or default owned online Local Computer has a downloaded local speech model ready for transcription.
+	LocalSpeechReady *bool                   `json:"local_speech_ready,omitempty"`
+	SonioxKey        *VoiceProviderKeyStatus `json:"soniox_key,omitempty"`
 
 	// VoiceAvailable The deployment can run voice (TEAMHUB_VOICE_MEDIA=on); clients show voice entries only when true.
 	VoiceAvailable *bool `json:"voice_available,omitempty"`
 
-	// VoiceMediaSupported Soniox ASR is configured, so Recording, Pocket notes dictation and Voice Mode dictation are available.
+	// VoiceMediaSupported Speech transcription is ready (either local speech or cloud Soniox), so Recording, Pocket notes dictation and Voice Mode dictation are available.
 	VoiceMediaSupported bool                    `json:"voice_media_supported"`
 	XaiKey              *VoiceProviderKeyStatus `json:"xai_key,omitempty"`
 }
+
+// VoiceMediaPolicyActiveSpeechProvider Effective speech transcription backend resolved from voice settings, online local speech availability, and cloud Soniox configuration.
+type VoiceMediaPolicyActiveSpeechProvider string
 
 // VoiceProvider defines model for VoiceProvider.
 type VoiceProvider string
@@ -9862,6 +10724,32 @@ type VoiceSessionPurpose string
 
 // VoiceSessionStatus defines model for VoiceSessionStatus.
 type VoiceSessionStatus string
+
+// VoiceSettings defines model for VoiceSettings.
+type VoiceSettings struct {
+	// KeepLoadedSeconds -1 never unloads while sidecar runs; 0 unloads immediately; positive values set idle TTL in seconds (default 900).
+	KeepLoadedSeconds int `json:"keep_loaded_seconds"`
+
+	// Language Speech recognition language: auto (default) or an ISO-639-1 / BCP-47 language tag such as zh, en, ja, ko, or yue.
+	Language LocalSpeechLanguage `json:"language"`
+
+	// LocalComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	LocalComputerId *Id `json:"local_computer_id,omitempty"`
+
+	// LocalModelId Stable localmodels speech catalog id, such as sensevoice-small or whisper-large-v3-turbo.
+	LocalModelId *LocalSpeechModelId `json:"local_model_id,omitempty"`
+
+	// SilenceTimeoutSeconds Seconds of silence before dictation auto-stops (0 disables auto-stop). Enforced client-side by the Web dictation client across both local and cloud transcription.
+	SilenceTimeoutSeconds int                 `json:"silence_timeout_seconds"`
+	SpeechProvider        VoiceSpeechProvider `json:"speech_provider"`
+
+	// UpdatedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	UpdatedAt *Timestamp `json:"updated_at,omitempty"`
+	UseGpu    bool       `json:"use_gpu"`
+}
+
+// VoiceSpeechProvider defines model for VoiceSpeechProvider.
+type VoiceSpeechProvider string
 
 // VoiceTranscriptEvent defines model for VoiceTranscriptEvent.
 type VoiceTranscriptEvent struct {
@@ -10367,22 +11255,14 @@ type BadGateway = ErrorResponse
 // BadRequest defines model for BadRequest.
 type BadRequest = ErrorResponse
 
+// BrowserConnectionBadGateway defines model for BrowserConnectionBadGateway.
+type BrowserConnectionBadGateway = BrowserConnectionErrorResponse
+
+// BrowserConnectionServiceUnavailable defines model for BrowserConnectionServiceUnavailable.
+type BrowserConnectionServiceUnavailable = BrowserConnectionErrorResponse
+
 // Conflict defines model for Conflict.
 type Conflict = ErrorResponse
-
-// FileError defines model for FileError.
-type FileError struct {
-	Error struct {
-		BaseVersionId    *string `json:"base_version_id,omitempty"`
-		Code             string  `json:"code"`
-		CurrentVersionId *string `json:"current_version_id,omitempty"`
-		Details          *struct {
-			// RetryAfterSeconds Advisory delay for latest_not_ready.
-			RetryAfterSeconds int32 `json:"retry_after_seconds"`
-		} `json:"details,omitempty"`
-		Message string `json:"message"`
-	} `json:"error"`
-}
 
 // Forbidden defines model for Forbidden.
 type Forbidden = ErrorResponse
@@ -10395,6 +11275,9 @@ type InternalError = ErrorResponse
 
 // LocalModelsRefused defines model for LocalModelsRefused.
 type LocalModelsRefused = LocalModelsErrorResponse
+
+// LocalSpeechRefused defines model for LocalSpeechRefused.
+type LocalSpeechRefused = LocalSpeechErrorResponse
 
 // ModelSourceRefused defines model for ModelSourceRefused.
 type ModelSourceRefused = ModelSourceErrorResponse
@@ -10885,15 +11768,6 @@ type UpdateDocumentMetadataJSONRequestBody = DocumentMetadataUpdateRequest
 // PlanRoomDocumentAssetJSONRequestBody defines body for PlanRoomDocumentAsset for application/json ContentType.
 type PlanRoomDocumentAssetJSONRequestBody = DocumentAssetUploadRequest
 
-// CreateDocumentDirectCollaboratorJSONRequestBody defines body for CreateDocumentDirectCollaborator for application/json ContentType.
-type CreateDocumentDirectCollaboratorJSONRequestBody = DocumentDirectCollaboratorCreateRequest
-
-// UpdateDocumentDirectCollaboratorJSONRequestBody defines body for UpdateDocumentDirectCollaborator for application/json ContentType.
-type UpdateDocumentDirectCollaboratorJSONRequestBody = DocumentDirectCollaboratorUpdateRequest
-
-// RevokeDocumentDirectCollaboratorJSONRequestBody defines body for RevokeDocumentDirectCollaborator for application/json ContentType.
-type RevokeDocumentDirectCollaboratorJSONRequestBody = DocumentDirectCollaboratorRevokeRequest
-
 // CreateRoomDocumentCommentThreadJSONRequestBody defines body for CreateRoomDocumentCommentThread for application/json ContentType.
 type CreateRoomDocumentCommentThreadJSONRequestBody = DocumentCommentThreadCreateRequest
 
@@ -10902,12 +11776,6 @@ type UpdateDocumentDraftTitleJSONRequestBody = DocumentDraftTitleUpdateRequest
 
 // DuplicateDocumentJSONRequestBody defines body for DuplicateDocument for application/json ContentType.
 type DuplicateDocumentJSONRequestBody = DocumentDuplicateRequest
-
-// RevokeDocumentLinkShareJSONRequestBody defines body for RevokeDocumentLinkShare for application/json ContentType.
-type RevokeDocumentLinkShareJSONRequestBody = RevokeDocumentLinkShare
-
-// SetDocumentLinkShareJSONRequestBody defines body for SetDocumentLinkShare for application/json ContentType.
-type SetDocumentLinkShareJSONRequestBody = SetDocumentLinkShare
 
 // SendMailCanvasJSONRequestBody defines body for SendMailCanvas for application/json ContentType.
 type SendMailCanvasJSONRequestBody = SendMailCanvasRequest
@@ -10947,6 +11815,9 @@ type ExchangeLocalComputerEnrollmentJSONRequestBody = LocalComputerEnrollmentExc
 
 // ProveLocalIdentityJSONRequestBody defines body for ProveLocalIdentity for application/json ContentType.
 type ProveLocalIdentityJSONRequestBody = LocalIdentityChallenge
+
+// CreateLocalSessionJSONRequestBody defines body for CreateLocalSession for application/json ContentType.
+type CreateLocalSessionJSONRequestBody = LocalSessionRequest
 
 // UpdateRoomJSONRequestBody defines body for UpdateRoom for application/json ContentType.
 type UpdateRoomJSONRequestBody = RoomUpdateRequest
@@ -10993,12 +11864,6 @@ type CreateVoiceSessionJSONRequestBody = VoiceSessionCreateRequest
 // UpdateRoutineJSONRequestBody defines body for UpdateRoutine for application/json ContentType.
 type UpdateRoutineJSONRequestBody = RoutineUpdateRequest
 
-// DownloadSharedDocumentJSONRequestBody defines body for DownloadSharedDocument for application/json ContentType.
-type DownloadSharedDocumentJSONRequestBody = ResolveDocumentLinkShare
-
-// ResolveDocumentLinkShareJSONRequestBody defines body for ResolveDocumentLinkShare for application/json ContentType.
-type ResolveDocumentLinkShareJSONRequestBody = ResolveDocumentLinkShare
-
 // ReadRoomHistoryShareAssetJSONRequestBody defines body for ReadRoomHistoryShareAsset for application/json ContentType.
 type ReadRoomHistoryShareAssetJSONRequestBody = ReadRoomHistoryShare
 
@@ -11038,8 +11903,14 @@ type CreateLocalComputerEnrollmentJSONRequestBody = LocalComputerEnrollmentCreat
 // PutLocalComputerBrowserConnectionJSONRequestBody defines body for PutLocalComputerBrowserConnection for application/json ContentType.
 type PutLocalComputerBrowserConnectionJSONRequestBody = BrowserConnectionConfigureRequest
 
+// PostLocalComputerBrowserPairingJSONRequestBody defines body for PostLocalComputerBrowserPairing for application/json ContentType.
+type PostLocalComputerBrowserPairingJSONRequestBody = BrowserPairingStartRequest
+
 // ActOnLocalComputerModelJSONRequestBody defines body for ActOnLocalComputerModel for application/json ContentType.
 type ActOnLocalComputerModelJSONRequestBody = LocalModelActionRequest
+
+// ActOnLocalComputerSpeechJSONRequestBody defines body for ActOnLocalComputerSpeech for application/json ContentType.
+type ActOnLocalComputerSpeechJSONRequestBody = LocalSpeechActionRequest
 
 // SwitchLocalComputerModelSourceJSONRequestBody defines body for SwitchLocalComputerModelSource for application/json ContentType.
 type SwitchLocalComputerModelSourceJSONRequestBody = ModelSourceSwitchRequest
@@ -11085,6 +11956,9 @@ type UploadPersonalWikiDocumentMultipartRequestBody = DocumentUploadRequest
 
 // CreateRoomJSONRequestBody defines body for CreateRoom for application/json ContentType.
 type CreateRoomJSONRequestBody = HumanRoomCreateRequest
+
+// UpdateVoiceSettingsJSONRequestBody defines body for UpdateVoiceSettings for application/json ContentType.
+type UpdateVoiceSettingsJSONRequestBody = UpdateVoiceSettingsRequest
 
 // CreateWorkItemJSONRequestBody defines body for CreateWorkItem for application/json ContentType.
 type CreateWorkItemJSONRequestBody = WorkItemCreateRequest

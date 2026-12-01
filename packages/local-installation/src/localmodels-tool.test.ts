@@ -22,6 +22,7 @@ import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { c as archive } from "tar";
+import { tarCommand } from "./archive.js";
 import { INSTANCE_BUSY, withInstanceLock, type Instance } from "./instance.js";
 import { runProcess } from "./process.js";
 import { REGION_SCHEMA, regionFile } from "./region.js";
@@ -124,7 +125,7 @@ async function packed(f: Awaited<ReturnType<typeof fixture>>) {
   await mkdir(root);
   await rename(f.directory, path.join(root, "package"));
   const archive = path.join(f.home, "kit.tgz");
-  execFileSync("tar", ["-czf", archive, "-C", root, "package"], {
+  execFileSync(tarCommand(), ["-czf", archive, "-C", root, "package"], {
     env: { ...process.env, COPYFILE_DISABLE: "1" },
   });
   return readFile(archive);
@@ -435,7 +436,7 @@ for (const [label, add] of [
       await chmod(f.directory, 0o700);
       await add(f.directory);
       const archive = path.join(f.home, "kit.tgz");
-      execFileSync("tar", ["-czf", archive, "-C", f.directory, "."], {
+      execFileSync(tarCommand(), ["-czf", archive, "-C", f.directory, "."], {
         env: { ...process.env, COPYFILE_DISABLE: "1" },
       });
       await rm(f.directory, { recursive: true, force: true });
@@ -563,8 +564,74 @@ test("passes the resolved download region to every localmodels child", async () 
     string,
     string[],
     { env: NodeJS.ProcessEnv },
-  ][])
+  ][]) {
     expect(call[2].env.SIMPLEX_REGION).toBe("cn");
+    expect(call[2].env.SIMPLEX_REGION_FILE).toBe(regionFile(f.home));
+  }
+});
+test("passes SIMPLEX_REGION=auto and SIMPLEX_REGION_FILE on a cold home without probing npm registries", async () => {
+  const f = await fixture();
+  await rm(regionFile(f.home));
+  vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
+  vi.stubEnv("SIMPLEX_REGION", "");
+  vi.stubEnv("SIMPLEX_REGION_FILE", "/inherited/region.json");
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  const run = vi.fn(async () => ({ code: 0, stdout: "{}", stderr: "" }));
+
+  await runLocalmodels(
+    f.home,
+    ["harness", "status", "--json"],
+    {
+      env: {
+        simplex_region: "cn",
+        simplex_region_file: "/override/region.json",
+      },
+    },
+    { run },
+  );
+
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(run).toHaveBeenCalledTimes(1);
+  const env = (
+    run.mock.calls[0] as unknown as [
+      string,
+      string[],
+      { env: NodeJS.ProcessEnv },
+    ]
+  )[2].env;
+  expect(env.SIMPLEX_REGION).toBe("auto");
+  expect(env.SIMPLEX_REGION_FILE).toBe(regionFile(f.home));
+  expect(
+    Object.keys(env).filter((key) => key.toUpperCase() === "SIMPLEX_REGION"),
+  ).toEqual(["SIMPLEX_REGION"]);
+  expect(
+    Object.keys(env).filter(
+      (key) => key.toUpperCase() === "SIMPLEX_REGION_FILE",
+    ),
+  ).toEqual(["SIMPLEX_REGION_FILE"]);
+});
+test("passes forced SIMPLEX_REGION and SIMPLEX_REGION_FILE to localmodels children", async () => {
+  const f = await fixture();
+  await rm(regionFile(f.home));
+  vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
+  vi.stubEnv("SIMPLEX_REGION", "cn");
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  const run = vi.fn(async () => ({ code: 0, stdout: "{}", stderr: "" }));
+
+  await runLocalmodels(f.home, ["harness", "status", "--json"], {}, { run });
+
+  expect(fetcher).not.toHaveBeenCalled();
+  const env = (
+    run.mock.calls[0] as unknown as [
+      string,
+      string[],
+      { env: NodeJS.ProcessEnv },
+    ]
+  )[2].env;
+  expect(env.SIMPLEX_REGION).toBe("cn");
+  expect(env.SIMPLEX_REGION_FILE).toBe(regionFile(f.home));
 });
 // What `library status` prints, cut to the fields the stop reads.
 const libraryStatus = (
@@ -964,12 +1031,18 @@ test("forwards real Harness byte progress without forwarding native logs or secr
   await runLocalmodels(
     f.home,
     ["harness", "apply", "plan", "--jsonl"],
-    { onEvent },
+    { onEvent, progressName: "codex" },
     { run },
   );
   expect(onEvent).toHaveBeenCalledWith(
     expect.objectContaining({
-      progress: { completed: 4, total: 10, unit: "bytes" },
+      progress: {
+        completed: 4,
+        total: 10,
+        unit: "bytes",
+        subject: "harness",
+        name: "codex",
+      },
     }),
   );
   expect(JSON.stringify(onEvent.mock.calls)).not.toContain("hidden");
@@ -1004,7 +1077,7 @@ test("emits download:retrying stage and byte progress without a total when total
     stage: "runtime",
     state: "running",
     message: "Downloading the selected Harness (2.0 MB)…",
-    progress: { completed: 2097152, unit: "bytes" },
+    progress: { completed: 2097152, unit: "bytes", subject: "harness" },
   });
 });
 
@@ -1249,7 +1322,7 @@ test("maps source apply download stages to model gateway messages", async () => 
   ]);
   expect(onEvent).toHaveBeenCalledWith(
     expect.objectContaining({
-      progress: { completed: 4, total: 10, unit: "bytes" },
+      progress: { completed: 4, total: 10, unit: "bytes", subject: "gateway" },
     }),
   );
   expect(JSON.stringify(onEvent.mock.calls)).not.toContain("private-secret");
@@ -2301,7 +2374,7 @@ test("prefetchLocalmodelsBifrost runs isolated Python without allocating a Bifro
   expect(args.slice(0, 3)).toEqual(["-P", "-s", "-c"]);
   expect(args[3]).toContain("gateway_bifrost.plan_tools");
   expect(args[3]).toContain("harness.archive_files");
-  expect(args[3]).toContain("harness._fetch");
+  expect(args[3]).toContain("harness_core import fetch_artifact");
   expect(opts.cwd).toBe(path.join(f.directory, "modules"));
   expect(opts.env.LOCALMODELS_TOOLS_DIR).toBe(
     localmodelsToolsDirectory(f.home),
@@ -2735,7 +2808,7 @@ test.skipIf(!existsSync(pinnedDistributionFile))(
         /AttributeError|ImportError|KeyError|TypeError/,
       );
 
-      // Check 2: real harness._fetch + gateway_bifrost.plan_tools + harness.archive_files round-trip.
+      // Check 2: real fetch_artifact + gateway_bifrost.plan_tools + harness.archive_files round-trip.
       const toolsDir2 = localmodelsToolsDirectory(home2);
       const stateDir2 = localmodelsStateDirectory(home2);
       const bifrostDir2 = localmodelsBifrostDirectory(home2);
@@ -2793,6 +2866,7 @@ test.skipIf(!existsSync(pinnedDistributionFile))(
 import json, os, platform, shutil, sys
 from pathlib import Path
 from localmodels import gateway_bifrost, harness, hosts
+from localmodels.harness_core import fetch_artifact
 
 tools_dir = Path(os.path.expanduser(hosts.tools_dir()))
 artifact = json.loads(os.environ["CONTRACT_ARTIFACT_JSON"])
@@ -2800,7 +2874,7 @@ expected_archive = Path(harness.archive_files(tools_dir, artifact)[0])
 assert expected_archive == tools_dir / ".archives" / artifact["name"], (
     f"unexpected archive path: {expected_archive}"
 )
-fetched = harness._fetch(tools_dir, artifact, lambda _line: None)
+fetched = fetch_artifact(tools_dir, artifact, lambda _line: None)
 assert fetched == expected_archive, f"fetch returned {fetched} != {expected_archive}"
 assert expected_archive.is_file()
 assert harness.digest(str(expected_archive)) == artifact["sha256"]
@@ -2876,7 +2950,7 @@ print(json.dumps({
         path.join(toolsDir2, ".archives", syntheticArtifact.name),
       );
 
-      // Confirm Check 1's real harness._fetch created <bifrostName>.lock inside .archives/.
+      // Confirm Check 1's real fetch_artifact created <bifrostName>.lock inside .archives/.
       const lockStat = await stat(
         path.join(
           localmodelsToolsDirectory(home1),
@@ -2891,11 +2965,12 @@ print(json.dumps({
 import json, os
 from pathlib import Path
 from localmodels import harness, hosts
+from localmodels.harness_core import fetch_artifact
 
 tools_dir = Path(os.path.expanduser(hosts.tools_dir()))
 artifact = json.loads(os.environ["CONTRACT_ARTIFACT_JSON"])
 expected_archive = Path(harness.archive_files(tools_dir, artifact)[0])
-fetched = harness._fetch(tools_dir, artifact, lambda _line: None)
+fetched = fetch_artifact(tools_dir, artifact, lambda _line: None)
 assert fetched == expected_archive
 assert harness.digest(str(fetched)) == artifact["sha256"]
 assert not (tools_dir / "owned.json").exists()
@@ -3224,4 +3299,55 @@ test("falls through to the normal download path when the bundled kit archive is 
   expect(tool.moduleDir).toBe(
     path.join(f.home, "tools", "localmodels", source.sha256, "modules"),
   );
+});
+
+test("validateToolSource preserves optional runtimeBaselines and omits them when absent", () => {
+  const base = {
+    url: "https://example.com/kit.tgz",
+    sha256: "a".repeat(64),
+    bytes: 1234,
+    sourceCommit: "b".repeat(40),
+    manifestSha256: "c".repeat(64),
+  };
+  expect(validateToolSource(base)).not.toHaveProperty("runtimeBaselines");
+  expect(
+    validateToolSource({
+      ...base,
+      runtimeBaselines: {
+        codex: "0.166.0",
+        claude: "2.1.282",
+        pi: "1.2.0",
+      },
+    }),
+  ).toMatchObject({
+    runtimeBaselines: {
+      codex: "0.166.0",
+      claude: "2.1.282",
+      pi: "1.2.0",
+    },
+  });
+});
+
+test("cold single-pass unpack verification rejects mismatched asset checksums without promoting the kit", async () => {
+  const f = await fixture();
+  // Tamper with one file inside the kit archive while keeping tool.json's original manifest hash.
+  await writeFile(
+    path.join(f.directory, "modules", "localmodels", "__init__.py"),
+    "corrupted-payload",
+  );
+  const bytes = await packed(f);
+  const source = { ...f.source, sha256: hash(bytes), bytes: bytes.length };
+  const targetDir = path.join(f.home, "tools", "localmodels", source.sha256);
+
+  await expect(
+    ensureLocalmodelsTool(
+      f.home,
+      {},
+      {
+        source,
+        fetcher: async () => new Response(bytes),
+      },
+    ),
+  ).rejects.toThrow("Upstream tool payload checksum mismatch.");
+  expect(existsSync(targetDir)).toBe(false);
 });

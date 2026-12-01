@@ -22,6 +22,10 @@ export type TeamHubPocketNotePage = components["schemas"]["PocketNotePage"];
 export type TeamHubLocalRuntimeType = components["schemas"]["LocalRuntimeType"];
 export type TeamHubLocalComputerPage =
   components["schemas"]["LocalComputerPage"];
+export type TeamHubLocalComputerAppGrant =
+  components["schemas"]["LocalComputerAppGrant"];
+export type TeamHubLocalComputerAppGrantList =
+  components["schemas"]["LocalComputerAppGrantList"];
 export type TeamHubBrowserConnectionStatus =
   components["schemas"]["BrowserConnectionStatus"];
 export type TeamHubTenantAgent = components["schemas"]["TenantAgent"];
@@ -36,8 +40,6 @@ export type TeamHubAgentVisibilityScope =
   components["schemas"]["AgentVisibilityScope"];
 export type TeamHubSkillManifest = components["schemas"]["SkillManifest"];
 export type TeamHubDocument = components["schemas"]["Document"];
-export type TeamHubDocumentShareViewV2 =
-  components["schemas"]["DocumentShareViewV2"];
 export type TeamHubDocumentContentRole =
   components["schemas"]["DocumentContentRoleV2"];
 export type TeamHubDocumentAgentMentionCandidate =
@@ -56,7 +58,6 @@ export type TeamHubDocumentVersion = components["schemas"]["DocumentVersion"];
 export type TeamHubDocumentPreviewSession =
   components["schemas"]["DocumentPreviewSession"];
 export interface TeamHubDocumentVersionUpload {
-  linkToken?: components["schemas"]["DocumentVersionUploadRequest"]["link_token"];
   expectedCurrentVersionId: string;
   file: File;
   representationFormat: string;
@@ -70,6 +71,21 @@ export type TeamHubDocumentTreeSummary =
   components["schemas"]["DocumentTreeSummary"];
 export type TeamHubVoiceSession = components["schemas"]["VoiceSession"];
 export type TeamHubVoiceMediaPolicy = components["schemas"]["VoiceMediaPolicy"];
+export type TeamHubVoiceSettings = components["schemas"]["VoiceSettings"];
+export type TeamHubUpdateVoiceSettingsRequest =
+  components["schemas"]["UpdateVoiceSettingsRequest"];
+export type TeamHubLocalSpeechView = components["schemas"]["LocalSpeechView"];
+export type TeamHubLocalSpeechModel = components["schemas"]["LocalSpeechModel"];
+export type TeamHubLocalSpeechRuntime =
+  components["schemas"]["LocalSpeechRuntime"];
+export type TeamHubLocalSpeechActionRequest =
+  components["schemas"]["LocalSpeechActionRequest"];
+export type TeamHubLocalSpeechFallbackReason =
+  components["schemas"]["LocalSpeechFallbackReason"];
+export type TeamHubLocalSpeechEffectiveDevice =
+  components["schemas"]["LocalSpeechEffectiveDevice"];
+export type TeamHubLocalSpeechErrorCode =
+  components["schemas"]["LocalSpeechErrorCode"];
 export type TeamHubVoiceProvider = components["schemas"]["VoiceProvider"];
 export type TeamHubVoiceProviderKeyStatus =
   components["schemas"]["VoiceProviderKeyStatus"];
@@ -100,6 +116,8 @@ export type TeamHubExternalProviderKeyStatus =
   components["schemas"]["ExternalProviderKeyStatus"];
 export type TeamHubExternalConnectionList =
   components["schemas"]["ExternalConnectionList"];
+export type TeamHubExternalConnectionWritePolicy =
+  components["schemas"]["ExternalConnectionWritePolicy"];
 export type TeamHubExternalConnectionAgentAccess =
   components["schemas"]["ExternalConnectionAgentAccess"];
 export type TeamHubExternalConnectionAgentAccessList =
@@ -146,9 +164,6 @@ export type TeamHubPersonalProfileGenerationCreateInput =
   components["schemas"]["PersonalProfileGenerationCreateRequest"];
 export type TeamHubPersonalProfileGenerationSourceInput =
   components["schemas"]["PersonalProfileGenerationSourceInput"];
-export type TeamHubPersonalInsight = components["schemas"]["PersonalInsight"];
-export type TeamHubPersonalInsightList =
-  components["schemas"]["PersonalInsightList"];
 export type TeamHubCurrentIdentity = components["schemas"]["CurrentIdentity"];
 export type TeamHubErrorResponse = components["schemas"]["ErrorResponse"];
 export type TeamHubMessage = components["schemas"]["Message"];
@@ -195,6 +210,8 @@ export type TeamHubMessageSearchHit = components["schemas"]["MessageSearchHit"];
 export type TeamHubMessageThreadSummary =
   components["schemas"]["MessageThreadSummary"];
 export type TeamHubRoomRunStatus = components["schemas"]["RoomRunStatus"];
+export type TeamHubRunVisibilityKind =
+  components["schemas"]["RoomRunVisibilityKind"];
 /**
  * A Run status as the Room UI keys it: id is the Run ID, and revision is the
  * Run's last event ordinal, which only grows.
@@ -208,7 +225,11 @@ export interface TeamHubRunStatus {
   /** TeamHub's judgment that an active Run's Agent has replied and is no longer working. */
   replied: boolean;
   revision: number;
+  queued?: boolean;
   stop_reason?: string;
+  visibility_kind?: TeamHubRunVisibilityKind;
+  queue_ahead?: number;
+  visibility_title?: string;
   created_at: string;
   updated_at: string;
 }
@@ -355,6 +376,7 @@ export type TeamHubTenant = components["schemas"]["Tenant"];
 // are not referenced by a path response, so the generator emits no type.
 export type TeamHubInvalidationResource =
   | "room"
+  | "room-run-status"
   | "directory"
   | "agents"
   | "another-me"
@@ -363,7 +385,8 @@ export type TeamHubInvalidationResource =
   | "work-items"
   | "document"
   | "document-access"
-  | "local-models";
+  | "local-models"
+  | "local-speech";
 export interface TeamHubResourceInvalidation {
   id: string;
   resource: TeamHubInvalidationResource;

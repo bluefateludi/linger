@@ -49,11 +49,14 @@ the running login. A failed login carries its `reason`; a timeout stays
 `--resume` (native source with `--instance`) starts an installed instance's
 stopped services headless, reusing its saved choices; the desktop client runs it
 after a reboot and reads the outcome from the single JSON line on stdout. Cold
-resumes on the same checkout pass `resume: true` (a resume onto another
-checkout omits it and prepares the runtime in full, sequentially) so an already-installed runtime
+resumes on the same checkout pass `resume: true` so an already-installed runtime
 is reused after one status check, runtime/foundation preparation overlaps
 service startup, and inspected runtime descriptors are passed directly to
-`instanceRuntime` without a second status probe. It also restarts running
+`instanceRuntime` without a second status probe; a resume onto another checkout
+passes `reuseInstalledIfCompatible: true` (omitting `resume: true`) so an
+already-installed runtime meeting the pinned `runtimeBaselines` is reused via
+daemon probe without `harness plan/apply` while still keeping checkout
+migrations sequential after runtime checks. It also restarts running
 services when the instance's `user.env` no longer
 matches the configuration they started with, or when `--source-repo` names
 another checkout than the instance's. An instance follows a new checkout only
@@ -154,6 +157,22 @@ helper is detached: Linger quits and its log records that the models may
 still be running. The full `--stop` command reports the same failure. Windows
 uninstall aborts on that failure; replacement setup reports it and proceeds.
 A missing pinned kit has nothing to stop.
+
+The desktop setup page's headless commands run before anything is installed
+(`src/server/setup-commands.ts`), each answering in JSON lines on stdout:
+`--runtime-status` reads whether Claude Code, Codex and Pi are installed and
+signed in; `--prepare-runtime <runtime>` installs one into the home's managed
+runtimes with progress lines; `--runtime-login <codex|claude>` (with
+`--device-login` for Codex's device code) runs its sign-in against the
+runtime's own managed profile, taking a pasted code on stdin and stopping on
+SIGTERM; `--download-local-model <id:quant>` downloads the planned model into
+the model library with progress. No secret, sign-in code or password is
+printed or logged. A new installation's owner is `admin@gmail.com`
+(`DEFAULT_OWNER_EMAIL` from `@linger/local-installation/account`) with a
+generated password; an installation that has `local-account.json` keeps it. A job's optional
+`linkedRuntimes` (`codex`/`claude`, with a `codex` or `claude`
+`setupChoice`) names the subscription runtimes signed in at setup that the
+Computer also configures beside the default runtime.
 
 `--inspect` checks without migrating installations. Its optional
 `--inspect-target` selects the home whose disk and runtimes are checked;

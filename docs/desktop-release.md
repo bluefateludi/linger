@@ -69,28 +69,66 @@ whenever a packaging Dockerfile changes, with automatic fallback to local
 `docker build`), notarize and staple `Linger.app` (`Contents/CodeResources`)
 before building the DMG and then sign, notarize, and staple the DMG in a second
 Apple submission (overlapping `.app.tar.gz` creation with DMG packaging so both
-the DMG and the nested app work offline without CloudKit lookup), and upload
-each release file once as an uncompressed workflow
-artifact for 14 days (under its exact filename, such as the `.dmg`, the
-`-setup.exe`, or the Linux `.tar.gz`), so testers download the installer
-directly and `windows-smoke` / `release` consume the same artifact without
-duplicate uploads. `windows-smoke` depends only on `prepare` and `build-win32`,
-so it starts as soon as `win32-x64` finishes without waiting for `darwin-arm64`;
-it downloads `Linger-<version>-windows-x64-setup.exe` and `windows-setup.sha256`,
-verifies the Setup against `windows-setup.sha256`, and installs those bytes
-silently under a fresh standard user on `windows-2022`. It requests only
-packaged Pi preparation and checks the real Pi RPC handshake (`get_state`,
-`get_commands`) and the registered `mcp` command from the bundled managed MCP
-extension, with no `NODE_PATH` override. It starts no full Linger services,
-uses no model credentials, downloads no model weights, and does not verify the
-graphical installer, model inference, restart persistence, or uninstallation.
-`release` requires `windows-smoke` to pass, downloads every `Linger-<version>-*`
-artifact and `windows-setup.sha256`, checks the same digest before removing
-that file, writes `SHA256SUMS.txt`, and creates the GitHub Release (as a draft
-for stable tags or published prerelease for hyphenated tags; reruns upload
-files to an existing release with `--clobber`). A manual run creates a release
-only with `publish` set, and a `publish=false` run still executes
-`windows-smoke`.
+the DMG and the nested app work offline without CloudKit lookup), record
+per-target SHA-256 handoff files (`macos-arm64.sha256`, `linux-x64.sha256`, and
+`windows-setup.sha256`), and upload each release file once as an uncompressed
+workflow artifact for 14 days (under its exact filename, such as the `.dmg`,
+the `-setup.exe`, or the Linux `.tar.gz`), so testers download the installer
+directly and the smoke jobs and `release` consume the same artifact without
+duplicate uploads.
+
+Before `release` publishes anything, three deterministic, credential-free
+packaged smoke jobs verify every target (and also run on `publish=false` manual
+runs):
+
+- **`macos-smoke` (`macos-15`, needs `prepare` and `build`)**: downloads
+  `Linger-<version>-macos-arm64.app.tar.gz`,
+  `Linger-<version>-macos-arm64.dmg`, and `macos-arm64.sha256`; checks both
+  digests with `shasum -a 256 -c`; and unpacks `Linger.app` and runs
+  [`scripts/ci/posix-desktop-smoke.mjs`](../scripts/ci/posix-desktop-smoke.mjs)
+  with the packaged Node.js runtime to verify the packaged layout and binary
+  execute bits, macOS code signatures (`codesign --verify --strict` on
+  `Linger.app`, `linger-computer-daemon`, `LingerWindowShare.app`, bundled
+  `node`, and `CuaDriver.app`, plus `Contents/CodeResources`,
+  `xcrun stapler validate` on both `Linger.app` and the `.dmg`, and
+  `spctl --assess` on official `simplexai-labs/linger` publishes), live
+  packaged installer security (loopback-only origin and `lsof` TCP listener
+  audit, unauthenticated `GET /api/instances` returning `401`, cross-origin
+  `POST /api/session` refusal, one-use bootstrap token replay returning `401`),
+  bundled Pi reuse without a fresh harness download, and the real Pi RPC
+  handshake (`get_state`, `get_commands`, and registered `mcp` extension
+  command).
+- **`linux-smoke` (`ubuntu-24.04`, needs `prepare` and `build`)**: downloads
+  `Linger-<version>-linux-x64.tar.gz` and `linux-x64.sha256`; verifies the
+  digest with `sha256sum -c`; and unpacks the archive and runs
+  [`scripts/ci/posix-desktop-smoke.mjs`](../scripts/ci/posix-desktop-smoke.mjs)
+  under the packaged Node.js runtime to verify the packaged layout and binary
+  execute bits, live packaged installer security and `ss` loopback-only TCP
+  listener audit, bundled Pi reuse, and the real Pi RPC and managed MCP
+  extension handshake.
+- **`windows-smoke` (`windows-2022`, needs `prepare` and `build-win32`)**:
+  starts as soon as `win32-x64` finishes without waiting for `darwin-arm64`;
+  downloads `Linger-<version>-windows-x64-setup.exe` and
+  `windows-setup.sha256`, verifies the Setup against `windows-setup.sha256`,
+  and installs those bytes silently under a fresh standard user. It checks
+  bundled PowerShell 7.6.10, live packaged installer security (loopback-only
+  origin and `netstat.exe -ano` TCP listener audit, unauthenticated `401`,
+  cross-origin refusal, and bootstrap token replay `401`), bundled Pi reuse,
+  and the real Pi RPC handshake (`get_state`, `get_commands`, and the
+  registered `mcp` command from the bundled managed MCP extension) with no
+  `NODE_PATH` override.
+
+None of the smoke jobs starts full Linger services, uses model credentials,
+downloads model weights, or verifies the graphical installer, model inference,
+restart persistence, or uninstallation. `release` requires `macos-smoke`,
+`linux-smoke`, and `windows-smoke` to pass, downloads every
+`Linger-<version>-*` artifact plus `macos-arm64.sha256`, `linux-x64.sha256`,
+and `windows-setup.sha256`, verifies all three handoff digest files with
+`sha256sum -c` before removing them, signs the update manifest, writes
+`SHA256SUMS.txt`, and creates the GitHub Release (as a draft for stable tags or
+published prerelease for hyphenated tags; reruns upload files to an existing
+release with `--clobber`). A manual run creates a release only with `publish`
+set, and a `publish=false` run still executes all three smoke jobs.
 
 The release goes to `RELEASE_REPO`, `simplexai-labs/linger` by default:
 
@@ -200,8 +238,8 @@ free disk, default Defender, and access from Windows to the configured external
 model endpoint. Pre-stage the Setup; do not build on the test laptop. Codex CLI
 and CC Switch are not prerequisites.
 
-1. Install through the actual Setup UI and complete Quick Install in Pi mode
-   with the configured external model. Record signing/SmartScreen and setup
+1. Install through the actual Setup UI and complete setup with the BYOK source
+   (Pi) on the configured external model. Record signing/SmartScreen and setup
    independently. Confirm the Computer is online and its Pi catalog and
    workspace grant are ready.
 2. Run one unique Room journey using
@@ -292,32 +330,50 @@ with its size and SHA-256:
       "file": "Linger-0.16.36-windows-x64-setup.exe",
       "sha256": "…",
       "size": 123
+    },
+    "win32-x64-archive": {
+      "file": "Linger-0.16.36-windows-x64-portable.zip",
+      "sha256": "…",
+      "size": 123
     }
   }
 }
 ```
 
 The app downloads the package from `releases/download/desktop-v<version>/` and
-checks its size and SHA-256 while downloading. What happens next depends on
-how Linger was installed:
+checks its size and SHA-256 while downloading. The feed and the package are
+fetched with Node's own HTTP client (`update-fetch.ts`), not `fetch`: the
+undici in Electron's Node throws an uncaught assertion, shown as a crash
+dialog, when a server closes a `Connection: close` response while a slow disk
+holds the download back. A dropped connection deletes the partial file and
+fails the check, which is retried after five minutes, backing off up to an
+hour. What happens next depends on how Linger was installed:
 
-| Install                 | Update                                                                                                                                                                                                                                                                 |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| macOS `Linger.app`      | The archive is unpacked beside the app. "Restart to Update" waits for running tasks, swaps the bundle and relaunches.                                                                                                                                                  |
-| Windows setup program   | The setup program is downloaded. "Restart to Update" waits for running tasks, checks the file again, starts it with `/update /relaunch` and quits; the installer stops the services, replaces the app in the folder it was installed to and starts it (details below). |
-| Windows portable folder | No download: the tray offers "Download Linger <version>…", which opens the release page.                                                                                                                                                                               |
-| Linux                   | The same as the portable folder.                                                                                                                                                                                                                                       |
+| Install                 | Update                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| macOS `Linger.app`      | The archive is unpacked beside the app. "Restart to Update" waits for running tasks, swaps the bundle and relaunches.                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Windows setup program   | When `win32-x64-archive` is present in the manifest, the portable zip is unpacked in the background beside the install folder and its runtime assets are pre-staged before announcing ready; "Restart to Update" waits for running tasks, launches a copied `apply-windows-update` helper outside the install folder, and quits (keeping warm local services running) so the helper swaps the folders atomically and relaunches `Linger.exe`. Older clients and manifests without `win32-x64-archive` fall back to `win32-x64` (`setup.exe` with `/update /relaunch`, details below). |
+| Windows portable folder | No download: the tray offers "Download Linger <version>…", which opens the release page.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Linux                   | The same as the portable folder.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
-On Windows, `/update` runs the setup program in passive mode: it shows only its
-progress page, titled "Updating Linger to <version>...", and needs no click.
-It closes by itself when the files are in place, and `/relaunch` starts the new
-Linger. If a file stays locked, the same "Linger is running ... Retry" question
-as in a normal install appears, and Retry stops Linger's services again. After
-Cancel, or a file the setup could not write, the setup says Linger was not
-updated: if it had not replaced any file yet it starts the earlier Linger,
-which offers the update again; otherwise it names the setup program to run
-again. The install stays per user without administrator rights. `/S` still
-installs with no window at all, for scripted installs.
+On Windows, `manifest.json` keeps `win32-x64` pointing at `setup.exe` for
+backward compatibility with earlier installed releases while adding
+`win32-x64-archive` pointing at `Linger-<version>-windows-x64-portable.zip`.
+The background archive swap helper preserves `Uninstall Linger.exe` and
+`resources\stops-services`, retries directory renames across transient locks,
+rolls back automatically and relaunches the previous version if promotion
+fails, updates `DisplayVersion` in the per-user uninstall key when
+`InstallLocation` matches, and writes diagnostics to `<userData>/logs`.
+When falling back to `setup.exe`, `/update` runs the setup program in passive
+mode: it shows only its progress page, titled "Updating Linger to <version>...",
+and needs no click. It closes by itself when the files are in place, and
+`/relaunch` starts the new Linger. If a file stays locked, the same "Linger is
+running ... Retry" question as in a normal install appears, and Retry stops
+Linger's services again. After Cancel, or a file the setup could not write, the
+setup says Linger was not updated: if it had not replaced any file yet it starts
+the earlier Linger, which offers the update again; otherwise it names the setup
+program to run again. The install stays per user without administrator rights.
+`/S` still installs with no window at all, for scripted installs.
 
 A system notification announces each new version once, and the tray shows the
 state; after a failure "Try Updating Again" checks at once. The account menu
@@ -528,7 +584,7 @@ file and build. For one release:
    (`LINGER_SOURCE_ARCHIVE_FILE`, or the URL and SHA256, plus the target's
    `LINGER_SOURCE_DEPENDENCIES_URL` and SHA256) set, then package (`packaging/mac/package.py
 --arch arm64` for macOS, `packaging/linux/package.py` for Linux).
-5. Check the package on a clean computer: Quick Install with the default
+5. Check the package on a clean computer: Install with the recommended
    source ends on "Linger is ready" and Open Linger shows the local server,
    signed in, with this computer connected.
 

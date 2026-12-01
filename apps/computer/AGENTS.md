@@ -22,6 +22,24 @@
   the downloaded model a Run names, never downloads a model, and never
   unloads another one to make room. Fit, placement and recommendation come
   from `localmodels`.
+- When `runner.welcome`'s `service_features` includes `local_voice_asr` (the
+  Agent Service names it only while `LINGER_LOCAL_SPEECH` is on), it
+  runs the parallel `localmodels speech` catalog and sidecar bridge
+  (`internal/localmodels/speech.go`, `internal/daemon/local_speech.go`):
+  reporting sanitized `runner.local_speech` snapshots (never sending `base_url`
+  or `key_file` over the wire), handling `execute:local_speech_action`, and
+  relaying `execute:local_asr_transcribe` to the local loopback speech sidecar.
+  A download or load is answered once the kit prints its first line; one that
+  misses the answer deadline keeps running and is still supervised, so its
+  progress snapshots are published.
+  A runtime in state `error` has its detail (the kit's `runtime.error`, else a
+  generic `RUNTIME_ERROR`) copied onto the active or configured model's
+  `error` without changing that model's state, and the first sidecar
+  transcription failure of a streak (start failure or 5xx) and the next
+  success each publish a fresh snapshot, so Settings shows the failure within
+  seconds. If the installed `localmodels` build does not yet support `speech`, it
+  reports `available: false` (`SPEECH_UNSUPPORTED`) without affecting LLM
+  `local_models`.
 
 ## Structure
 
@@ -58,9 +76,26 @@
   on the Desktop bundled Node (or `Linger.exe` with `ELECTRON_RUN_AS_NODE=1`,
   falling back to `LINGER_NODE` or `node` on `PATH` from source) inside a
   kill-on-close Job Object without routing arguments through `cmd.exe`. The
-  Daemon's Windows-only `platform` subcommand serves the Windows installer
-  helper (owner-only files, process identity, owned-process cleanup); nothing
-  else calls it.
+  Daemon's Windows-only `platform` subcommand (including persistent NDJSON
+  `platform --worker` mode) serves the Windows installer helper (owner-only
+  files, `validate-private-path`, `process-snapshot`, process identity, and
+  owned-process cleanup); its Windows-only `apply-windows-update <config-json>`
+  subcommand (`internal/platform/winupdate`) serves Desktop background
+  self-updates by moving its cwd to the config file's folder (Windows
+  refuses to rename a directory that is any process's cwd), waiting for the
+  exiting Desktop PID, preserving
+  `Uninstall Linger.exe` and `resources\stops-services`, swapping `installDir`
+  atomically with bounded retries and rollback, updating HKCU `DisplayVersion`
+  when `InstallLocation` matches, removing the empty `.Linger-update-*`
+  wrapper, and relaunching `Linger.exe` detached with that same folder as
+  its cwd; nothing else calls either.
+- Chrome invokes `linger-computer-daemon native-messaging` (or the sibling
+  `linger-computer native-messaging` launcher) as the Native Messaging host
+  `com.heylinger.computer`. Each running Daemon registers its control socket
+  and computer identity under `~/.linger/browser-native-hosts/` (using
+  `USERPROFILE` on Windows) and writes Chrome's `NativeMessagingHosts`
+  manifest (and HKCU registry key on Windows) so multiple local Daemons share
+  one Native Messaging host registration.
 - `scripts/` builds the development bundle, and `tests/` holds the Vitest
   checks of the bundle tools and the Runner Gateway wire against the Go
   Daemon. Do not add a second Runtime detector, Runtime executor, Gateway
@@ -126,6 +161,28 @@
   `not_configured`.
 - Do not commit runtime state, PID files, sockets, logs, credentials, or build
   output.
+- On macOS, Computer Use enforces window-only per-app approval (`once`, `task`,
+  or `always` scopes resolved by TeamHub; protected system privacy apps in
+  `permission.ProtectedMacAppBundleIDs` are always denied). `localtools`
+  resolves every app-targeted tool call, batch (`run_actions`), and script
+  (`run_script`) to its macOS bundle ID (`internal/linger/localtools/cua_app_target.go`),
+  fails closed on mixed-app or unresolved targets, and enforces an in-script
+  allowlist in `cua_script.go`. Isolated anti-bot browser profiles share the
+  virtual bundle ID `com.heylinger.isolated-antibot-browser` (kept in sync with
+  `apps/teamhub/internal/permissionreview/card.go`), while everyday Chrome stays
+  scoped to `com.google.Chrome` unless an isolated profile `Directory` is
+  configured.
+- Active macOS Computer Use windows are registered with the bundled
+  `LingerWindowShare.app` helper (`apps/desktop/packaging/mac/linger-window-share.swift`),
+  supervised by `internal/linger/localtools/window_share_darwin.go` to hold
+  native ScreenCaptureKit per-window capture streams (displaying macOS's
+  system menu bar screen-sharing indicator with no custom border overlay) and
+  report active apps and stop commands to the Desktop purple tray indicator
+  (`apps/desktop/src/main/tray.ts`, `tray-icon.ts`, `tray-menu.ts`).
+- The bundled sculpted purple `cua-driver` cursor theme lives at
+  `apps/computer/assets/cursor-themes/com.heylinger.cursor.purple.cua-theme`
+  and is deterministically regenerated via
+  `python3 apps/computer/scripts/build-linger-cursor-theme.py --cua-driver <path-to-cua-driver>`.
 
 ## Release Versioning
 

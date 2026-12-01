@@ -300,6 +300,8 @@ interface LocalRunExecution {
   hadPriorProgress: boolean;
   run: AgentRun | null;
   runtimeStatus: RuntimeStatusSession | null;
+  runtimeStatusOpening: Promise<RuntimeStatusSession | null> | null;
+  preStartStatusActive: boolean;
   runtimeStatusEvents: Promise<void> | null;
   removeAbortListener: (() => void) | undefined;
   upstreamCanceled: boolean;
@@ -372,6 +374,10 @@ export class RunLoop {
   /** Runs this process requeued because their start definitely did not
    * happen; their next attempt is not a resumption. */
   readonly #unstartedRequeues = new Set<string>();
+  readonly #openedRuntimeStatusSessions = new Map<
+    string,
+    Promise<RuntimeStatusSession | null>
+  >();
   #terminalRecoveryStop = new AbortController();
   #capacityWait = new AbortController();
   #retiredPreparationFailure: { readonly error: unknown } | undefined;
@@ -1020,6 +1026,8 @@ export class RunLoop {
       hadPriorProgress: false,
       run: null,
       runtimeStatus: null,
+      runtimeStatusOpening: null,
+      preStartStatusActive: false,
       runtimeStatusEvents: null,
       removeAbortListener: undefined,
       upstreamCanceled: false,
@@ -1033,6 +1041,9 @@ export class RunLoop {
     } catch (error) {
       await this.#failExecution(execution, error);
     } finally {
+      if (!this.#unstartedRequeues.has(runId)) {
+        this.#openedRuntimeStatusSessions.delete(runId);
+      }
       intent.resolveProviderReady(null);
       intent.resolveActivation(null);
       execution.removeAbortListener?.();
@@ -1147,8 +1158,38 @@ export class RunLoop {
     replyDelivery: ReplyDelivery,
   ): Promise<void> {
     const { controller, runId, attemptCount } = execution;
+    let providerReady = false;
+    let latestQueueAhead: number | undefined;
+    const openStatusPromise =
+      execution.runtimeStatus !== null
+        ? Promise.resolve(execution.runtimeStatus)
+        : (execution.runtimeStatusOpening ??= this.#openRuntimeStatus(
+            runId,
+            execution.provenance,
+            execution.runContext.executionEpoch,
+            { initialStatus: { type: "status.changed", status: "queued" } },
+          ).then((session) => {
+            execution.runtimeStatus = session;
+            return session;
+          }));
+
     const providerStartAt = performance.now();
-    const run = await this.#startProviderRun(execution, input);
+    const run = await this.#startProviderRun(execution, input, (queueAhead) => {
+      if (providerReady || queueAhead === latestQueueAhead) return;
+      latestQueueAhead = queueAhead;
+      void openStatusPromise.then(async (session) => {
+        if (!session || providerReady || latestQueueAhead !== queueAhead)
+          return;
+        try {
+          await session.publish([
+            { type: "status.changed", status: "queued", queueAhead },
+          ]);
+        } catch {
+          // Queue position updates while waiting are advisory.
+        }
+      });
+    });
+    providerReady = true;
     execution.run = run;
     const providerReadyAt = performance.now();
     this.#logProviderReady(execution, run, providerStartAt, providerReadyAt);
@@ -1161,11 +1202,38 @@ export class RunLoop {
     this.#firstSessionRun = false;
     this.#previousSession = undefined;
 
-    execution.runtimeStatus ??= await this.#openRuntimeStatus(
-      runId,
-      execution.provenance,
-      execution.runContext.executionEpoch,
-    );
+    execution.runtimeStatus ??= await openStatusPromise;
+    execution.runtimeStatusOpening = null;
+    const hadPreStartStatus = execution.preStartStatusActive;
+    execution.preStartStatusActive = false;
+    if (execution.runtimeStatus === null) {
+      execution.runtimeStatus = await this.#openRuntimeStatus(
+        runId,
+        execution.provenance,
+        execution.runContext.executionEpoch,
+      );
+    } else if (execution.runtimeStatus?.markReady) {
+      void Promise.resolve(execution.runtimeStatus.markReady()).catch(
+        (error: unknown) => {
+          this.#logger.log("warn", "runtime_status.ready_failed", {
+            runId,
+            error,
+          });
+        },
+      );
+    } else if (hadPreStartStatus && execution.runtimeStatus) {
+      try {
+        await execution.runtimeStatus.publish([
+          { type: "status.changed", status: "working" },
+        ]);
+      } catch (error) {
+        this.#logger.log("warn", "runtime_status.event_offer_failed", {
+          runId,
+          eventTypes: ["status.changed"],
+          error,
+        });
+      }
+    }
     controller.signal.throwIfAborted();
 
     execution.runtimeStatusEvents = this.#consumeRuntimeStatusEvents(
@@ -1273,6 +1341,7 @@ export class RunLoop {
   async #startProviderRun(
     execution: LocalRunExecution,
     input: AgentInput,
+    onQueueWait?: (queueAhead: number) => void,
   ): Promise<AgentRun> {
     const { controller } = execution;
     const admissionWaitStartedAt = Date.now();
@@ -1289,6 +1358,10 @@ export class RunLoop {
           runKind: execution.kind,
           priority: execution.intent.priority,
           preemptSignal: execution.intent.preemption.signal,
+          onPreStartStatus: (event) => {
+            void this.#publishPreStartStatus(execution, event);
+          },
+          ...(onQueueWait ? { onQueueWait } : {}),
           ...(this.#onRunBeforeStop
             ? {
                 onStopHook: async (event, signal) => {
@@ -1704,6 +1777,10 @@ export class RunLoop {
     }
     // Opening the Run status lets TeamHub persist and show the failure
     // even when the Run failed before its stream was opened.
+    if (execution.runtimeStatusOpening) {
+      execution.runtimeStatus ??= await execution.runtimeStatusOpening;
+      execution.runtimeStatusOpening = null;
+    }
     if (execution.runtimeStatus === null) {
       await this.#openRuntimeStatus(
         runId,
@@ -1782,28 +1859,79 @@ export class RunLoop {
     );
   }
 
+  async #publishPreStartStatus(
+    execution: LocalRunExecution,
+    event: Extract<RunEvent, { readonly type: "status.changed" }>,
+  ): Promise<void> {
+    execution.preStartStatusActive = true;
+    try {
+      if (execution.runtimeStatus) {
+        await execution.runtimeStatus.publish([event]);
+        return;
+      }
+      if (execution.runtimeStatusOpening) {
+        const session = await execution.runtimeStatusOpening;
+        if (session) {
+          execution.runtimeStatus ??= session;
+          await session.publish([event]);
+        }
+        return;
+      }
+      const opening = this.#openRuntimeStatus(
+        execution.runId,
+        execution.provenance,
+        execution.runContext.executionEpoch,
+        { initialStatus: event },
+      );
+      execution.runtimeStatusOpening = opening;
+      execution.runtimeStatus = await opening;
+    } catch (error) {
+      this.#logger.log("warn", "runtime_status.event_offer_failed", {
+        runId: execution.runId,
+        eventTypes: [event.type],
+        error,
+      });
+    }
+  }
+
   async #openRuntimeStatus(
     runId: string,
     provenance: Omit<ToolRunContext, "runId">,
     epoch: ProviderRunContext["executionEpoch"],
+    options?: {
+      readonly initialStatus?: Extract<
+        RuntimeStatusUpdate,
+        { readonly type: "status.changed" }
+      >;
+    },
   ): Promise<RuntimeStatusSession | null> {
     if (!this.#runtimeStatusPublisher || !this.#executionContextRef || !epoch) {
       return null;
     }
-    try {
-      return await this.#runtimeStatusPublisher.open({
+    const existing = this.#openedRuntimeStatusSessions.get(runId);
+    if (existing) {
+      return existing;
+    }
+    const opening = this.#runtimeStatusPublisher
+      .open({
         executionId: runId,
         ref: this.#executionContextRef,
         epoch,
         sourceInboxIds: provenance.sourceInboxIds,
+        ...(options?.initialStatus === undefined
+          ? {}
+          : { initialStatus: options.initialStatus }),
+      })
+      .catch((error: unknown) => {
+        this.#openedRuntimeStatusSessions.delete(runId);
+        this.#logger.log("warn", "runtime_status.open_failed", {
+          runId,
+          error,
+        });
+        return null;
       });
-    } catch (error) {
-      this.#logger.log("warn", "runtime_status.open_failed", {
-        runId,
-        error,
-      });
-      return null;
-    }
+    this.#openedRuntimeStatusSessions.set(runId, opening);
+    return opening;
   }
 
   // A Runtime status update is advisory: it drives the Room activity indicator

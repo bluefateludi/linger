@@ -1,10 +1,9 @@
 import { Cancel01Icon, LinkSquare02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/ui/icon";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useState } from "react";
+import { useReducer } from "react";
 
 import { Button } from "@/components/ui/button";
-import { fieldControlClassName } from "@/components/ui/field";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Select, SelectItem } from "@/components/ui/select";
@@ -20,21 +19,62 @@ import { localComputersQueryOptions } from "../local-computer-queries";
 import {
   browserConnectionQueryKey,
   browserConnectionQueryOptions,
-  configureBrowserConnection,
+  cancelBrowserPairing,
   disconnectBrowserConnection,
+  startBrowserPairing,
 } from "./browser-connection-api";
 import {
   browserConnectionErrorMessage,
   browserConnectionStateCopy,
-  PLAYWRIGHT_EXTENSION_URL,
+  LINGER_EXTENSION_URL,
 } from "./browser-connection-copy";
 
-type PendingAction = "configure" | "disconnect" | null;
+type PendingAction = "disconnect" | "start_pairing" | "cancel_pairing" | null;
+
+interface DialogState {
+  editing: boolean;
+  failure: { error: unknown } | null;
+  pending: PendingAction;
+  requestedComputerId: string | undefined;
+}
+
+type DialogAction =
+  | { computerId: string; type: "select_computer" }
+  | { type: "begin_replace" }
+  | { type: "cancel_editing" }
+  | { action: Exclude<PendingAction, null>; type: "start_request" }
+  | { type: "request_succeeded" }
+  | { error: unknown; type: "request_failed" };
+
+function dialogReducer(state: DialogState, action: DialogAction): DialogState {
+  switch (action.type) {
+    case "select_computer":
+      return {
+        ...state,
+        editing: false,
+        failure: null,
+        requestedComputerId: action.computerId,
+      };
+    case "begin_replace":
+      return { ...state, editing: true, failure: null };
+    case "cancel_editing":
+      return { ...state, editing: false, failure: null };
+    case "start_request":
+      return {
+        ...state,
+        failure: null,
+        pending: action.action,
+      };
+    case "request_succeeded":
+      return { ...state, editing: false, pending: null };
+    case "request_failed":
+      return { ...state, failure: { error: action.error }, pending: null };
+  }
+}
 
 /**
  * Connects browser tools on one of the user's Local Computers to their own
- * Chrome. The pasted token lives only in this component's input state until
- * it is sent; it never enters a Message, Card, query cache, or storage.
+ * Chrome through the Linger Chrome Extension pairing flow.
  */
 export function BrowserConnectionDialog({
   computerId: lockedComputerId,
@@ -51,8 +91,13 @@ export function BrowserConnectionDialog({
   const queryClient = useQueryClient();
   const inventory = useQuery(localComputersQueryOptions(client, tenantId));
   const computers = inventory.data?.items ?? [];
-  const [requestedComputerId, setRequestedComputerId] =
-    useState(lockedComputerId);
+  const [state, dispatch] = useReducer(dialogReducer, {
+    editing: false,
+    failure: null,
+    pending: null,
+    requestedComputerId: lockedComputerId,
+  });
+  const { editing, failure, pending, requestedComputerId } = state;
   // A locked Computer never falls back to another one.
   const computer = lockedComputerId
     ? computers.find(({ computer_id }) => computer_id === lockedComputerId)
@@ -69,18 +114,17 @@ export function BrowserConnectionDialog({
       computer?.computer_id ?? "",
     ),
     enabled: Boolean(computer && online),
+    refetchInterval: (query) => {
+      const pairingState = query.state.data?.pairing?.state;
+      return pairingState === "pending" || pairingState === "verifying"
+        ? 2_000
+        : false;
+    },
+    refetchIntervalInBackground: true,
   });
-  const [pastedToken, setPastedToken] = useState("");
-  const [editing, setEditing] = useState(false);
-  const [pending, setPending] = useState<PendingAction>(null);
-  // The error is kept, not its text, so the text follows the language.
-  const [failure, setFailure] = useState<{ error: unknown } | null>(null);
 
   function selectComputer(computerId: string) {
-    setRequestedComputerId(computerId);
-    setPastedToken("");
-    setEditing(false);
-    setFailure(null);
+    dispatch({ computerId, type: "select_computer" });
   }
 
   async function run(
@@ -89,31 +133,18 @@ export function BrowserConnectionDialog({
   ) {
     if (!computer) return;
     const computerId = computer.computer_id;
-    setPending(action);
-    setFailure(null);
+    const queryKey = browserConnectionQueryKey(tenantId, computerId);
+    dispatch({ action, type: "start_request" });
     try {
+      // Cancel in-flight status polls before mutating so an older response
+      // cannot overwrite fresh pending pairing state and stop polling.
+      await queryClient.cancelQueries({ queryKey });
       const next = await send();
-      queryClient.setQueryData(
-        browserConnectionQueryKey(tenantId, computerId),
-        next,
-      );
-      setEditing(false);
+      queryClient.setQueryData(queryKey, next);
+      dispatch({ type: "request_succeeded" });
     } catch (error) {
-      setFailure({ error });
-    } finally {
-      setPending(null);
+      dispatch({ error, type: "request_failed" });
     }
-  }
-
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!computer || pending || !pastedToken.trim()) return;
-    const token = pastedToken;
-    // Clear the field before the request so the token does not stay in state.
-    setPastedToken("");
-    void run("configure", () =>
-      configureBrowserConnection(client, tenantId, computer.computer_id, token),
-    );
   }
 
   function requestClose() {
@@ -122,16 +153,24 @@ export function BrowserConnectionDialog({
 
   const current = status.data;
   const unsupported = current?.state === "unsupported";
-  // A damaged saved connection fails the status read; a new paste replaces it.
+  // A damaged saved connection fails the status read; starting pairing replaces it.
   const savedConnectionInvalid =
     status.error instanceof TeamHubError &&
     status.error.code === "BROWSER_CONNECTION_INVALID";
   const linked = online && !unsupported && isLinked(current);
-  const showForm =
+  const activePairing =
+    current?.pairing?.state === "pending" ||
+    current?.pairing?.state === "verifying";
+  const canConnect =
     online &&
     (status.isSuccess || savedConnectionInvalid) &&
     !unsupported &&
-    (editing || !linked);
+    (editing || !linked || activePairing);
+  const pairingUnavailable =
+    canConnect &&
+    !savedConnectionInvalid &&
+    current?.pairing_supported !== true;
+  const showPairing = canConnect && !pairingUnavailable;
   const failureText = failure
     ? browserConnectionErrorMessage(failure.error, t)
     : null;
@@ -139,7 +178,7 @@ export function BrowserConnectionDialog({
   return (
     <ModalDialog
       ariaLabel={t(computersMessages.connectChrome)}
-      className="fixed inset-0 z-50 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-[480px] overflow-auto rounded-[var(--app-modal-radius)] border-0 bg-popover p-0 shadow-lg backdrop:bg-[var(--app-overlay)]"
+      className="fixed inset-0 z-50 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-[440px] overflow-auto rounded-[var(--app-modal-radius)] border-0 bg-popover p-0 shadow-lg backdrop:bg-[var(--app-overlay)]"
       onClose={requestClose}
     >
       <div className="p-5">
@@ -219,7 +258,7 @@ export function BrowserConnectionDialog({
                 online={online}
               />
 
-              {linked && current && !editing ? (
+              {linked && current && !editing && !activePairing ? (
                 <LinkedBrowser
                   disconnecting={pending === "disconnect"}
                   disabled={pending !== null}
@@ -232,82 +271,57 @@ export function BrowserConnectionDialog({
                       ),
                     )
                   }
-                  onReplace={() => {
-                    setFailure(null);
-                    setEditing(true);
-                  }}
+                  onReplace={() => dispatch({ type: "begin_replace" })}
                   status={current}
                 />
               ) : null}
 
-              {showForm ? (
-                <form className="space-y-3" onSubmit={submit}>
-                  <div>
-                    <div className="ui-field-frame">
-                      <input
-                        aria-describedby={
-                          failureText ? "browser-token-error" : undefined
-                        }
-                        aria-invalid={failureText ? true : undefined}
-                        aria-label={t(computersMessages.extensionToken)}
-                        autoCapitalize="off"
-                        autoComplete="off"
-                        autoCorrect="off"
-                        className={fieldControlClassName}
-                        data-1p-ignore=""
-                        data-lpignore="true"
-                        disabled={pending !== null}
-                        name="playwright-extension-token"
-                        onChange={(event) => {
-                          setFailure(null);
-                          setPastedToken(event.target.value);
-                        }}
-                        placeholder={t(
-                          computersMessages.pasteTokenFromExtension,
-                        )}
-                        spellCheck={false}
-                        type="password"
-                        value={pastedToken}
-                      />
-                    </div>
-                    {failureText ? (
-                      <p
-                        className="mt-1.5 text-xs text-destructive"
-                        id="browser-token-error"
-                        role="alert"
-                      >
-                        {failureText}
-                      </p>
-                    ) : null}
-                  </div>
-                  <div className="flex gap-2">
-                    {editing ? (
+              {pairingUnavailable ? (
+                <div className="space-y-3">
+                  <FormFeedback tone="info">
+                    {t(computersMessages.browserOutdated)}
+                  </FormFeedback>
+                  {editing ? (
+                    <div className="flex justify-end">
                       <Button
-                        className="flex-1"
                         disabled={pending !== null}
-                        onClick={() => {
-                          setPastedToken("");
-                          setFailure(null);
-                          setEditing(false);
-                        }}
-                        size="large"
+                        onClick={() => dispatch({ type: "cancel_editing" })}
                       >
                         {t(commonMessages.cancel)}
                       </Button>
-                    ) : null}
-                    <Button
-                      className="flex-1"
-                      disabled={pending !== null || !pastedToken.trim()}
-                      size="large"
-                      tone="primary"
-                      type="submit"
-                    >
-                      {pending === "configure"
-                        ? t(computersMessages.connectingUpToMinute)
-                        : t(computersMessages.connect)}
-                    </Button>
-                  </div>
-                </form>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {showPairing ? (
+                <BrowserPairingPanel
+                  cancelling={pending === "cancel_pairing"}
+                  disabled={pending !== null}
+                  editing={editing}
+                  failureText={failureText}
+                  onCancelEditing={() => dispatch({ type: "cancel_editing" })}
+                  onCancelPairing={() =>
+                    void run("cancel_pairing", () =>
+                      cancelBrowserPairing(
+                        client,
+                        tenantId,
+                        computer.computer_id,
+                      ),
+                    )
+                  }
+                  onStartPairing={() =>
+                    void run("start_pairing", () =>
+                      startBrowserPairing(
+                        client,
+                        tenantId,
+                        computer.computer_id,
+                      ),
+                    )
+                  }
+                  starting={pending === "start_pairing"}
+                  status={current}
+                />
               ) : failureText ? (
                 <FormFeedback tone="danger">{failureText}</FormFeedback>
               ) : null}
@@ -315,20 +329,22 @@ export function BrowserConnectionDialog({
           )}
         </div>
 
-        {showForm ? (
-          <p className="mt-4 pt-3 text-sm text-muted-foreground">
+        {showPairing &&
+        !activePairing &&
+        current?.extension_installed !== true ? (
+          <p className="mt-3 text-xs text-muted-foreground">
             <RichMessage
-              message={computersMessages.noExtensionYet}
+              message={computersMessages.noLingerExtensionYet}
               tags={{
                 link: (text) => (
                   <a
                     className="inline-flex items-center gap-1 font-medium text-app-link underline-offset-2 hover:underline"
-                    href={PLAYWRIGHT_EXTENSION_URL}
+                    href={LINGER_EXTENSION_URL}
                     rel="noreferrer"
                     target="_blank"
                   >
                     {text}
-                    <Icon icon={LinkSquare02Icon} size={14} />
+                    <Icon icon={LinkSquare02Icon} size={13} />
                   </a>
                 ),
               }}
@@ -340,9 +356,121 @@ export function BrowserConnectionDialog({
   );
 }
 
+/** Asynchronous 4-digit pairing flow through the Linger Chrome Extension. */
+function BrowserPairingPanel({
+  cancelling,
+  disabled,
+  editing,
+  failureText,
+  onCancelEditing,
+  onCancelPairing,
+  onStartPairing,
+  starting,
+  status,
+}: {
+  cancelling: boolean;
+  disabled: boolean;
+  editing: boolean;
+  failureText: string | null;
+  onCancelEditing: () => void;
+  onCancelPairing: () => void;
+  onStartPairing: () => void;
+  starting: boolean;
+  status: TeamHubBrowserConnectionStatus | undefined;
+}) {
+  const t = useT();
+  const pairing = status?.pairing;
+  const active = pairing?.state === "pending" || pairing?.state === "verifying";
+  const pairingFailure =
+    pairing && (pairing.state === "failed" || pairing.state === "expired")
+      ? pairing.error_code
+        ? browserConnectionErrorMessage(
+            new TeamHubError({
+              code: pairing.error_code,
+              message: pairing.message ?? "",
+              status: 502,
+            }),
+            t,
+          )
+        : (pairing.message ?? t(computersMessages.browserConnectFailed))
+      : null;
+
+  return (
+    <div className="space-y-3">
+      {active && pairing ? (
+        <>
+          {pairing.code ? (
+            <div className="rounded-lg bg-muted px-4 py-3 text-center">
+              <p className="text-xs font-medium text-muted-foreground">
+                {t(computersMessages.pairingCodeLabel)}
+              </p>
+              <p className="mt-1 font-mono text-2xl font-semibold tracking-[0.28em] text-foreground">
+                {pairing.code}
+              </p>
+            </div>
+          ) : null}
+          <p className="text-sm text-muted-foreground" role="status">
+            {pairing.state === "verifying"
+              ? t(computersMessages.pairingVerifying)
+              : t(computersMessages.pairingWaitingForChrome)}
+          </p>
+          {failureText ? (
+            <FormFeedback tone="danger">{failureText}</FormFeedback>
+          ) : null}
+          <div className="flex gap-2">
+            <Button
+              className="flex-1"
+              disabled={disabled}
+              onClick={onCancelPairing}
+              size="large"
+            >
+              {cancelling
+                ? t(computersMessages.cancellingPairing)
+                : t(commonMessages.cancel)}
+            </Button>
+          </div>
+        </>
+      ) : (
+        <>
+          {failureText ? (
+            <FormFeedback tone="danger">{failureText}</FormFeedback>
+          ) : pairingFailure ? (
+            <FormFeedback tone="danger">{pairingFailure}</FormFeedback>
+          ) : null}
+          <div className="flex gap-2">
+            {editing ? (
+              <Button
+                className="flex-1"
+                disabled={disabled}
+                onClick={onCancelEditing}
+                size="large"
+              >
+                {t(commonMessages.cancel)}
+              </Button>
+            ) : null}
+            <Button
+              className="flex-1"
+              disabled={disabled}
+              onClick={onStartPairing}
+              size="large"
+              tone="primary"
+            >
+              {starting
+                ? t(computersMessages.startingPairing)
+                : pairingFailure
+                  ? t(computersMessages.startPairingAgain)
+                  : t(computersMessages.connectChrome)}
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 /**
  * What stands in the way of a connection. A Computer that can simply be
- * connected shows nothing: the form below is the whole message.
+ * connected shows nothing: the button below is the whole message.
  */
 function BrowserConnectionNotice({
   current,
@@ -421,7 +549,7 @@ function LinkedBrowser({
             size="compact"
             tone="ghost"
           >
-            {t(computersMessages.replaceToken)}
+            {t(computersMessages.reconnect)}
           </Button>
           <Button
             disabled={disabled}
@@ -439,6 +567,13 @@ function LinkedBrowser({
       {healthy ? null : (
         <p className="text-sm text-muted-foreground">{copy.label}</p>
       )}
+      {healthy &&
+      status.extension === "linger" &&
+      status.file_access_allowed === false ? (
+        <p className="text-xs text-muted-foreground">
+          {t(computersMessages.fileAccessHint)}
+        </p>
+      ) : null}
       {!healthy && status.message ? (
         <p className="text-sm text-muted-foreground">{status.message}</p>
       ) : null}

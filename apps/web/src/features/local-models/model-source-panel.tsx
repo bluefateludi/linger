@@ -1,9 +1,10 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { type KeyboardEvent, useState } from "react";
+import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { ModalDialog } from "@/components/ui/modal-dialog";
+import { SegmentedTabs } from "@/components/ui/segmented-tabs";
 import { Hint } from "@/features/local-computer/computer-hint";
 import { localComputersQueryKey } from "@/features/local-computer/local-computer-queries";
 import {
@@ -15,7 +16,6 @@ import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { commonMessages } from "@/i18n/common.messages";
 import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
-import { cn } from "@/lib/cn";
 
 import {
   modelSourceFailureCopy,
@@ -222,81 +222,80 @@ function TerminateTasksDialog({
   );
 }
 
+/** UI-only tab union for Settings → Models; Agent LLM ModelSourceMode stays orthogonal. */
+export type ModelsPageTab = ModelSourceMode | "voice";
+
+/** What the Voice tab's dot says: local speech is in use, or its model failed to load. */
+export type ModelsVoiceTabStatus = "in-use" | "failed";
+
 /** The offered model sources as a segmented control; a dot marks the one in use. */
 export function ModelSourceTabs({
   active,
   onChange,
+  showVoiceTab = false,
   value,
+  voiceLabel,
+  voiceStatus,
 }: {
   active: ModelSourceMode;
-  onChange: (mode: ModelSourceMode) => void;
-  value: ModelSourceMode;
+  onChange: (mode: ModelsPageTab) => void;
+  showVoiceTab?: boolean;
+  value: ModelsPageTab;
+  voiceLabel?: string;
+  voiceStatus?: ModelsVoiceTabStatus;
 }) {
   const t = useT();
-
-  function handleKeyDown(
-    event: KeyboardEvent<HTMLButtonElement>,
-    index: number,
-  ) {
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    event.preventDefault();
-    const step = event.key === "ArrowRight" ? 1 : -1;
-    const nextIndex = (index + step + modes.length) % modes.length;
-    const nextMode = modes[nextIndex];
-    if (!nextMode) return;
-    onChange(nextMode);
-    const tabs = event.currentTarget
-      .closest('[role="tablist"]')
-      ?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
-    tabs?.[nextIndex]?.focus();
-  }
+  const visibleTabs: readonly ModelsPageTab[] = showVoiceTab
+    ? [...modes, "voice"]
+    : modes;
 
   return (
     <div className="mt-5 flex">
-      <div
-        aria-label={t(m.modelSource)}
-        className="inline-flex max-w-full self-start items-center gap-0.5 rounded-xl bg-muted/75 p-1 shadow-[inset_0_1px_1px_rgba(0,0,0,0.04)]"
-        role="tablist"
-      >
-        {modes.map((mode, index) => {
-          const selected = mode === value;
-          const tab = (
-            <button
-              aria-selected={selected}
-              className={cn(
-                "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-[color,background-color,box-shadow] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
-                selected
-                  ? "bg-card text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-              onClick={() => onChange(mode)}
-              onKeyDown={(event) => handleKeyDown(event, index)}
-              role="tab"
-              type="button"
-            >
-              {mode === active ? (
-                <span
-                  aria-label={t(m.inUse)}
-                  className="size-1.5 rounded-full bg-app-success"
-                  role="img"
-                />
-              ) : null}
-              {t(modelSourceModeLabels[mode])}
-            </button>
-          );
-          return (
-            <span className="inline-flex shrink-0" key={mode}>
-              {mode === "byok" ? (
-                <Hint align="start" placement="top" text={t(m.byokExplanation)}>
-                  {tab}
-                </Hint>
-              ) : (
-                tab
-              )}
-            </span>
-          );
+      <SegmentedTabs
+        items={visibleTabs.map((mode) => {
+          const voiceFailed = mode === "voice" && voiceStatus === "failed";
+          const hasActiveDot =
+            mode === "voice" ? voiceStatus === "in-use" : mode === active;
+          return {
+            id: mode,
+            label: (
+              <>
+                {hasActiveDot ? (
+                  <span
+                    aria-label={t(m.inUse)}
+                    className="size-1.5 rounded-full bg-app-success"
+                    role="img"
+                  />
+                ) : voiceFailed ? (
+                  <span
+                    aria-label={t(m.voiceFailedToLoad)}
+                    className="size-1.5 rounded-full bg-app-danger"
+                    role="img"
+                  />
+                ) : null}
+                {mode === "voice"
+                  ? (voiceLabel ?? "Voice")
+                  : t(modelSourceModeLabels[mode])}
+              </>
+            ),
+            wrap:
+              mode === "byok"
+                ? (tab) => (
+                    <Hint
+                      align="start"
+                      placement="top"
+                      text={t(m.byokExplanation)}
+                    >
+                      {tab}
+                    </Hint>
+                  )
+                : undefined,
+          };
         })}
-      </div>
+        label={t(m.modelSource)}
+        onChange={onChange}
+        value={value}
+      />
     </div>
   );
 }

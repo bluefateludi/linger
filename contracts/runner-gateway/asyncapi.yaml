@@ -21,7 +21,7 @@ info:
     prepared (target operation or provider), cancel (target operation or
     model_invoke), execute and executed (kind session_compact, model_invoke,
     computer_tool, skills_scan, browser_connect, computer_permission,
-    local_models, model_source, debug_history or
+    local_models, local_speech_action, local_asr_transcribe, model_source, debug_history or
     cli_credential), agent_runner.state (state ready, removed or failed) and
     operation.input_result (outcome accepted, rejected or closed); the
     Operation family carries operation.start, operation.input, operation.ack,
@@ -92,6 +92,13 @@ info:
     (runtime_type "antigravity") is sent only to Computer 0.66.0 and later,
     because older Computers reject those runtime_type values and close the
     connection.
+    Elastic admission metadata (minimum_memory_bytes, degraded,
+    requested_posture, effective_posture, degradation_reason,
+    memory_pressure_warning, oom_retries, forced, plus shortfall_bytes and
+    can_force on errors and refusals) travels only after a runner.welcome whose
+    service_features names local_models_admission_v2. Pre-run.started
+    status.changed events with stage loading_local_model travel only after a
+    runner.welcome whose service_features names local_model_loading_status.
     execute with kind model_source reads or switches the Computer's model
     source. A BYOK input names its address as base_url, path and endpoint
     with an explicit protocol, and the Computer sends one request there; the
@@ -107,6 +114,10 @@ info:
     "unknown") only after a runner.welcome whose service_features names
     antigravity_usage_provider, so older Agent Services that do not accept
     "antigravity" in RunUsage.provider never close the connection.
+    execute with kind local_speech_action and local_asr_transcribe plus
+    runner.local_speech snapshots travel only after a runner.welcome whose
+    service_features names local_voice_asr, advertised to Computer 0.68.0 and
+    later.
 x-frame-limits:
   maxBytes: 4194304
   maxDepth: 32

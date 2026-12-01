@@ -49,6 +49,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/documenttext"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/externalsource"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/jobs"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/localidentity"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/mailcanvas"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/mcpcontext"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/memoryclient"
@@ -92,37 +93,45 @@ const skillPackageProbeRetryMax = 10 * time.Minute
 // App aggregates the Human API, PostgreSQL, Artifact Storage, the SSE Broker, and the optional Room Agent worker.
 // Callers must call Close before the process exits, so long-lived connections and background workers stop before the connection pool closes.
 type App struct {
-	draining                 atomic.Bool
-	closeOnce                sync.Once
-	closeDone                chan struct{}
-	cfg                      config.Config
-	pool                     *pgxpool.Pool
-	queries                  *store.Queries
-	handler                  http.Handler
-	logger                   *slog.Logger
-	broker                   *realtime.Broker
-	roomPresence             roomPresenceThrottle
-	realtimeListener         *realtime.Listener
-	streamsDone              context.Context
-	stopStreams              context.CancelFunc
-	workerContext            context.Context
-	stopWorkers              context.CancelFunc
-	workerStartMu            sync.Mutex
-	workerWG                 sync.WaitGroup
-	writeFencePollInterval   time.Duration
-	riverClient              *river.Client[pgx.Tx]
-	artifacts                artifactstore.ObjectStore
-	documentPreviews         *document.PreviewService
-	documentRuntime          *roomdocument.HTTPRuntime
-	documentTextNormalizer   documenttext.Normalizer
-	wikiDispatch             *document.WikiRefreshDispatcher
-	personalInsightsGenerate bool
-	signingKey               []byte
-	agentManagement          roomagent.AgentManagement
-	localComputers           roomagent.LocalComputerManagement
-	voiceMedia               voicemedia.Plane
+	draining                  atomic.Bool
+	closeOnce                 sync.Once
+	closeDone                 chan struct{}
+	cfg                       config.Config
+	pool                      *pgxpool.Pool
+	queries                   *store.Queries
+	handler                   http.Handler
+	logger                    *slog.Logger
+	broker                    *realtime.Broker
+	roomPresence              roomPresenceThrottle
+	realtimeListener          *realtime.Listener
+	streamsDone               context.Context
+	stopStreams               context.CancelFunc
+	workerContext             context.Context
+	stopWorkers               context.CancelFunc
+	workerStartMu             sync.Mutex
+	workerWG                  sync.WaitGroup
+	writeFencePollInterval    time.Duration
+	riverClient               *river.Client[pgx.Tx]
+	artifacts                 artifactstore.ObjectStore
+	documentPreviews          *document.PreviewService
+	documentRuntime           *roomdocument.HTTPRuntime
+	documentTextNormalizer    documenttext.Normalizer
+	wikiDispatch              *document.WikiRefreshDispatcher
+	personalInsightsGenerate  bool
+	signingKey                []byte
+	agentManagement           roomagent.AgentManagement
+	localComputers            roomagent.LocalComputerManagement
+	settleBrowserConnections  func(ctx context.Context, tenantID, ownerActorID, computerID string) error
+	browserPairingWatchMu     sync.Mutex
+	browserPairingWatchSeq    uint64
+	browserPairingWatchCancel map[string]browserPairingWatchEntry
+	voiceMedia                voicemedia.Plane
 	// voiceKeys resolves the Soniox and xAI keys at each use.
-	voiceKeys *voicekey.Service
+	voiceKeys        *voicekey.Service
+	voiceLocalASRURL string
+	// voiceLocalSpeech is LINGER_LOCAL_SPEECH: off, transcription is cloud
+	// Soniox alone and the local speech routes answer unavailable.
+	voiceLocalSpeech bool
 	// webSearch runs the Agents' web searches with the saved keys.
 	webSearch *websearch.Service
 	// urlPreview reads sites' framing rules for the Web link preview panel.
@@ -136,6 +145,7 @@ type App struct {
 	passwordHashes                 *account.HashLimiter
 	verifyPassword                 func(password, encoded string) (bool, error)
 	loginFailures                  *loginFailures
+	localSessionNonces             *localidentity.NonceCache
 	workItems                      *workitem.Service
 	reminders                      *reminder.Service
 	taskExecutions                 taskExecutionService
@@ -145,6 +155,8 @@ type App struct {
 	voiceCaptureAnswerer           voicecaptureqa.Answerer
 	voiceQuickNotes                voicequicknotes.Writer
 	agentRuntimeState              *agentruntimestate.Service
+	recordLocalSpeech              func(context.Context, agentruntimestate.RecordLocalSpeechInput) (bool, error)
+	resolveRoomSpeech              func(context.Context, string, string, bool) (voice.SpeechResolution, error)
 	presentationSequences          *agentsendmessage.PresentationSequenceService
 	typedCards                     *typedcard.Service
 	mcpContexts                    mcpContextService
@@ -340,7 +352,7 @@ func validateConfig(cfg config.Config) error {
 	if cfg.DatabaseURL == "" {
 		return errors.New("database URL is required")
 	}
-	if cfg.SessionTTL > config.SessionMaxLifetime {
+	if cfg.SessionTTL > cfg.EffectiveSessionMaxLifetime() {
 		return errors.New("Session TTL must not exceed the Session maximum lifetime")
 	}
 	if cfg.RoomDocument.RuntimeURL != "" && cfg.NodeServicesInternalToken == "" {
@@ -526,6 +538,7 @@ func newApp(cfg config.Config, deps Deps, pool *pgxpool.Pool, signingKey []byte,
 		documentRuntime:        core.documentRuntime,
 		documentTextNormalizer: core.documentTextNormalizer,
 		wikiDispatch:           core.wikiDispatch,
+		localSessionNonces:     localidentity.NewNonceCache(),
 	}
 }
 
@@ -640,6 +653,9 @@ func (a *App) registerCollaboration(runtimeState *agentruntimestate.Service) {
 	a.agents = agentregistry.New(a.pool, a.artifacts, a.collaboration, a.agentManagement, a.logger)
 	runtimeState.OnLocalComputerOnline(a.agents.EnsureAnotherMe)
 	a.typedCards.SetConnectionAuthorizer(a.externalSources)
+	if a.localComputers != nil {
+		a.typedCards.SetBrowserConnectionSkipper(localBrowserConnectionSkipper{app: a})
+	}
 	a.typedCards.SetOnboarding(a.collaboration.WriteOnboardingHandoff, a.onboardingConnections)
 	a.registerDecisionExecutors()
 }
@@ -664,7 +680,7 @@ func (a *App) registerAgentTools(cfg config.Config, deps Deps, agentAuthorizatio
 // services that hang off them.
 func (a *App) registerAccounts(deps Deps) {
 	a.accounts = account.NewLifecycle(a.pool)
-	a.sessions = account.NewSessions(a.pool)
+	a.sessions = account.NewSessionsWithMaxLifetime(a.pool, a.cfg.EffectiveSessionMaxLifetime())
 	a.agentMessages = agentmessages.New(a.pool)
 	a.agentCredentials = agentcredential.New(a.pool)
 	a.tracking = reminder.NewTrackingService(a.pool)

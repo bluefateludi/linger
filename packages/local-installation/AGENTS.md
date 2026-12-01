@@ -23,7 +23,13 @@ such as `D:\program\Linger` are accepted. The Daemon's `privatefs` follows the
 same policy while holding ancestor directory handles open without
 `FILE_SHARE_DELETE` during target open to prevent concurrent rename races.
 `windowsPrivateLocation` runs the same check non-destructively without creating
-folders or changing ACLs. The PowerShell script checks
+folders or changing ACLs. When `linger-computer-daemon.exe` is available,
+Windows private-path validation (`validate-private-path`) and process/listener
+snapshots (`process-snapshot`) run through a persistent NDJSON
+`linger-computer-daemon.exe platform --worker` process (stripping
+`LINGER_NATIVE_PROCESS_LEASE` and automatically falling back to the persistent
+PowerShell worker / `netstat.exe` when the daemon binary is absent or older).
+The PowerShell fallback script checks
 `$ExecutionContext.SessionState.LanguageMode` first, emits Win32 P/Invoke stubs
 in memory via `Reflection.Emit` instead of compiling C# through `Add-Type`, and
 reports the offending ancestor path or SID or sanitized exception/worker
@@ -48,14 +54,22 @@ syncs as well as failed publication. A failed replacement keeps the previous
 private file available, without leaving partial configuration copies behind.
 
 The account file records provisioning history, not current database readiness
-or a promise that its saved password is still current. On HTTP 401, the existing
-idempotent owner command establishes whether this email owns the deployment and
-can recreate a missing owner without resetting a password. Confirm login after
-it: a provisioned owner whose password was deliberately changed remains ready
-when the owner command succeeded and login still returns 401. This grants no
-session and does not replace saved credentials. A failed owner command, other
-login errors, or an unprovisioned account whose login fails must not be treated
-as a changed password.
+or a promise that its saved password is still current. While collaboration
+services wait for HTTP readiness (strictly after every service spawn settles),
+`preProvisionLocalAccount` creates or loads `local-account.json` and runs the
+local owner command directly against PostgreSQL whenever `provisioned` is
+`false` (never sending passwords over HTTP, never skipping origin verification,
+and never marking `provisioned: true`), draining or aborting on readiness
+failure before rollback stops services; `ensureLocalAccount` then runs under the
+`account` stage, proves the origin, confirms login (hitting HTTP 200 on its
+first request when pre-provisioning succeeded), and marks `provisioned: true`.
+On HTTP 401, the existing idempotent owner command establishes whether this
+email owns the deployment and can recreate a missing owner without resetting a
+password. Confirm login after it: a provisioned owner whose password was
+deliberately changed remains ready when the owner command succeeded and login
+still returns 401. This grants no session and does not replace saved
+credentials. A failed owner command, other login errors, or an unprovisioned
+account whose login fails must not be treated as a changed password.
 
 Each instance directory holds `user.env` (0600), the only file a person edits:
 `COMPOSIO_API_KEY`, `SONIOX_API_KEY`, `XAI_API_KEY` and `TZ`
@@ -63,13 +77,16 @@ Each instance directory holds `user.env` (0600), the only file a person edits:
 `compose.env` / `native.env` over a developer checkout's `.env` and under the
 installer's own values; other names are ignored with a warning, and the file
 is created from a template once; ordinary reads never rewrite it. The desktop source
-package's `.env` is not read. Voice keys are normally saved in the app
+package's `.env` is not read. The generated environment sets
+`LINGER_LOCAL_SPEECH` (local speech transcription) from the installer's own
+environment, else a developer checkout's `.env`, else `on`, so an installed
+Linger enables local speech by default unless disabled with `off`. Voice keys are normally saved in the app
 (TeamHub); a key in `user.env` overrides it. Whenever the distribution has
 voice tools for this computer, Native prepares them and runs LiveKit with
 the key pair and ports in the instance's `livekit.env`, with or without a
 voice key; without them, or when they fail to prepare or LiveKit cannot
-reserve a local port, TeamHub gets `TEAMHUB_VOICE_MEDIA=off` and the install
-continues. On cold first installs (no provisioned account, no `SONIOX_API_KEY`
+reserve a local port, services get `TEAMHUB_VOICE_MEDIA=off` and
+`LINGER_LOCAL_SPEECH=off` and the install continues. On cold first installs (no provisioned account, no `SONIOX_API_KEY`
 or `XAI_API_KEY`, and an unextracted, undamaged voice-tools archive) when an
 explicit `launchVoiceToolsBackground` callback is supplied (such as
 `createVoiceToolsBackgroundLauncher(installerScript)` from
@@ -86,16 +103,20 @@ locks per artifact under `tools/native/components/.locks/<key>` with bounded
 The services' `voice`
 setting tracks only the tools, so a key change never restarts them through
 it. A native process restarts when its generated environment changes.
-The desktop passes the system proxy it resolved for Soniox as
-`LINGER_SYSTEM_HTTPS_PROXY` (`service-proxy.ts`). When the person set no
-`HTTPS_PROXY` themselves, Native gives only TeamHub and node-services
-`HTTPS_PROXY` with loopback added to `NO_PROXY`. TeamHub then sends every
+The desktop passes the HTTP(S) proxy it resolved from the login shell or OS
+system proxy as `LINGER_SYSTEM_HTTPS_PROXY` and any login-shell `NO_PROXY`
+entries as `LINGER_SYSTEM_NO_PROXY` (`service-proxy.ts`). When the person set
+no `HTTPS_PROXY` themselves and `LINGER_SYSTEM_HTTPS_PROXY` is a valid
+`http://`/`https://` URL, Native gives only TeamHub and node-services
+`HTTPS_PROXY` with `LINGER_SYSTEM_NO_PROXY` and loopback merged into `NO_PROXY`
+(under the existing `NO_PROXY`/`no_proxy` casing). TeamHub then sends every
 https call to the outside through it (voice key checks and file
 transcription, Composio, web search, connected-app file transfers), and the
-node-services voice workers tunnel Soniox and xAI through it. Native records the proxy in
-their settings, so a changed or removed system proxy restarts them on the
-next start; without one their settings are unchanged. The installer's own
-commands, LiveKit, the local models and the web server never get it.
+node-services voice workers tunnel Soniox and xAI through it. Native records
+the proxy (and any non-default `noProxy`) in their settings, so a changed or
+removed proxy or bypass list restarts them on the next start; without a proxy
+their settings are unchanged. The installer's own commands, LiveKit, the local
+models and the web server never get it.
 
 Adopting a legacy environment keeps nonempty values already set in `user.env`.
 Adoption and saved key updates recognize plain, exported and whitespace-formatted
@@ -154,9 +175,30 @@ the Go `local-daemon` via `linger-computer-daemon probe-runtimes --json`
 owns hardware/memory evaluation, local-model stack admission/lifecycle, and
 managed harness installation and profile descriptors. When no daemon binary is
 available, those entrypoints fall back cleanly to `localmodels` `harness`
-status. `inspectRuntimeDescriptors` (used by `managedRuntimeEnvironment`,
-`readManagedModel`, and Computer enrollment bindings) reads `localmodels`
-descriptors only and never probes `local-daemon`.
+status. On a home with no private Harness copy (`<home>/runtime/harness`
+missing, as on every fresh install), Codex and Claude Code are checked by the
+daemon alone (`inspectRuntimeWithDaemon`): `inspectRuntime` never starts the
+`localmodels` kit for them, and `prepareRuntime` reuses a runtime the daemon
+finds ready or awaiting sign-in instead of downloading a private copy. Only a
+runtime the daemon cannot find still installs through `localmodels harness
+apply` for now; BYOK passes `managedHarness: true` because it writes its
+model profile into that private copy. Legacy homes that already have a
+private Harness keep the `localmodels` plus daemon reconcile path. Byte
+progress carries `subject` (`bundled` for files copied from the package,
+`dependency`, `kit`, `harness` with `name`, `gateway`, `model`, `engine`) so
+callers word only real downloads as downloads. `managedRuntimeEnvironment`
+prefers `probeRuntimesWithDaemon` plus saved `model-source.json` profile
+directories and falls back to `inspectSelectedRuntimeDescriptors` (`localmodels
+harness status`) when the daemon probe is unavailable; `inspectRuntimeDescriptors`
+and `readManagedModel` still read `localmodels` descriptors only and never probe
+`local-daemon`. Cross-version updates pass `reuseInstalledIfCompatible: true`,
+reusing an already-installed runtime via daemon probe when its version meets
+the pinned `runtimeBaselines` (preserving saved profile directories and skipping
+`harness plan/apply`) while resolving `managedRuntimeEnvironment` lazily only
+when falling through to `harness plan/apply`. Local bundled `.tar.gz` native
+dependencies and cold `localmodels` kit unpacks compute per-file SHA-256 hashes
+in memory during streaming extraction, verifying archive checksums before stage
+promotion and retaining warm on-disk integrity verification.
 
 The home is `LINGER_HOME`, else `~/.simplexai` (`home.ts`). Installs from
 before the product was renamed Linger convert once in
@@ -182,11 +224,22 @@ containers. The
 cache markers `.simplex-files.json` and `.simplex-model-package.json` keep
 their names.
 
-Native PostgreSQL runs `initdb` in `native/postgres-data.partial` and moves
-it to `native/postgres-data` only once it succeeds, so a killed `initdb`
-never leaves a directory that later attempts treat as initialized. A `postgres-data` with
-`PG_VERSION` but no `postmaster.opts` (which only a started server writes)
-never served a connection, holds no data, and is initialized again.
+Native PostgreSQL runs `initdb --no-sync` in `native/postgres-data.partial` and
+moves it to `native/postgres-data` only once it succeeds, so a killed `initdb`
+never leaves a directory that later attempts treat as initialized. A
+`postgres-data` with `PG_VERSION` but no `postmaster.opts` (which only a started
+server writes) never served a connection, holds no data, and is initialized
+again. Skipping `initdb` fsync trades a narrow unrecoverable-cluster window on
+OS crash or power loss before kernel writeback (if `postmaster.opts` survives
+while base catalog files are torn) for faster cold setup; normal process
+crashes or kills before `postgres` starts remain self-healing via `.partial`
+and the `postmaster.opts` guard. On a freshly initialized cluster (`!initialized`), `prepareNativeDatabase`
+starts `postgres` and runs a single `psql` readiness-and-create loop against
+`postgres` (`CREATE DATABASE simplexai ... \gexec`, up to 60 s per attempt
+bounded by the 120 s deadline, retrying only on `psql` exit code `2`,
+`COMMAND_STDIN_UNAVAILABLE`, or `COMMAND_TIMEOUT`, failing immediately on other
+exits or spawn errors with password redaction or if `postgres` stops), skipping
+`pg_isready`, `createdb`, and `preLingerSchema`.
 A running PostgreSQL whose configuration changed restarts like LiveKit and
 TeamHub: a release that repins the PostgreSQL archive unpacks it into a new
 component folder, so the server an earlier release left running differs in
@@ -307,7 +360,9 @@ when `stack up` fails or the binding still needs repair (such as
 `pi-extensions-unavailable`). Structured `localmodels.stack-error/v1`,
 `localmodels.stack-plan-error/v1`, `stack apply` result, and
 `localmodels.stack-up/v1` failures are translated to
-redacted human-readable messages with their `causeCode` in `details.causeCode`,
+redacted human-readable messages with their `causeCode` in `details.causeCode`
+(a `stack-error/v1` without one gives its `code`, and its own `message`
+follows the known explanation of its cause instead of being replaced by it),
 and an unreviewable saved plan returns `LOCAL_MODELS_RECOVERY_REQUIRED` with
 `STACK_PLAN_INVALID`. Quit-time and upgrade `stopLocalmodels`
 (`localmodels-tool.ts`) records all active library models (`loaded`, `loading`,
@@ -339,6 +394,41 @@ earlier release left stopped, which the new kit cannot bring back as saved,
 never locks the person out. On cold resume, a saved `local`
 source preserves local mode and prepares its runtime instead of letting an older
 `setup-choice.json` overwrite `model-source.json` back to `subscription`.
+`linked-runtimes.json` (`setup-selection.ts`) lists the subscription
+runtimes (`codex`, `claude`) a setup signed in beside its `codex` or `claude`
+choice; a job that names a choice rewrites it (none leaves only the choice),
+and `inspectRuntimeDescriptors` reports those that are installed after the
+chosen one, so the Computer runs either while the choice stays the default.
+A new instance's owner is `DEFAULT_OWNER_EMAIL` (`admin@gmail.com`,
+`account.ts`) with a generated password unless the caller names others;
+`ensureLocalAccount` leaves an existing `local-account.json` as it is, so an
+upgrade keeps its sign-in. `writeLocalLoginPassword` replaces only the
+password there after TeamHub accepted a change (same checks as a read,
+written beside the file and renamed over it, owner-only). A plan whose model
+names a quantization carries `libraryModel` (`<id>:<quant>`,
+`LIBRARY_MODEL_ID`), which setup downloads on in the background when the
+person leaves the local model's installation for another source.
+`inspectSetup` also lists every model the kit's catalog offers there
+(`listSetupModels`, `setup-models.ts`) as `models` with `totalMemoryBytes`,
+for the setup page's model picker: `library status --json` gives each model,
+its download, memory and whether it fits (or needs more memory, or can never
+fit), and `stack hardware --json` (which takes no GPU-sharing flag; its
+estimates are for the model alone) gives the kit's quality score, the
+estimated decode speed and its `smartest`/`fastest` picks. A score of 0 means
+unscored and is left out. A failing library report leaves the list empty
+(the page keeps the planned model alone) and a failing hardware report
+leaves it without estimates; neither fails the inspection. `checkSetupModel`
+prices one picked model for this computer with `stack plan --llm <id>
+--decision none --defer-services --offline` (omitting `--quant` first so
+Strata/PolyStrata recipes and single-variant llama.cpp entries succeed without
+hitting the llama.cpp-only `--quant` guard, retrying with `--quant <q>` only
+when a multi-variant entry defaults to another quant or refuses with
+`MEMORY_INSUFFICIENT` / `DISK_INSUFFICIENT`, and keeping the first refusal if
+that retry returns `STACK_PLAN_FAILED` or no structured code), into a
+temporary file: whether it fits, else the kit's refusal code
+(such as `MEMORY_INSUFFICIENT` or `DISK_INSUFFICIENT`), `PLAN_FAILED` when it
+names none, or `MODEL_SUBSTITUTED` when the plan picked another model; and
+its memory, download and disk needs.
 Deployments, that check and the quit-time stop share one lock per home
 (`withLocalModelsLock`); the check waits up to 180 s for it, past the stop's
 150 s hard exit, then reports `LOCAL_MODELS_RECOVERY_REQUIRED` (or
@@ -446,7 +536,11 @@ locale still prints the recorded birth for the live leader holding the
 lease, and is otherwise left as it is. A start
 that fails before its record is kept ends what it launched: by the lease,
 or, when the lease cannot be proved, by the group of the supervisor it has
-not reaped yet, whose PID cannot belong to another program. Before the
+not reaped yet, whose PID cannot belong to another program. A supervisor
+gets 30 seconds to report ready, and such a rollback 15 seconds; on a heavily
+loaded host one lease listing can outlast that, so the rollback fails only
+when a fresh listing taken after a kill pass past the deadline still finds
+the lease. Before the
 services start, `reclaimNativeOrphans` also ends, on POSIX, a supervisor
 whose command line names a job file in this instance's process directory
 under a lease no record holds, once its environment proves that lease; an
@@ -455,8 +549,9 @@ leave PostgreSQL holding `postmaster.pid` against every retry.
 
 The supervisor writes one `[linger-supervisor] <name>` line to the service's
 log when it starts the service and for every exit (code, signal, uptime and
-whether it restarts). A start with `restartOnExit` (TeamHub, node-services and
-web, at `SERVICE_RESTART_POLICY`) makes the supervisor itself start the service
+whether it restarts). A start with `restartOnExit` (all native services—
+PostgreSQL, LiveKit, TeamHub, node-services and web—at `SERVICE_RESTART_POLICY`)
+makes the supervisor itself start the service
 again when it exits unasked, after 1, 2 and then 5 seconds, ending first what
 the exited service left under the lease. The supervisor owns the service and
 outlives the app, so this also covers a headless install and a closed window.
@@ -471,8 +566,8 @@ restarting, and on Windows skips its post-exit PowerShell lease check and exits
 immediately once `.stop` is present (since child parent links are already
 severed and the installer stops the tree leaves-first), while the POSIX stop
 also kills what holds the lease after the supervisor, so a restart racing the
-stop cannot outlive it. PostgreSQL and LiveKit are not
-restarted; their exits are logged with `reason=not_supervised`.
+stop cannot outlive it. A start without `restartOnExit` logs exits with
+`reason=not_supervised`.
 
 Native runtime and localmodels kit verification (`native-runtime.ts` and
 `localmodels-tool.ts`) stop assigning files on the first mismatch and wait
@@ -494,14 +589,23 @@ region proves faster, the transfer resumes there and rewrites the file;
 faster alternate mirror finishing soon completes instead of aborting, and
 keeps slow-mirror comparison enabled until a round measures host throughput.
 `resolveRegion` tracks per-home resolution metadata (`method`, duration `ms`,
-and probe rates) via optional `onResolved`, and `downloadInRegion` /
-`downloadVerified` emit hostname-only diagnostic events (`region_resolved`,
-`slow_switch`, `host_switch`, `region_fallback`) for caller logs. The
-probe is shared per home, but cancellation belongs to each caller: one setup
-leaving does not cancel another, and the last waiter leaving aborts the probe
-so a later caller can retry. Even a cached region respects caller cancellation.
-The resolved region reaches every `localmodels` child and native service as
-`SIMPLEX_REGION`. The contract is in `scripts/installs/README.md`.
+and probe rates) via optional `onResolved`, `cachedRegion` returns a forced,
+settled in-process, or fresh on-disk region without probing npm registries, and
+`downloadInRegion` / `downloadVerified` emit hostname-only diagnostic events
+(`region_resolved`, `slow_switch`, `host_switch`, `region_fallback`) for caller
+logs. The probe is shared per home, but cancellation belongs to each caller: one
+setup leaving does not cancel another, and the last waiter leaving aborts the
+probe so a later caller can retry. Even a cached region respects caller
+cancellation. On cold offline installs where `cachedRegion` returns `undefined`,
+`installNativeSource` kicks off `resolveRegion` in the background (aborted on
+install completion or rollback) without blocking `release`, database prep, or
+migrations, then finalizes `SIMPLEX_REGION` for native services right before
+spawning them (adopting the background probe or a fresh `region.json` if ready,
+else `"global"` without waiting). Every `localmodels` child receives
+`SIMPLEX_REGION` (`cachedRegion` or `"auto"`) and `SIMPLEX_REGION_FILE`
+pointing to `<home>/runtime/region.json` (stripping inherited values), so
+offline `localmodels` commands never block on an npm probe while downloads still
+share the home's region cache. The contract is in `scripts/installs/README.md`.
 
 Verified downloads stop reading on explicit cancellation even when a response
 body ignores the fetch signal. They retain the caller's abort reason, cancel

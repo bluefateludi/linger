@@ -50,6 +50,21 @@ export type LocalAccountSignIn =
   | { readonly ok: true }
   | { readonly ok: false; readonly message: string };
 
+export type LocalModelsStorageErrorCode =
+  | "NOT_AVAILABLE"
+  | "NOT_FOUND"
+  | "OUTSIDE_ROOT"
+  | "INVALID_PATH"
+  | "OPEN_FAILED";
+
+export type LocalModelsStorageActionResult =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly code: LocalModelsStorageErrorCode;
+      readonly message?: string;
+    };
+
 export type DesktopPermissionId = "screen_recording" | "accessibility";
 
 // A permission step this app takes on its own Mac. Linger is this app, so
@@ -206,10 +221,13 @@ export interface LingerDesktopApi {
   };
   // The page floats its Voice Mode and Recording windows in a window of their
   // own opened with `window.open("")`; present only when this app allows that,
-  // so an older app keeps them in the page.
+  // so an older app keeps them in the page. The window is moved by its title
+  // bar and has no way back into the page or to the main window.
   readonly voiceWindow: {
-    // Brings the main window to the front, from the floating window.
-    showMainWindow(): Promise<void>;
+    readonly floats: true;
+    // Fired when the floating voice window closes directly (user or WM close,
+    // not main-process teardown), with the frame name passed to `window.open`.
+    onClosed(callback: (frameName: string) => void): () => void;
   };
   // The page reports the language the person chose in Settings › Language,
   // and again on every change, so the app's menus, tray, notifications and
@@ -242,6 +260,13 @@ export interface LingerDesktopApi {
     ): Promise<DesktopDriverActionResult>;
     clearInstallState?(): Promise<void>;
   };
+  // Local model storage folder opener and file revealer scoped strictly to the
+  // main-process-resolved models directory. Older desktop apps lack it, so the
+  // page falls back to copy-only path display.
+  readonly localModelsStorage?: {
+    openFolder(): Promise<LocalModelsStorageActionResult>;
+    revealPath(targetPath: string): Promise<LocalModelsStorageActionResult>;
+  };
 }
 
 export const IPC = {
@@ -264,6 +289,8 @@ export const IPC = {
   driverUpdateInstallStateEvent: "driver-update.install-state.event",
   driverUpdateStartInstall: "driver-update.start-install",
   driverUpdateClearState: "driver-update.clear-state",
+  localModelsStorageOpenFolder: "local-models-storage.open-folder",
+  localModelsStorageRevealPath: "local-models-storage.reveal-path",
   localAccountAvailable: "local-account.available",
   localAccountSignIn: "local-account.sign-in",
   localServerOwned: "local-server.owned",
@@ -284,7 +311,7 @@ export const IPC = {
   previewCommand: "preview.command",
   previewClose: "preview.close",
   previewState: "preview.state",
-  voiceWindowShowMain: "voice-window.show-main",
+  voiceWindowClosed: "voice-window.closed",
   languageSet: "language.set",
   diagnosticsSave: "diagnostics.save",
 } as const;

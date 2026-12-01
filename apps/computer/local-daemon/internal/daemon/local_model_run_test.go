@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -17,11 +19,21 @@ import (
 
 const localRunModel = "localmodels-library/localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B-Q4_K_M"
 
-type localModelOperationResolver struct{ fakeOperationResolver }
+type localModelOperationResolver struct {
+	fakeOperationResolver
+	piAgentDir string
+}
 
 func (r localModelOperationResolver) Resolve(ctx context.Context, command protocol.Command, request json.RawMessage) (provider.OperationSpec, error) {
 	spec, err := r.fakeOperationResolver.Resolve(ctx, command, request)
 	spec.Model = localRunModel
+	if r.piAgentDir != "" {
+		spec.TenantID = command.TenantID
+		spec.OwnerActorID = "owner-1"
+		spec.AgentID = command.AgentID
+		spec.ScopeID = command.ExecutionContextKey
+		spec.Environment = map[string]string{"PI_CODING_AGENT_DIR": r.piAgentDir}
+	}
 	return spec, err
 }
 
@@ -138,4 +150,402 @@ func TestEnsureLocalModelSkipsRunsWithoutAPiModel(t *testing.T) {
 	if code, err := d.ensureLocalModel(t.Context(), "pi", localRunModel); code != "" || err != nil || len(library.ensured) != 1 {
 		t.Fatalf("a loaded model: code %q, err %v, calls %v", code, err, library.ensured)
 	}
+}
+
+// A Pi Run on a library model holds an active use lease while the provider runs
+// and releases it once after the terminal event, preventing idle auto-unload
+// mid-run without leaking leases.
+func TestPiRunHoldsAndReleasesLocalModelUseLease(t *testing.T) {
+	device, err := transport.GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := mustJSON(map[string]any{
+		"kind": "run.start", "runtime": map[string]any{"type": "pi"},
+		"input": map[string]any{"type": "text", "text": "hello"},
+	})
+	streamRelease := make(chan struct{})
+	stream := &fakeStream{
+		commands: []protocol.Command{
+			{Type: "runner.welcome", ConnectionEpoch: 7, ServiceFeatures: []string{serviceFeatureLocalModelUnavailable}},
+			{Type: protocol.CommandRegistrationSnapshot, CommandID: "registration-snapshot-1", ConnectionEpoch: 7,
+				Payload: mustJSON([]transport.RuntimeRegistration{{
+					RegistrationID: "reg-1",
+					Observation: transport.RegistrationObservation{
+						TenantID: "tenant-1", OwnerActorID: "owner-1", ProviderType: "pi",
+						Status: "online", Revision: 1, Capabilities: []string{"turn"},
+					},
+				}})},
+			{Type: protocol.CommandOperationStart, CommandID: "cmd-lease-1",
+				ProtocolVersion: "1.2", TenantID: "tenant-1", RunnerID: "computer-1", RegistrationID: "reg-1", AssignmentRevision: 1,
+				AgentID: "agent-1", OperationID: "op-lease-1", ConnectionEpoch: 7, Payload: payload,
+				RunnerRevision: 1, Generation: 1, ExecutionLeaseID: "lease-1", WorkspaceGrantID: "grant-1", RuntimeType: "pi",
+				ExecutionContextKey: "context-lease-1", RuntimeInstanceID: "runtime-1", ContextViewRef: testContextViewRef,
+			},
+		},
+		wait: streamRelease,
+	}
+	library := &fakeLocalModels{}
+	providerStarted := make(chan struct{}, 1)
+	providerRelease := make(chan struct{})
+	d, err := newTestDaemon(t, Options{
+		ComputerID:        "computer-1",
+		OperationResolver: localModelOperationResolver{piAgentDir: t.TempDir()},
+		ControlPlane:      fakeControlPlane{stream: stream},
+		IdentityStore:     fakeStore{value: device},
+		LocalModels:       library,
+		Executor: provider.Executor{
+			RuntimeHomeRoot: t.TempDir(),
+			TempBase:        t.TempDir(),
+			NewBackend: func(string, native.Profile) (native.Runtime, error) {
+				providerStarted <- struct{}{}
+				return heldBackend{release: providerRelease}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.daemonID = device.DaemonID
+	done := make(chan error, 1)
+	go func() { done <- d.runConnection(context.Background(), device) }()
+
+	select {
+	case <-providerStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Pi provider did not start")
+	}
+	library.mu.Lock()
+	activeWhileRunning := library.activeLeases[localRunModel]
+	releasesWhileRunning := library.leaseReleases
+	library.mu.Unlock()
+	if activeWhileRunning != 1 || releasesWhileRunning != 0 {
+		t.Fatalf("while running: activeLeases=%d releases=%d, want 1 and 0", activeWhileRunning, releasesWhileRunning)
+	}
+
+	close(providerRelease)
+	awaitAcceptedOperationEvent(t, stream, "op-lease-1", protocol.EventOperationCompleted)
+	close(streamRelease)
+	if err := <-done; !errors.Is(err, io.EOF) {
+		t.Fatalf("runConnection() error = %v, want EOF", err)
+	}
+	d.WaitForOperations()
+
+	library.mu.Lock()
+	activeAfter := library.activeLeases[localRunModel]
+	releasesAfter := library.leaseReleases
+	library.mu.Unlock()
+	if activeAfter != 0 || releasesAfter != 1 {
+		t.Fatalf("after terminal event: activeLeases=%d releases=%d, want 0 and 1", activeAfter, releasesAfter)
+	}
+}
+
+func TestPiRunEmitsLoadingLocalModelStatusBeforeEnsureLoaded(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		features     []string
+		standby      bool
+		wantPreStart bool
+	}{
+		{"standby with loading status feature", []string{serviceFeatureLocalModelUnavailable, serviceFeatureLocalModelLoadingStatus}, true, true},
+		{"standby without loading status feature", []string{serviceFeatureLocalModelUnavailable}, true, false},
+		{"already loaded with loading status feature", []string{serviceFeatureLocalModelUnavailable, serviceFeatureLocalModelLoadingStatus}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			device, err := transport.GenerateIdentity()
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload := mustJSON(map[string]any{
+				"kind": "run.start", "runtime": map[string]any{"type": "pi"},
+				"input": map[string]any{"type": "text", "text": "hello"},
+			})
+			stream := &fakeStream{commands: []protocol.Command{
+				{Type: "runner.welcome", ConnectionEpoch: 7, ServiceFeatures: tc.features},
+				{Type: protocol.CommandRegistrationSnapshot, CommandID: "registration-snapshot-1", ConnectionEpoch: 7,
+					Payload: mustJSON([]transport.RuntimeRegistration{{
+						RegistrationID: "reg-1",
+						Observation: transport.RegistrationObservation{
+							TenantID: "tenant-1", OwnerActorID: "owner-1", ProviderType: "pi",
+							Status: "online", Revision: 1, Capabilities: []string{"turn"},
+						},
+					}})},
+				{Type: protocol.CommandOperationStart, CommandID: "cmd-loading-1",
+					ProtocolVersion: "1.2", TenantID: "tenant-1", RunnerID: "computer-1", RegistrationID: "reg-1", AssignmentRevision: 1,
+					AgentID: "agent-1", OperationID: "op-loading-1", ConnectionEpoch: 7, Payload: payload,
+					RunnerRevision: 1, Generation: 1, ExecutionLeaseID: "lease-1", WorkspaceGrantID: "grant-1", RuntimeType: "pi",
+					ExecutionContextKey: "context-1", RuntimeInstanceID: "runtime-1", ContextViewRef: testContextViewRef,
+				},
+			}}
+			library := &fakeLocalModels{
+				standby:   map[string]bool{localRunModel: tc.standby},
+				ensureErr: &localmodels.LocalModelLoadError{Code: "LOAD_NO_ROOM", ModelID: "qwen3-4b:Q4_K_M"},
+			}
+			daemon, err := newTestDaemon(t, Options{
+				ComputerID:        "computer-1",
+				OperationResolver: localModelOperationResolver{},
+				ControlPlane:      fakeControlPlane{stream: stream},
+				IdentityStore:     fakeStore{value: device},
+				LocalModels:       library,
+				Executor: provider.Executor{NewBackend: func(string, native.Profile) (native.Runtime, error) {
+					return nil, errors.New("the Runtime must not start")
+				}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			daemon.daemonID = device.DaemonID
+			if err := daemon.runConnection(context.Background(), device); !errors.Is(err, io.EOF) {
+				t.Fatalf("runConnection error = %v, want EOF", err)
+			}
+			var foundLoadingEvent bool
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				events := stream.snapshotEvents()
+				var terminal bool
+				for _, ev := range events {
+					if ev.Type == protocol.EventOperationFailed {
+						terminal = true
+					}
+					if ev.Type == protocol.EventOperationEvent {
+						var body map[string]any
+						if json.Unmarshal(ev.Payload, &body) == nil &&
+							body["type"] == "status.changed" &&
+							body["status"] == "queued" &&
+							body["stage"] == "loading_local_model" {
+							foundLoadingEvent = true
+						}
+					}
+				}
+				if terminal {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if foundLoadingEvent != tc.wantPreStart {
+				t.Fatalf("foundLoadingEvent = %v, want %v", foundLoadingEvent, tc.wantPreStart)
+			}
+		})
+	}
+}
+
+type windowAwareLocalModels struct {
+	*fakeLocalModels
+	nominalWindow   int
+	effectiveWindow int
+	onEnsure        func()
+}
+
+func (w *windowAwareLocalModels) EnsureLoaded(ctx context.Context, piModel string) error {
+	if err := w.fakeLocalModels.EnsureLoaded(ctx, piModel); err != nil {
+		return err
+	}
+	if w.onEnsure != nil {
+		w.onEnsure()
+	}
+	return nil
+}
+
+func (w *windowAwareLocalModels) PiModelContextWindow(piModel string) int {
+	if piModel == localRunModel {
+		return w.nominalWindow
+	}
+	return 0
+}
+
+func (w *windowAwareLocalModels) PiModelEffectiveContextWindow(piModel string) int {
+	if piModel == localRunModel {
+		return w.effectiveWindow
+	}
+	return 0
+}
+
+type contextWindowResolver struct {
+	localModelOperationResolver
+	contextWindow int
+}
+
+func (r contextWindowResolver) Resolve(ctx context.Context, command protocol.Command, request json.RawMessage) (provider.OperationSpec, error) {
+	spec, err := r.localModelOperationResolver.Resolve(ctx, command, request)
+	spec.ContextWindow = r.contextWindow
+	return spec, err
+}
+
+func TestResolveLocalModelContextWindowAndOffLockPiSync(t *testing.T) {
+	t.Run("prefers effective posture, preserves discovered when posture missing, falls back to nominal", func(t *testing.T) {
+		withEffective := &Daemon{localModels: &windowAwareLocalModels{
+			fakeLocalModels: &fakeLocalModels{},
+			nominalWindow:   131072,
+			effectiveWindow: 16384,
+		}}
+		if got := withEffective.resolveLocalModelContextWindow("pi", localRunModel, 65536); got != 16384 {
+			t.Fatalf("effective present: got %d, want 16384", got)
+		}
+
+		withoutEffective := &Daemon{localModels: &windowAwareLocalModels{
+			fakeLocalModels: &fakeLocalModels{},
+			nominalWindow:   131072,
+			effectiveWindow: 0,
+		}}
+		if got := withoutEffective.resolveLocalModelContextWindow("pi", localRunModel, 32768); got != 32768 {
+			t.Fatalf("effective missing with discovered: got %d, want 32768", got)
+		}
+		if got := withoutEffective.resolveLocalModelContextWindow("pi", localRunModel, 0); got != 131072 {
+			t.Fatalf("effective missing without discovered: got %d, want 131072", got)
+		}
+	})
+
+	t.Run("operation start syncs Pi settings before acquiring admissionMu", func(t *testing.T) {
+		root := t.TempDir()
+		stateDir := filepath.Join(root, "localmodels", "state")
+		agentDir := filepath.Join(root, "localmodels", "tools", "gateway-home", ".pi", "agent")
+		if err := os.MkdirAll(agentDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		settingsPath := filepath.Join(agentDir, "settings.json")
+		if err := os.WriteFile(settingsPath, []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		device, err := transport.GenerateIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := mustJSON(map[string]any{
+			"kind": "run.start", "runtime": map[string]any{"type": "pi"},
+			"input": map[string]any{"type": "text", "text": "hello"},
+		})
+		streamRelease := make(chan struct{})
+		stream := &fakeStream{
+			commands: []protocol.Command{
+				{Type: "runner.welcome", ConnectionEpoch: 7},
+				{Type: protocol.CommandRegistrationSnapshot, CommandID: "reg-snap-1", ConnectionEpoch: 7,
+					Payload: mustJSON([]transport.RuntimeRegistration{{
+						RegistrationID: "reg-1",
+						Observation: transport.RegistrationObservation{
+							TenantID: "tenant-1", OwnerActorID: "owner-1", ProviderType: "pi",
+							Status: "online", Revision: 1, Capabilities: []string{"turn"},
+						},
+					}})},
+				{Type: protocol.CommandOperationStart, CommandID: "cmd-sync-1",
+					ProtocolVersion: "1.2", TenantID: "tenant-1", RunnerID: "computer-1", RegistrationID: "reg-1", AssignmentRevision: 1,
+					AgentID: "agent-1", OperationID: "op-sync-1", ConnectionEpoch: 7, Payload: payload,
+					RunnerRevision: 1, Generation: 1, ExecutionLeaseID: "lease-1", WorkspaceGrantID: "grant-1", RuntimeType: "pi",
+					ExecutionContextKey: "context-sync-1", RuntimeInstanceID: "runtime-1", ContextViewRef: testContextViewRef,
+				},
+			},
+			wait: streamRelease,
+		}
+
+		ensured := make(chan struct{})
+		var observedContextWindow int
+		var d *Daemon
+		library := &windowAwareLocalModels{
+			fakeLocalModels: &fakeLocalModels{},
+			nominalWindow:   131072,
+			effectiveWindow: 0,
+			onEnsure: func() {
+				// Hold admissionMu while EnsureLoaded returns so SyncPiCompactionSettings
+				// can only finish if it runs before d.admissionMu.Lock().
+				d.admissionMu.Lock()
+				close(ensured)
+			},
+		}
+		d, err = newTestDaemon(t, Options{
+			ComputerID: "computer-1",
+			OperationResolver: contextWindowResolver{
+				localModelOperationResolver: localModelOperationResolver{piAgentDir: agentDir},
+				contextWindow:               32768,
+			},
+			ControlPlane:  fakeControlPlane{stream: stream},
+			IdentityStore: fakeStore{value: device},
+			LocalModels:   library,
+			Executor: provider.Executor{
+				RuntimeHomeRoot: t.TempDir(),
+				TempBase:        t.TempDir(),
+				ManagedPiRoots:  func() []string { return []string{stateDir} },
+				NewBackend: func(_ string, _ native.Profile) (native.Runtime, error) {
+					return captureContextWindowBackend{onStart: func(spec native.RunSpec) {
+						observedContextWindow = spec.ContextWindow
+					}}, nil
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.daemonID = device.DaemonID
+
+		done := make(chan error, 1)
+		go func() { done <- d.runConnection(context.Background(), device) }()
+
+		select {
+		case <-ensured:
+		case <-time.After(5 * time.Second):
+			t.Fatal("EnsureLoaded was not called")
+		}
+		// Wait for settings.json sync while admissionMu is still held.
+		deadline := time.Now().Add(5 * time.Second)
+		synced := false
+		for time.Now().Before(deadline) {
+			raw, readErr := os.ReadFile(settingsPath)
+			if readErr == nil && len(raw) > 2 {
+				var doc map[string]any
+				if json.Unmarshal(raw, &doc) == nil {
+					if compaction, ok := doc["compaction"].(map[string]any); ok {
+						if overrides, ok := compaction["modelOverrides"].(map[string]any); ok {
+							if _, ok := overrides[localRunModel]; ok {
+								synced = true
+								break
+							}
+						}
+					}
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		d.admissionMu.Unlock()
+		if !synced {
+			t.Fatal("Pi settings.json was not synced off admissionMu")
+		}
+
+		awaitAcceptedOperationEvent(t, stream, "op-sync-1", protocol.EventOperationCompleted)
+		close(streamRelease)
+		if err := <-done; !errors.Is(err, io.EOF) {
+			t.Fatalf("runConnection() error = %v, want EOF", err)
+		}
+		d.WaitForOperations()
+
+		if observedContextWindow != 32768 {
+			t.Fatalf("observed RunSpec.ContextWindow = %d, want preserved discovered 32768", observedContextWindow)
+		}
+		raw, err := os.ReadFile(settingsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		override := doc["compaction"].(map[string]any)["modelOverrides"].(map[string]any)[localRunModel].(map[string]any)
+		if override["reserveTokens"] != float64(8192) || override["keepRecentTokens"] != float64(4096) {
+			t.Fatalf("synced override = %+v, want (8192, 4096)", override)
+		}
+	})
+}
+
+type captureContextWindowBackend struct {
+	onStart func(native.RunSpec)
+}
+
+func (b captureContextWindowBackend) Start(_ context.Context, _ string, spec native.RunSpec) (*native.Run, error) {
+	if b.onStart != nil {
+		b.onStart(spec)
+	}
+	events := make(chan native.Event)
+	outcome := make(chan native.Outcome, 1)
+	close(events)
+	outcome <- native.Outcome{Status: "completed"}
+	close(outcome)
+	return &native.Run{Events: events, Outcome: outcome}, nil
 }

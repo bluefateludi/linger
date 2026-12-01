@@ -50,7 +50,15 @@ export const computersMessages = defineMessages("computers", {
     "Keeps this computer awake for overnight Memory and Wiki tasks.",
   preventSleepFailed: "Could not update sleep setting. Try again.",
   access: "Access",
-  accessDescription: "Browser & folders",
+  accessDescription: "Browser, desktop apps & folders",
+  allowedDesktopApps: "Allowed Desktop Apps",
+  noAllowedDesktopApps:
+    "No desktop apps have permanent access yet. Approve an app with Always allow to list it here.",
+  loadAppGrantsError: "Could not load allowed desktop apps.",
+  allowedForAgent: "{agent} · {bundleId}",
+  revoke: "Revoke",
+  revoking: "Revoking…",
+  revokeAppGrantError: "Could not revoke app access. Try again.",
   foldersCount: {
     one: "{count} folder",
     other: "{count} folders",
@@ -230,13 +238,10 @@ export const computersMessages = defineMessages("computers", {
     "You don't have a Local Computer yet. Connect one in Settings > Computers first. Cloud Computers can't use your browser.",
   computer: "Computer",
   computerOfflineOption: "{computer} (offline)",
-  replaceToken: "Replace token",
   disconnect: "Disconnect",
   disconnecting: "Disconnecting…",
-  extensionToken: "Extension token",
-  pasteTokenFromExtension: "Paste the token from Playwright Extension",
-  noExtensionYet: "No extension yet? <link>Install Playwright Extension</link>",
-  connectingUpToMinute: "Connecting, up to 1 minute…",
+  noLingerExtensionYet:
+    "No extension yet? <link>Install Linger Chrome Extension</link>",
   checkingBrowserStatus: "Checking browser status…",
   browserComputerOffline:
     "This Computer is offline. Make sure it's on and running Linger Computer.",
@@ -251,13 +256,13 @@ export const computersMessages = defineMessages("computers", {
 
   // What a Computer reports about its browser.
   browserConnectedLabel: "Browser tasks use your Chrome and its sign-ins.",
-  tokenExpired: "Token expired",
-  tokenExpiredLabel: "Copy a new token from the extension, then reconnect.",
+  tokenExpired: "Connection expired",
+  tokenExpiredLabel: "Reconnect Chrome to continue.",
   chromeUnavailable: "Chrome unavailable",
   chromeUnavailableLabel: "Open Chrome on this Computer, then reconnect.",
   extensionUnavailable: "Extension unavailable",
   extensionNotFound:
-    "Playwright Extension not found. Install and enable it in Chrome, then reconnect.",
+    "Linger Chrome Extension wasn't found. Install and enable it in Chrome, then reconnect.",
   notConnected: "Not connected",
   notConnectedLabel:
     "Agent browser tasks wait until you connect your everyday Chrome.",
@@ -269,23 +274,37 @@ export const computersMessages = defineMessages("computers", {
   browserStatusUnknown: "Browser status unknown",
 
   // Why connecting the browser failed.
-  browserInvalidToken:
-    "Can't read this token. Copy the full line that starts with PLAYWRIGHT_MCP_EXTENSION_TOKEN=, or only the token after the equals sign.",
   browserComputerNotFound:
     "Can't find this Computer. It may have been removed.",
   browserOutdated:
     "Linger Computer on this Computer is out of date. Update it, then connect your browser.",
   browserTimeout:
     "Connection timed out. Make sure Chrome is open and the extension is enabled, then try again.",
-  browserTokenRejected:
-    "The extension didn't accept this token. Copy the current token from the extension, then reconnect.",
   chromeNotInstalled:
     "Google Chrome isn't installed on this Computer. Install Chrome first.",
   browserBusy: "An Agent task is using this Chrome. Connect after it finishes.",
   browserConnectionDamaged:
-    "The saved browser connection on this Computer is damaged. Paste a token to reconnect.",
+    "The saved browser connection on this Computer is damaged. Connect Chrome again.",
+  browserConnectionRejected:
+    "The Chrome extension rejected this connection. Try connecting Chrome again.",
   browserConnectFailed:
     "This Computer couldn't connect to your browser. Try again later.",
   browserConnectUnavailable:
     "Can't connect to the browser right now. Try again later.",
+  browserPairingExpired:
+    "The pairing request expired. Start again to get a new code.",
+  browserDisconnected:
+    "Chrome was disconnected. Connect Chrome again to continue.",
+  browserProfileMismatch:
+    "The Chrome profile didn't match the authorized Linger profile. Approve pairing in the active profile.",
+
+  // Pairing Chrome through the Linger Chrome Extension.
+  pairingCodeLabel: "Confirmation code",
+  pairingWaitingForChrome: "Confirm this code in Chrome.",
+  pairingVerifying: "Verifying Chrome connection…",
+  startingPairing: "Starting pairing…",
+  cancellingPairing: "Cancelling…",
+  startPairingAgain: "Try again",
+  fileAccessHint:
+    'To upload local files, enable "Allow access to file URLs" in the Linger extension settings.',
 });

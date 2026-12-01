@@ -21,13 +21,15 @@ import {
   useWikiDisplayState,
 } from "@/features/wiki/wiki-display-state";
 import { usePersonalWikiRefresh } from "@/features/wiki/wiki-refresh";
-import { WikiRefreshBanner } from "@/features/wiki/wiki-refresh-status";
+import {
+  WikiRefreshBanner,
+  WikiRefreshFailureNotice,
+} from "@/features/wiki/wiki-refresh-status";
 import { useAnotherMeActorId } from "@/features/wiki/wiki-working-card";
 import { nodeMoments, parseEmbeddedWikiGraph } from "./wiki-graph-model";
 import { WikiBack } from "@/features/wiki/wiki-home-page";
 import { wikiMessages } from "@/features/wiki/wiki.messages";
 import { WikiKnowledgeGraph } from "./wiki-knowledge-graph";
-import { usePeriodReports } from "./wiki-period-reports";
 import { wikiTimelineMessages as m } from "./wiki-timeline.messages";
 
 const DailyPanel = lazy(async () => {
@@ -55,7 +57,6 @@ export function WikiGraphPage() {
   const tenantId = requireRoomRouteParam(useParams().tenantId, "Tenant");
   const [searchParams] = useSearchParams();
   const initialDay = searchParams.get("day");
-  const reports = usePeriodReports(tenantId, "daily");
   const anotherMe = useAnotherMeActorId(tenantId);
   const [selectedReport, setSelectedReport] = useState<
     | {
@@ -97,12 +98,10 @@ export function WikiGraphPage() {
     <main className="wiki-graph-page flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-app-surface">
       <header className="wiki-graph-page-header px-4 pt-4 pb-6">
         <WikiBack />
-        <h1 className="mb-2 text-2xl text-foreground">{t(m.dailyReport)}</h1>
-        <p className="text-sm text-muted-foreground">
-          {reports.isPending
-            ? t(wikiMessages.loadingReports)
-            : t(m.reportCount, { count: reports.data?.length ?? 0 })}
-        </p>
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="text-2xl text-foreground">{t(m.dailyReport)}</h1>
+          <WikiRefreshFailureNotice {...refresh} tenantId={tenantId} />
+        </div>
       </header>
 
       <div className="px-3 md:px-4">
@@ -198,17 +197,9 @@ export function WikiGraphPage() {
             )}
             dailyPanel={
               selectedReport ? (
-                <Suspense
-                  fallback={
-                    <div role="status" className="wiki-graph-daily-panel p-4">
-                      {t(
-                        selectedReport.kind === "daily"
-                          ? m.loadingDaily
-                          : m.loadingWeekly,
-                      )}
-                    </div>
-                  }
-                >
+                // Nothing shows while the report's code loads, so the
+                // timeline keeps its layout until the dialog opens over it.
+                <Suspense fallback={null}>
                   <DailyPanel
                     key={tenantId}
                     day={selectedReport.day}

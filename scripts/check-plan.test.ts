@@ -40,6 +40,7 @@ describe("CI outputs", () => {
       "packages/service-kit/src/index.ts",
       "contracts/openapi/teamhub-agent-api/openapi.yaml",
     ],
+    "chrome-extension": ["apps/chrome-extension/src/background.ts"],
     installer: [
       "apps/linger-installer/src/main.ts",
       "packages/local-installation/src/index.ts",
@@ -75,6 +76,16 @@ describe("CI outputs", () => {
       "Makefile",
       ".github/workflows/ci.yml",
     ],
+    "teamhub-migrations": [
+      "apps/teamhub/migrations/00898_voice_settings.sql",
+      "apps/teamhub/internal/platform/migrations/migrations.go",
+      "apps/teamhub/tests/integration/fresh_postgres_migration_test.go",
+      "apps/teamhub/tests/integration/repository_path_test.go",
+      "apps/teamhub/tests/testsupport/database/control.go",
+      "apps/teamhub/scripts/with-test-database.sh",
+      "apps/teamhub/go.mod",
+      ".github/workflows/ci.yml",
+    ],
   };
   const nodeEverything = [
     "package.json",
@@ -93,6 +104,7 @@ describe("CI outputs", () => {
     "web",
     "packages",
     "teamhub-cli",
+    "chrome-extension",
     "installer",
     "desktop",
     "contracts",
@@ -100,7 +112,7 @@ describe("CI outputs", () => {
 
   it("lists the CI output keys", () => {
     expect([...CI_KEYS].sort()).toEqual(
-      [...nodeKeys, "teamhub", "computer-go"].sort(),
+      [...nodeKeys, "teamhub", "computer-go", "teamhub-migrations"].sort(),
     );
   });
 
@@ -123,6 +135,12 @@ describe("CI outputs", () => {
     expect(Object.values(ci(["README.md"]))).toEqual(
       CI_KEYS.map(() => "false"),
     );
+  });
+
+  it("skips the fresh migration job for other TeamHub changes", () => {
+    const outputs = ci(["apps/teamhub/internal/app/app.go"]);
+    expect(outputs.teamhub).toBe("true");
+    expect(outputs["teamhub-migrations"]).toBe("false");
   });
 
   it("keeps a nested package.json out of the everything set", () => {
@@ -243,6 +261,17 @@ describe("local plan", () => {
       "check-repository",
       "check-docs",
     ]);
+  });
+
+  it("runs check-scripts-fast for verify-linger script changes", () => {
+    const file =
+      ".agents/skills/verify-linger/scripts/verify-network-faults.mjs";
+    expect(local([file])).toEqual([
+      "check-repository",
+      "check-docs",
+      "check-scripts-fast",
+    ]);
+    expect(Object.values(ci([file]))).toEqual(CI_KEYS.map(() => "false"));
   });
 });
 

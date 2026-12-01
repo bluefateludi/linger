@@ -533,6 +533,21 @@ func (e AgentRuntimeSharedTaskScopeVersion) Valid() bool {
 	}
 }
 
+// Defines values for AgentRuntimeWorkingStatusChangedEventStage.
+const (
+	LoadingLocalModel AgentRuntimeWorkingStatusChangedEventStage = "loading_local_model"
+)
+
+// Valid indicates whether the value is a known member of the AgentRuntimeWorkingStatusChangedEventStage enum.
+func (e AgentRuntimeWorkingStatusChangedEventStage) Valid() bool {
+	switch e {
+	case LoadingLocalModel:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentRuntimeWorkingStatusChangedEventStatus.
 const (
 	AgentRuntimeWorkingStatusChangedEventStatusQueued            AgentRuntimeWorkingStatusChangedEventStatus = "queued"
@@ -878,6 +893,33 @@ func (e LocalModelCapability) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelDegradationReason.
+const (
+	LocalModelDegradationReasonAboveSoftBudget  LocalModelDegradationReason = "above_soft_budget"
+	LocalModelDegradationReasonForcedOvercommit LocalModelDegradationReason = "forced_overcommit"
+	LocalModelDegradationReasonOomRetry         LocalModelDegradationReason = "oom_retry"
+	LocalModelDegradationReasonReducedContext   LocalModelDegradationReason = "reduced_context"
+	LocalModelDegradationReasonReducedSlots     LocalModelDegradationReason = "reduced_slots"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelDegradationReason enum.
+func (e LocalModelDegradationReason) Valid() bool {
+	switch e {
+	case LocalModelDegradationReasonAboveSoftBudget:
+		return true
+	case LocalModelDegradationReasonForcedOvercommit:
+		return true
+	case LocalModelDegradationReasonOomRetry:
+		return true
+	case LocalModelDegradationReasonReducedContext:
+		return true
+	case LocalModelDegradationReasonReducedSlots:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelDownloadProgressStep.
 const (
 	LocalModelDownloadStepDownload LocalModelDownloadProgressStep = "download"
@@ -1115,6 +1157,27 @@ func (e LocalModelHostPlatform) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelKvQuant.
+const (
+	LocalModelKvQuantF16 LocalModelKvQuant = "f16"
+	LocalModelKvQuantQ40 LocalModelKvQuant = "q4_0"
+	LocalModelKvQuantQ80 LocalModelKvQuant = "q8_0"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelKvQuant enum.
+func (e LocalModelKvQuant) Valid() bool {
+	switch e {
+	case LocalModelKvQuantF16:
+		return true
+	case LocalModelKvQuantQ40:
+		return true
+	case LocalModelKvQuantQ80:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelNoteCode.
 const (
 	LocalModelNoteNoRoomToLoad LocalModelNoteCode = "NO_ROOM_TO_LOAD"
@@ -1169,6 +1232,24 @@ func (e LocalModelPoolHolderKind) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelPressureWarningLevel.
+const (
+	LocalModelPressureWarningLevelHigh LocalModelPressureWarningLevel = "high"
+	LocalModelPressureWarningLevelSoft LocalModelPressureWarningLevel = "soft"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelPressureWarningLevel enum.
+func (e LocalModelPressureWarningLevel) Valid() bool {
+	switch e {
+	case LocalModelPressureWarningLevelHigh:
+		return true
+	case LocalModelPressureWarningLevelSoft:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelState.
 const (
 	LocalModelStateAbsent      LocalModelState = "absent"
@@ -1193,6 +1274,27 @@ func (e LocalModelState) Valid() bool {
 	case LocalModelStateLoaded:
 		return true
 	case LocalModelStateLoading:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelStorageFileRole.
+const (
+	LocalModelStorageFileRoleMmproj  LocalModelStorageFileRole = "mmproj"
+	LocalModelStorageFileRoleOther   LocalModelStorageFileRole = "other"
+	LocalModelStorageFileRoleWeights LocalModelStorageFileRole = "weights"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelStorageFileRole enum.
+func (e LocalModelStorageFileRole) Valid() bool {
+	switch e {
+	case LocalModelStorageFileRoleMmproj:
+		return true
+	case LocalModelStorageFileRoleOther:
+		return true
+	case LocalModelStorageFileRoleWeights:
 		return true
 	default:
 		return false
@@ -1274,6 +1376,234 @@ func (e LocalRuntimeType) Valid() bool {
 	case LocalRuntimeTypeCodex:
 		return true
 	case LocalRuntimeTypePi:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalSpeechDownloadProgressStep.
+const (
+	LocalSpeechDownloadStepDownload LocalSpeechDownloadProgressStep = "download"
+	LocalSpeechDownloadStepVerify   LocalSpeechDownloadProgressStep = "verify"
+)
+
+// Valid indicates whether the value is a known member of the LocalSpeechDownloadProgressStep enum.
+func (e LocalSpeechDownloadProgressStep) Valid() bool {
+	switch e {
+	case LocalSpeechDownloadStepDownload:
+		return true
+	case LocalSpeechDownloadStepVerify:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalSpeechEffectiveDevice.
+const (
+	LocalSpeechEffectiveDeviceCpu      LocalSpeechEffectiveDevice = "cpu"
+	LocalSpeechEffectiveDeviceCuda     LocalSpeechEffectiveDevice = "cuda"
+	LocalSpeechEffectiveDeviceDirectml LocalSpeechEffectiveDevice = "directml"
+	LocalSpeechEffectiveDeviceMetal    LocalSpeechEffectiveDevice = "metal"
+	LocalSpeechEffectiveDeviceVulkan   LocalSpeechEffectiveDevice = "vulkan"
+)
+
+// Valid indicates whether the value is a known member of the LocalSpeechEffectiveDevice enum.
+func (e LocalSpeechEffectiveDevice) Valid() bool {
+	switch e {
+	case LocalSpeechEffectiveDeviceCpu:
+		return true
+	case LocalSpeechEffectiveDeviceCuda:
+		return true
+	case LocalSpeechEffectiveDeviceDirectml:
+		return true
+	case LocalSpeechEffectiveDeviceMetal:
+		return true
+	case LocalSpeechEffectiveDeviceVulkan:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalSpeechEngine.
+const (
+	LocalSpeechEngineSherpaOnnx LocalSpeechEngine = "sherpa-onnx"
+	LocalSpeechEngineWhisperCpp LocalSpeechEngine = "whisper.cpp"
+)
+
+// Valid indicates whether the value is a known member of the LocalSpeechEngine enum.
+func (e LocalSpeechEngine) Valid() bool {
+	switch e {
+	case LocalSpeechEngineSherpaOnnx:
+		return true
+	case LocalSpeechEngineWhisperCpp:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalSpeechFallbackReason.
+const (
+	LocalSpeechFallbackCpuOptimalForInt8         LocalSpeechFallbackReason = "cpu_optimal_for_int8"
+	LocalSpeechFallbackDriverUpdateRequired      LocalSpeechFallbackReason = "driver_update_required"
+	LocalSpeechFallbackGpuEngineUnavailable      LocalSpeechFallbackReason = "gpu_engine_unavailable"
+	LocalSpeechFallbackGpuInitFailed             LocalSpeechFallbackReason = "gpu_init_failed"
+	LocalSpeechFallbackGpuUnsupportedPlatform    LocalSpeechFallbackReason = "gpu_unsupported_platform"
+	LocalSpeechFallbackInsufficientUnifiedMemory LocalSpeechFallbackReason = "insufficient_unified_memory"
+	LocalSpeechFallbackInsufficientVram          LocalSpeechFallbackReason = "insufficient_vram"
+	LocalSpeechFallbackMemoryPressureCritical    LocalSpeechFallbackReason = "memory_pressure_critical"
+	LocalSpeechFallbackMemoryPressureWarn        LocalSpeechFallbackReason = "memory_pressure_warn"
+	LocalSpeechFallbackNoSupportedGpu            LocalSpeechFallbackReason = "no_supported_gpu"
+	LocalSpeechFallbackRuntimeOomFallback        LocalSpeechFallbackReason = "runtime_oom_fallback"
+	LocalSpeechFallbackVulkanUnavailable         LocalSpeechFallbackReason = "vulkan_unavailable"
+	LocalSpeechFallbackYieldedToLlm              LocalSpeechFallbackReason = "yielded_to_llm"
+)
+
+// Valid indicates whether the value is a known member of the LocalSpeechFallbackReason enum.
+func (e LocalSpeechFallbackReason) Valid() bool {
+	switch e {
+	case LocalSpeechFallbackCpuOptimalForInt8:
+		return true
+	case LocalSpeechFallbackDriverUpdateRequired:
+		return true
+	case LocalSpeechFallbackGpuEngineUnavailable:
+		return true
+	case LocalSpeechFallbackGpuInitFailed:
+		return true
+	case LocalSpeechFallbackGpuUnsupportedPlatform:
+		return true
+	case LocalSpeechFallbackInsufficientUnifiedMemory:
+		return true
+	case LocalSpeechFallbackInsufficientVram:
+		return true
+	case LocalSpeechFallbackMemoryPressureCritical:
+		return true
+	case LocalSpeechFallbackMemoryPressureWarn:
+		return true
+	case LocalSpeechFallbackNoSupportedGpu:
+		return true
+	case LocalSpeechFallbackRuntimeOomFallback:
+		return true
+	case LocalSpeechFallbackVulkanUnavailable:
+		return true
+	case LocalSpeechFallbackYieldedToLlm:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalSpeechModelState.
+const (
+	LocalSpeechModelStateAbsent      LocalSpeechModelState = "absent"
+	LocalSpeechModelStateDownloading LocalSpeechModelState = "downloading"
+	LocalSpeechModelStateFailed      LocalSpeechModelState = "failed"
+	LocalSpeechModelStateIdle        LocalSpeechModelState = "idle"
+	LocalSpeechModelStateLoaded      LocalSpeechModelState = "loaded"
+	LocalSpeechModelStateLoading     LocalSpeechModelState = "loading"
+)
+
+// Valid indicates whether the value is a known member of the LocalSpeechModelState enum.
+func (e LocalSpeechModelState) Valid() bool {
+	switch e {
+	case LocalSpeechModelStateAbsent:
+		return true
+	case LocalSpeechModelStateDownloading:
+		return true
+	case LocalSpeechModelStateFailed:
+		return true
+	case LocalSpeechModelStateIdle:
+		return true
+	case LocalSpeechModelStateLoaded:
+		return true
+	case LocalSpeechModelStateLoading:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalSpeechQualityRating.
+const (
+	LocalSpeechQualityFastCjk          LocalSpeechQualityRating = "fast-cjk"
+	LocalSpeechQualityHighMultilingual LocalSpeechQualityRating = "high-multilingual"
+)
+
+// Valid indicates whether the value is a known member of the LocalSpeechQualityRating enum.
+func (e LocalSpeechQualityRating) Valid() bool {
+	switch e {
+	case LocalSpeechQualityFastCjk:
+		return true
+	case LocalSpeechQualityHighMultilingual:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalSpeechRequestedDevice.
+const (
+	LocalSpeechRequestedDeviceCpu LocalSpeechRequestedDevice = "cpu"
+	LocalSpeechRequestedDeviceGpu LocalSpeechRequestedDevice = "gpu"
+)
+
+// Valid indicates whether the value is a known member of the LocalSpeechRequestedDevice enum.
+func (e LocalSpeechRequestedDevice) Valid() bool {
+	switch e {
+	case LocalSpeechRequestedDeviceCpu:
+		return true
+	case LocalSpeechRequestedDeviceGpu:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalSpeechRuntimeState.
+const (
+	LocalSpeechRuntimeStateError   LocalSpeechRuntimeState = "error"
+	LocalSpeechRuntimeStateLoaded  LocalSpeechRuntimeState = "loaded"
+	LocalSpeechRuntimeStateLoading LocalSpeechRuntimeState = "loading"
+	LocalSpeechRuntimeStateStandby LocalSpeechRuntimeState = "standby"
+	LocalSpeechRuntimeStateStopped LocalSpeechRuntimeState = "stopped"
+)
+
+// Valid indicates whether the value is a known member of the LocalSpeechRuntimeState enum.
+func (e LocalSpeechRuntimeState) Valid() bool {
+	switch e {
+	case LocalSpeechRuntimeStateError:
+		return true
+	case LocalSpeechRuntimeStateLoaded:
+		return true
+	case LocalSpeechRuntimeStateLoading:
+		return true
+	case LocalSpeechRuntimeStateStandby:
+		return true
+	case LocalSpeechRuntimeStateStopped:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalSpeechUnavailableCode.
+const (
+	LocalSpeechUnavailableSpeechUnsupported LocalSpeechUnavailableCode = "SPEECH_UNSUPPORTED"
+	LocalSpeechUnavailableToolFailed        LocalSpeechUnavailableCode = "TOOL_FAILED"
+	LocalSpeechUnavailableToolNotInstalled  LocalSpeechUnavailableCode = "TOOL_NOT_INSTALLED"
+)
+
+// Valid indicates whether the value is a known member of the LocalSpeechUnavailableCode enum.
+func (e LocalSpeechUnavailableCode) Valid() bool {
+	switch e {
+	case LocalSpeechUnavailableSpeechUnsupported:
+		return true
+	case LocalSpeechUnavailableToolFailed:
+		return true
+	case LocalSpeechUnavailableToolNotInstalled:
 		return true
 	default:
 		return false
@@ -1529,6 +1859,27 @@ func (e RuntimePermissionEvidenceScreenshotMediaType) Valid() bool {
 	case Imagejpeg:
 		return true
 	case Imagepng:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RuntimePermissionReviewResultApprovalScope.
+const (
+	RuntimePermissionReviewResultApprovalScopeAlways RuntimePermissionReviewResultApprovalScope = "always"
+	RuntimePermissionReviewResultApprovalScopeOnce   RuntimePermissionReviewResultApprovalScope = "once"
+	RuntimePermissionReviewResultApprovalScopeTask   RuntimePermissionReviewResultApprovalScope = "task"
+)
+
+// Valid indicates whether the value is a known member of the RuntimePermissionReviewResultApprovalScope enum.
+func (e RuntimePermissionReviewResultApprovalScope) Valid() bool {
+	switch e {
+	case RuntimePermissionReviewResultApprovalScopeAlways:
+		return true
+	case RuntimePermissionReviewResultApprovalScopeOnce:
+		return true
+	case RuntimePermissionReviewResultApprovalScopeTask:
 		return true
 	default:
 		return false
@@ -2149,16 +2500,16 @@ func (e VoiceRecordingReportState) Valid() bool {
 
 // Defines values for WorkItemKind.
 const (
-	Issue WorkItemKind = "issue"
-	Task  WorkItemKind = "task"
+	WorkItemKindIssue WorkItemKind = "issue"
+	WorkItemKindTask  WorkItemKind = "task"
 )
 
 // Valid indicates whether the value is a known member of the WorkItemKind enum.
 func (e WorkItemKind) Valid() bool {
 	switch e {
-	case Issue:
+	case WorkItemKindIssue:
 		return true
-	case Task:
+	case WorkItemKindTask:
 		return true
 	default:
 		return false
@@ -2875,12 +3226,20 @@ type AgentRuntimeWorkState struct {
 
 // AgentRuntimeWorkingStatusChangedEvent defines model for AgentRuntimeWorkingStatusChangedEvent.
 type AgentRuntimeWorkingStatusChangedEvent struct {
+	// QueueAhead Optional count of active or queued runs ahead when status is queued.
+	QueueAhead *int32 `json:"queue_ahead,omitempty"`
+
+	// Stage Optional structured stage for queued status (for example loading_local_model while a standby local model loads before the Runtime starts). Clients branch on stage, never title prose.
+	Stage  *AgentRuntimeWorkingStatusChangedEventStage `json:"stage,omitempty"`
 	Status AgentRuntimeWorkingStatusChangedEventStatus `json:"status"`
 
 	// Title Optional public queue label for queued, or the full provider-visible reasoning summary title for thinking. Omit for working and waiting_background; raw reasoning is never allowed.
 	Title *string `json:"title,omitempty"`
 	Type  string  `json:"type"`
 }
+
+// AgentRuntimeWorkingStatusChangedEventStage Optional structured stage for queued status (for example loading_local_model while a standby local model loads before the Runtime starts). Clients branch on stage, never title prose.
+type AgentRuntimeWorkingStatusChangedEventStage string
 
 // AgentRuntimeWorkingStatusChangedEventStatus defines model for AgentRuntimeWorkingStatusChangedEvent.Status.
 type AgentRuntimeWorkingStatusChangedEventStatus string
@@ -3211,8 +3570,14 @@ type ConnectAgentRuntimeLocalComputerRequestStatus string
 
 // ConnectAgentRuntimeLocalComputerResult defines model for ConnectAgentRuntimeLocalComputerResult.
 type ConnectAgentRuntimeLocalComputerResult struct {
-	Computer   AgentRuntimeLocalComputer     `json:"computer"`
-	Placements []AgentRuntimeRunnerPlacement `json:"placements"`
+	Computer AgentRuntimeLocalComputer `json:"computer"`
+
+	// ConnectedApps Whether TeamHub currently has a connected-app provider configured.
+	ConnectedApps *bool `json:"connected_apps,omitempty"`
+
+	// PermissionReview Whether TeamHub currently has a Runtime permission judge enabled.
+	PermissionReview *bool                         `json:"permission_review,omitempty"`
+	Placements       []AgentRuntimeRunnerPlacement `json:"placements"`
 }
 
 // CreateRuntimeHumanInteractionRequest defines model for CreateRuntimeHumanInteractionRequest.
@@ -3372,12 +3737,21 @@ type LocalModel struct {
 	Concurrency *int `json:"concurrency,omitempty"`
 
 	// ConcurrencyProbing True while a loaded or loading local model is running its post-load max-concurrency probe before reporting loaded.
-	ConcurrencyProbing *bool                       `json:"concurrency_probing,omitempty"`
-	ContextTokens      int64                       `json:"context_tokens"`
-	Description        string                      `json:"description"`
-	Download           *LocalModelDownloadProgress `json:"download,omitempty"`
-	DownloadBytes      int64                       `json:"download_bytes"`
-	Endpoint           *LocalModelEndpoint         `json:"endpoint,omitempty"`
+	ConcurrencyProbing *bool `json:"concurrency_probing,omitempty"`
+	ContextTokens      int64 `json:"context_tokens"`
+
+	// DegradationReason Why a loaded model stepped down from its requested posture or overrode normal memory headroom.
+	DegradationReason *LocalModelDegradationReason `json:"degradation_reason,omitempty"`
+
+	// Degraded True when loaded on a lower-memory posture rung than requested or after an OOM retry.
+	Degraded      *bool                       `json:"degraded,omitempty"`
+	Description   string                      `json:"description"`
+	Download      *LocalModelDownloadProgress `json:"download,omitempty"`
+	DownloadBytes int64                       `json:"download_bytes"`
+
+	// EffectivePosture Context length, concurrent slots, and optional KV-cache quantization for a loaded or requested model posture.
+	EffectivePosture *LocalModelPosture  `json:"effective_posture,omitempty"`
+	Endpoint         *LocalModelEndpoint `json:"endpoint,omitempty"`
 
 	// Engine Inference engine family that runs this model entry. Never inferred from name or description.
 	Engine *LocalModelEngine `json:"engine,omitempty"`
@@ -3392,6 +3766,9 @@ type LocalModel struct {
 	// Fit Where the model can live, judged on total capacity so it stays stable across loads. system means localmodels can run it from RAM, slower.
 	Fit LocalModelFit `json:"fit"`
 
+	// Forced True when loaded via --force overriding normal memory headroom checks; omitted when false.
+	Forced *bool `json:"forced,omitempty"`
+
 	// HostRamBytes Additional host system RAM used alongside GPU VRAM for hybrid offload engines (such as PolyStrata); absent when all weights stay in the model's primary pool.
 	HostRamBytes *int64 `json:"host_ram_bytes,omitempty"`
 
@@ -3402,9 +3779,18 @@ type LocalModel struct {
 	License *string `json:"license,omitempty"`
 
 	// MemoryBytes Footprint when loaded at its context policy, from the localmodels estimator.
-	MemoryBytes int64           `json:"memory_bytes"`
-	Name        string          `json:"name"`
-	Note        *LocalModelNote `json:"note,omitempty"`
+	MemoryBytes int64 `json:"memory_bytes"`
+
+	// MemoryPressureWarning Present when loaded under tight memory without failing.
+	MemoryPressureWarning *LocalModelPressureWarning `json:"memory_pressure_warning,omitempty"`
+
+	// MinimumMemoryBytes Estimated footprint at the lowest elastic posture rung (floor context and 1 slot).
+	MinimumMemoryBytes *int64          `json:"minimum_memory_bytes,omitempty"`
+	Name               string          `json:"name"`
+	Note               *LocalModelNote `json:"note,omitempty"`
+
+	// OomRetries Number of automatic OOM step-down retries taken before this load succeeded; omitted when 0.
+	OomRetries *int `json:"oom_retries,omitempty"`
 
 	// Parameters Total parameter scale for display, such as 30B or 4B.
 	Parameters *string `json:"parameters,omitempty"`
@@ -3425,11 +3811,17 @@ type LocalModel struct {
 	// Recommended True on at most one model, an absent downloadable one.
 	Recommended bool `json:"recommended"`
 
+	// RequestedPosture Context length, concurrent slots, and optional KV-cache quantization for a loaded or requested model posture.
+	RequestedPosture *LocalModelPosture `json:"requested_posture,omitempty"`
+
 	// SourceUrl HTTPS model card or repository URL.
 	SourceUrl *string `json:"source_url,omitempty"`
 
 	// State absent: not on disk. idle: on disk, holding no memory. loading reserves its memory before it finishes; loaded is registered with the local gateway and Pi.
 	State LocalModelState `json:"state"`
+
+	// Storage On-disk storage location and files for a model on the Computer. Present only for non-absent models when reported by localmodels and service_features declares local_models_storage; omitted for non-owners in the public view.
+	Storage *LocalModelStorage `json:"storage,omitempty"`
 
 	// TokensPerSecond Warm speed measured at the last load; absent when unknown.
 	TokensPerSecond *float32 `json:"tokens_per_second,omitempty"`
@@ -3488,6 +3880,9 @@ type LocalModelAvailabilityReasonMemoryKind string
 // LocalModelCapability Model capability verified by localmodels on this platform.
 type LocalModelCapability string
 
+// LocalModelDegradationReason Why a loaded model stepped down from its requested posture or overrode normal memory headroom.
+type LocalModelDegradationReason string
+
 // LocalModelDownloadProgress defines model for LocalModelDownloadProgress.
 type LocalModelDownloadProgress struct {
 	BytesPerSecond *int64                         `json:"bytes_per_second,omitempty"`
@@ -3509,6 +3904,9 @@ type LocalModelEngine string
 
 // LocalModelError defines model for LocalModelError.
 type LocalModelError struct {
+	// CanForce True when the owner may override admission with Load Anyway (--force).
+	CanForce *bool `json:"can_force,omitempty"`
+
 	// Cause Why a GATEWAY_REGISTRATION_FAILED happened, when the Computer supervised the failed job. GATEWAY_HOME_NOT_PRIVATE: the local gateway's private folder at path has another owner; closing Linger and renaming that folder lets the model load.
 	Cause *LocalModelErrorCause `json:"cause,omitempty"`
 
@@ -3516,10 +3914,18 @@ type LocalModelError struct {
 	Code LocalModelErrorCode `json:"code"`
 
 	// Detail Diagnostic text for display; never matched on.
-	Detail *string `json:"detail,omitempty"`
+	Detail    *string `json:"detail,omitempty"`
+	FreeBytes *int64  `json:"free_bytes,omitempty"`
+	NeedBytes *int64  `json:"need_bytes,omitempty"`
 
 	// Path The folder the cause names, on the Computer. The public view carries it only for the Computer's owner.
 	Path *string `json:"path,omitempty"`
+
+	// Pool A place a model can live: gpu:<index>, system (RAM beside GPUs), or unified (RAM of a host without discrete GPUs).
+	Pool *LocalModelPoolId `json:"pool,omitempty"`
+
+	// ShortfallBytes Minimum additional free memory needed to load even at the lowest posture rung.
+	ShortfallBytes *int64 `json:"shortfall_bytes,omitempty"`
 }
 
 // LocalModelErrorCause Why a GATEWAY_REGISTRATION_FAILED happened, when the Computer supervised the failed job. GATEWAY_HOME_NOT_PRIVATE: the local gateway's private folder at path has another owner; closing Linger and renaming that folder lets the model load.
@@ -3552,6 +3958,12 @@ type LocalModelHost struct {
 	EngineLabel string          `json:"engine_label"`
 	Gpus        []LocalModelGpu `json:"gpus"`
 
+	// ModelsDir Absolute directory on the Computer where local model weight files are stored (<base_dir>/models). Sent only when service_features declares local_models_storage; omitted for non-owners in the public view.
+	ModelsDir *string `json:"models_dir,omitempty"`
+
+	// ModelsDirExists Whether models_dir currently exists on disk on the Computer. Sent only when service_features declares local_models_storage; omitted for non-owners in the public view.
+	ModelsDirExists *bool `json:"models_dir_exists,omitempty"`
+
 	// OsLabel Display only, such as Ubuntu 24.04.
 	OsLabel       string                 `json:"os_label"`
 	Platform      LocalModelHostPlatform `json:"platform"`
@@ -3566,6 +3978,9 @@ type LocalModelHostPlatform string
 
 // LocalModelId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
 type LocalModelId = string
+
+// LocalModelKvQuant Symmetric KV-cache quantization of a model posture; omitted when asymmetric or unknown.
+type LocalModelKvQuant string
 
 // LocalModelNote defines model for LocalModelNote.
 type LocalModelNote struct {
@@ -3614,8 +4029,68 @@ type LocalModelPoolHolderKind string
 // LocalModelPoolId A place a model can live: gpu:<index>, system (RAM beside GPUs), or unified (RAM of a host without discrete GPUs).
 type LocalModelPoolId = string
 
+// LocalModelPosture Context length, concurrent slots, and optional KV-cache quantization for a loaded or requested model posture.
+type LocalModelPosture struct {
+	ContextTokens int64 `json:"context_tokens"`
+
+	// KvCacheQuant Symmetric KV-cache quantization of a model posture; omitted when asymmetric or unknown.
+	KvCacheQuant *LocalModelKvQuant `json:"kv_cache_quant,omitempty"`
+	Slots        int                `json:"slots"`
+}
+
+// LocalModelPressureWarning Present when loaded under tight memory without failing.
+type LocalModelPressureWarning struct {
+	BudgetBytes *int64                         `json:"budget_bytes,omitempty"`
+	FreeBytes   *int64                         `json:"free_bytes,omitempty"`
+	Level       LocalModelPressureWarningLevel `json:"level"`
+
+	// Pool A place a model can live: gpu:<index>, system (RAM beside GPUs), or unified (RAM of a host without discrete GPUs).
+	Pool *LocalModelPoolId `json:"pool,omitempty"`
+}
+
+// LocalModelPressureWarningLevel defines model for LocalModelPressureWarning.Level.
+type LocalModelPressureWarningLevel string
+
 // LocalModelState absent: not on disk. idle: on disk, holding no memory. loading reserves its memory before it finishes; loaded is registered with the local gateway and Pi.
 type LocalModelState string
+
+// LocalModelStorage On-disk storage location and files for a model on the Computer. Present only for non-absent models when reported by localmodels and service_features declares local_models_storage; omitted for non-owners in the public view.
+type LocalModelStorage struct {
+	// DedicatedDir True when dir holds only this model's files rather than a shared flat folder.
+	DedicatedDir bool `json:"dedicated_dir"`
+
+	// Dir Absolute native OS directory containing primary_path.
+	Dir string `json:"dir"`
+
+	// DiskBytes Total actual bytes currently on disk across files.
+	DiskBytes int64                   `json:"disk_bytes"`
+	Files     []LocalModelStorageFile `json:"files"`
+
+	// FilesPresent True when every required file in files currently exists on disk.
+	FilesPresent bool `json:"files_present"`
+
+	// PrimaryPath Absolute native OS path to the primary weight file for this model.
+	PrimaryPath string `json:"primary_path"`
+}
+
+// LocalModelStorageFile One local weight or companion file belonging to a model on disk. Omitted for non-owners in the public view.
+type LocalModelStorageFile struct {
+	// Path Absolute native OS path to the file on the Computer.
+	Path string `json:"path"`
+
+	// Present Whether the final file currently exists on disk.
+	Present bool                      `json:"present"`
+	Role    LocalModelStorageFileRole `json:"role"`
+
+	// Shared Whether another downloaded model or deployment shares this file.
+	Shared bool `json:"shared"`
+
+	// SizeBytes Actual bytes currently on disk (or partial download bytes); 0 when missing.
+	SizeBytes int64 `json:"size_bytes"`
+}
+
+// LocalModelStorageFileRole defines model for LocalModelStorageFile.Role.
+type LocalModelStorageFileRole string
 
 // LocalModelsDebugInfo Present only when localmodels debug mode (tiny or simulate) is active on the Computer. config_path is shown only to the Computer owner.
 type LocalModelsDebugInfo struct {
@@ -3663,6 +4138,128 @@ type LocalModelsUnavailableReason struct {
 
 // LocalRuntimeType defines model for LocalRuntimeType.
 type LocalRuntimeType string
+
+// LocalSpeechConfig defines model for LocalSpeechConfig.
+type LocalSpeechConfig struct {
+	// KeepLoadedSeconds -1 never unloads while the sidecar runs; 0 unloads immediately after transcription; positive values set idle TTL seconds (default 900).
+	KeepLoadedSeconds int `json:"keep_loaded_seconds"`
+
+	// Language Speech recognition language: auto (default) or an ISO-639-1 / BCP-47 language tag such as zh, en, ja, ko, or yue.
+	Language LocalSpeechLanguage `json:"language"`
+
+	// ModelId Stable localmodels speech catalog id, such as sensevoice-small or whisper-large-v3-turbo.
+	ModelId *LocalSpeechModelId `json:"model_id,omitempty"`
+	UseGpu  bool                `json:"use_gpu"`
+}
+
+// LocalSpeechDownloadProgress defines model for LocalSpeechDownloadProgress.
+type LocalSpeechDownloadProgress struct {
+	BytesPerSecond int64                           `json:"bytes_per_second"`
+	Connections    *int                            `json:"connections,omitempty"`
+	DoneBytes      int64                           `json:"done_bytes"`
+	Source         *string                         `json:"source,omitempty"`
+	Step           LocalSpeechDownloadProgressStep `json:"step"`
+	TotalBytes     int64                           `json:"total_bytes"`
+}
+
+// LocalSpeechDownloadProgressStep defines model for LocalSpeechDownloadProgress.Step.
+type LocalSpeechDownloadProgressStep string
+
+// LocalSpeechEffectiveDevice defines model for LocalSpeechEffectiveDevice.
+type LocalSpeechEffectiveDevice string
+
+// LocalSpeechEngine defines model for LocalSpeechEngine.
+type LocalSpeechEngine string
+
+// LocalSpeechFallbackReason defines model for LocalSpeechFallbackReason.
+type LocalSpeechFallbackReason string
+
+// LocalSpeechLanguage Speech recognition language: auto (default) or an ISO-639-1 / BCP-47 language tag such as zh, en, ja, ko, or yue.
+type LocalSpeechLanguage = string
+
+// LocalSpeechModel defines model for LocalSpeechModel.
+type LocalSpeechModel struct {
+	Active           bool                         `json:"active"`
+	CommercialNotice *string                      `json:"commercial_notice,omitempty"`
+	DiskSizeBytes    int64                        `json:"disk_size_bytes"`
+	Download         *LocalSpeechDownloadProgress `json:"download,omitempty"`
+	Engine           LocalSpeechEngine            `json:"engine"`
+	Error            *LocalSpeechModelError       `json:"error,omitempty"`
+	GpuSupported     bool                         `json:"gpu_supported"`
+
+	// Id Stable localmodels speech catalog id, such as sensevoice-small or whisper-large-v3-turbo.
+	Id                LocalSpeechModelId       `json:"id"`
+	LanguageCount     int                      `json:"language_count"`
+	Languages         []string                 `json:"languages"`
+	License           string                   `json:"license"`
+	LicenseUrl        string                   `json:"license_url"`
+	Name              string                   `json:"name"`
+	QualityRating     LocalSpeechQualityRating `json:"quality_rating"`
+	RamEstimateBytes  int64                    `json:"ram_estimate_bytes"`
+	State             LocalSpeechModelState    `json:"state"`
+	VramEstimateBytes int64                    `json:"vram_estimate_bytes"`
+}
+
+// LocalSpeechModelError defines model for LocalSpeechModelError.
+type LocalSpeechModelError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// LocalSpeechModelId Stable localmodels speech catalog id, such as sensevoice-small or whisper-large-v3-turbo.
+type LocalSpeechModelId = string
+
+// LocalSpeechModelState defines model for LocalSpeechModelState.
+type LocalSpeechModelState string
+
+// LocalSpeechQualityRating defines model for LocalSpeechQualityRating.
+type LocalSpeechQualityRating string
+
+// LocalSpeechRequestedDevice defines model for LocalSpeechRequestedDevice.
+type LocalSpeechRequestedDevice string
+
+// LocalSpeechRuntime defines model for LocalSpeechRuntime.
+type LocalSpeechRuntime struct {
+	// ActiveModel Stable localmodels speech catalog id, such as sensevoice-small or whisper-large-v3-turbo.
+	ActiveModel          *LocalSpeechModelId         `json:"active_model,omitempty"`
+	ActiveSessions       int                         `json:"active_sessions"`
+	EffectiveDevice      *LocalSpeechEffectiveDevice `json:"effective_device,omitempty"`
+	Engine               *LocalSpeechEngine          `json:"engine,omitempty"`
+	FallbackDetail       *string                     `json:"fallback_detail,omitempty"`
+	FallbackReason       *LocalSpeechFallbackReason  `json:"fallback_reason,omitempty"`
+	IdleRemainingSeconds *int                        `json:"idle_remaining_seconds,omitempty"`
+	KeepLoadedSeconds    int                         `json:"keep_loaded_seconds"`
+	RamUsedBytes         int64                       `json:"ram_used_bytes"`
+	RequestedDevice      LocalSpeechRequestedDevice  `json:"requested_device"`
+	Running              bool                        `json:"running"`
+	State                LocalSpeechRuntimeState     `json:"state"`
+	VramUsedBytes        int64                       `json:"vram_used_bytes"`
+}
+
+// LocalSpeechRuntimeState defines model for LocalSpeechRuntimeState.
+type LocalSpeechRuntimeState string
+
+// LocalSpeechSnapshot defines model for LocalSpeechSnapshot.
+type LocalSpeechSnapshot struct {
+	Available bool               `json:"available"`
+	Config    *LocalSpeechConfig `json:"config,omitempty"`
+	Models    []LocalSpeechModel `json:"models"`
+
+	// ObservedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ObservedAt  Timestamp                     `json:"observed_at"`
+	Reason      *LocalSpeechUnavailableReason `json:"reason,omitempty"`
+	Runtime     *LocalSpeechRuntime           `json:"runtime,omitempty"`
+	ToolVersion *string                       `json:"tool_version,omitempty"`
+}
+
+// LocalSpeechUnavailableCode defines model for LocalSpeechUnavailableCode.
+type LocalSpeechUnavailableCode string
+
+// LocalSpeechUnavailableReason defines model for LocalSpeechUnavailableReason.
+type LocalSpeechUnavailableReason struct {
+	Code   LocalSpeechUnavailableCode `json:"code"`
+	Detail *string                    `json:"detail,omitempty"`
+}
 
 // ManagedAgentAccessCredentialRequest defines model for ManagedAgentAccessCredentialRequest.
 type ManagedAgentAccessCredentialRequest struct {
@@ -3982,6 +4579,13 @@ type RecordLocalModelsRequest struct {
 	Snapshot LocalModelsSnapshot `json:"snapshot"`
 }
 
+// RecordLocalSpeechRequest defines model for RecordLocalSpeechRequest.
+type RecordLocalSpeechRequest struct {
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId Id                  `json:"computer_id"`
+	Snapshot   LocalSpeechSnapshot `json:"snapshot"`
+}
+
 // RequeueAgentLocalRunRequest defines model for RequeueAgentLocalRunRequest.
 type RequeueAgentLocalRunRequest struct {
 	ContextKey AgentRuntimeContextKey `json:"context_key"`
@@ -4040,8 +4644,9 @@ type RuntimePermissionEvidence struct {
 
 	// Desktop The window a desktop action targets and the elements its element tokens name in the Agent's latest read of that window.
 	Desktop *struct {
-		App     *string `json:"app,omitempty"`
-		Targets *[]struct {
+		App      *string `json:"app,omitempty"`
+		BundleId *string `json:"bundle_id,omitempty"`
+		Targets  *[]struct {
 			Name  *string `json:"name,omitempty"`
 			Role  string  `json:"role"`
 			Token string  `json:"token"`
@@ -4073,6 +4678,9 @@ type RuntimePermissionEvidenceScreenshotMediaType string
 
 // RuntimePermissionReviewResult defines model for RuntimePermissionReviewResult.
 type RuntimePermissionReviewResult struct {
+	// ApprovalScope Scope of an allow decision for per-app desktop approvals. Absent or once allows only this call.
+	ApprovalScope *RuntimePermissionReviewResultApprovalScope `json:"approval_scope,omitempty"`
+
 	// Decision unavailable means the judge failed; the Runtime must not run the call.
 	Decision RuntimePermissionReviewResultDecision `json:"decision"`
 
@@ -4083,6 +4691,9 @@ type RuntimePermissionReviewResult struct {
 	Message       string `json:"message"`
 	PolicyVersion string `json:"policy_version"`
 }
+
+// RuntimePermissionReviewResultApprovalScope Scope of an allow decision for per-app desktop approvals. Absent or once allows only this call.
+type RuntimePermissionReviewResultApprovalScope string
 
 // RuntimePermissionReviewResultDecision unavailable means the judge failed; the Runtime must not run the call.
 type RuntimePermissionReviewResultDecision string
@@ -4713,6 +5324,11 @@ type VoiceRecordingReportState string
 
 // VoiceRuntimeProviderKeys defines model for VoiceRuntimeProviderKeys.
 type VoiceRuntimeProviderKeys struct {
+	// LocalAsrEnabled True when local speech transcription is enabled for at least one enrolled Computer or via deployment override, so node-services starts ASR and recorder workers without a Soniox key.
+	LocalAsrEnabled *bool `json:"local_asr_enabled,omitempty"`
+
+	// LocalAsrUrl Optional direct OpenAI-compatible speech transcription base URL for headless deployments without an enrolled Computer.
+	LocalAsrUrl  *string `json:"local_asr_url,omitempty"`
 	SonioxApiKey *string `json:"soniox_api_key,omitempty"`
 	XaiApiKey    *string `json:"xai_api_key,omitempty"`
 }
@@ -5071,6 +5687,9 @@ type ConnectAgentRuntimeLocalComputerJSONRequestBody = ConnectAgentRuntimeLocalC
 
 // RecordAgentRuntimeLocalModelsJSONRequestBody defines body for RecordAgentRuntimeLocalModels for application/json ContentType.
 type RecordAgentRuntimeLocalModelsJSONRequestBody = RecordLocalModelsRequest
+
+// RecordAgentRuntimeLocalSpeechJSONRequestBody defines body for RecordAgentRuntimeLocalSpeech for application/json ContentType.
+type RecordAgentRuntimeLocalSpeechJSONRequestBody = RecordLocalSpeechRequest
 
 // RemoveAgentRuntimeLocalComputerJSONRequestBody defines body for RemoveAgentRuntimeLocalComputer for application/json ContentType.
 type RemoveAgentRuntimeLocalComputerJSONRequestBody = AgentRuntimeLocalComputerCredentialRequest

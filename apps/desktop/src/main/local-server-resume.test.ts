@@ -1,4 +1,10 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 
 import {
@@ -50,6 +56,31 @@ async function writeDesktopInstance(home: string, port: number): Promise<void> {
   );
 }
 
+// Writes the desktop instance and, unless pending, a native.env matching
+// user.env, so a warm resume may take the fast-ready path.
+function writeAppliedInstance(home: string, applied = true): void {
+  const root = instanceRoot({ name: "desktop", home });
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  writeFileSync(
+    path.join(root, "instance.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      name: "desktop",
+      mode: "source-native",
+      root,
+      project: composeProject(root, "desktop"),
+      origin: "http://localhost:3000",
+      port: 3000,
+      releaseDir: "/source",
+      computerConfig: path.join(root, "computer", "config.json"),
+      computerExecutable: "linger-computer",
+    }),
+    { mode: 0o600 },
+  );
+  if (applied)
+    writeFileSync(path.join(root, "native.env"), "", { mode: 0o600 });
+}
+
 function setupResumeFixture(
   installerScript: string,
   options: {
@@ -60,9 +91,12 @@ function setupResumeFixture(
     ) => Promise<LocalServerIdentity>;
     proveServer?: (server: LocalServerIdentity) => Promise<void>;
     resolveProxy?: (url: string) => Promise<string>;
+    loginShellEnv?: Promise<Readonly<Record<string, string>> | undefined>;
     watchMs?: number;
     unreachableGraceMs?: number;
     withRecord?: boolean;
+    // Leaves out native.env so user.env counts as not yet applied.
+    userEnvironmentPending?: boolean;
     initialConfig?: Parameters<ConfigStore["update"]>[0];
   } = {},
 ) {
@@ -88,6 +122,7 @@ function setupResumeFixture(
         origin: "http://localhost:3000",
       }),
     );
+    writeAppliedInstance(home, !options.userEnvironmentPending);
   }
 
   const logs: Array<{
@@ -127,6 +162,7 @@ function setupResumeFixture(
         throw new Error("offline");
       }) as typeof fetch),
     resolveProxy: options.resolveProxy,
+    ...(options.loginShellEnv ? { loginShellEnv: options.loginShellEnv } : {}),
     ...(options.watchMs ? { watchMs: options.watchMs } : {}),
     ...(options.unreachableGraceMs
       ? { unreachableGraceMs: options.unreachableGraceMs }
@@ -235,7 +271,9 @@ describe("LocalServerModule resume coordination", () => {
       }) + "\\n");
     `);
     await warm.host.start();
-    await vi.waitFor(() => expect(warm.module.status().phase).toBe("ready"));
+    await waitForInstaller(() =>
+      expect(warm.module.status().phase).toBe("ready"),
+    );
     expect(
       warm.logs.find(
         (entry) => entry.event === "local_server.installer_resume_timings",
@@ -268,7 +306,9 @@ describe("LocalServerModule resume coordination", () => {
       }) + "\\n");
     `);
     await cold.host.start();
-    await vi.waitFor(() => expect(cold.module.status().phase).toBe("ready"));
+    await waitForInstaller(() =>
+      expect(cold.module.status().phase).toBe("ready"),
+    );
     expect(
       cold.logs.find(
         (entry) => entry.event === "local_server.installer_resume_timings",
@@ -302,7 +342,9 @@ describe("LocalServerModule resume coordination", () => {
         }) + "\\n");
       `);
       await f.host.start();
-      await vi.waitFor(() => expect(f.module.status().phase).toBe("ready"));
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
       expect(
         f.logs.find(
           (entry) => entry.event === "local_server.installer_resume_timings",
@@ -349,6 +391,88 @@ describe("LocalServerModule resume coordination", () => {
       }
     },
   );
+
+  it("passes login-shell HTTPS_PROXY and NO_PROXY to resume ahead of Chromium", async () => {
+    vi.stubEnv("HTTPS_PROXY", undefined);
+    vi.stubEnv("https_proxy", undefined);
+    const resolveProxy = vi.fn(async () => "PROXY 127.0.0.1:9999");
+    const f = setupResumeFixture(
+      `
+      require("node:fs").writeFileSync(
+        require("node:path").join(__dirname, "proxy.json"),
+        JSON.stringify({
+          proxy: process.env.LINGER_SYSTEM_HTTPS_PROXY ?? "",
+          noProxy: process.env.LINGER_SYSTEM_NO_PROXY ?? "",
+        }),
+      );
+      process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
+    `,
+      {
+        resolveProxy,
+        loginShellEnv: Promise.resolve({
+          HTTPS_PROXY: "http://127.0.0.1:7890",
+          NO_PROXY: "corp.example, .internal",
+        }),
+      },
+    );
+    try {
+      await f.host.start();
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      expect(resolveProxy).not.toHaveBeenCalled();
+      expect(
+        JSON.parse(
+          readFileSync(path.join(f.installerDirectory, "proxy.json"), "utf8"),
+        ),
+      ).toEqual({
+        proxy: "http://127.0.0.1:7890",
+        noProxy: "corp.example,.internal",
+      });
+      expect(
+        f.logs.find((entry) => entry.event === "local_server.system_proxy")
+          ?.fields?.source,
+      ).toBe("login shell");
+      await f.host.stop("quit");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("falls back to Chromium resolveProxy when loginShellEnv hangs during resume", async () => {
+    vi.stubEnv("HTTPS_PROXY", undefined);
+    vi.stubEnv("https_proxy", undefined);
+    const resolveProxy = vi.fn(async () => "PROXY 127.0.0.1:7890");
+    const f = setupResumeFixture(
+      `
+      require("node:fs").writeFileSync(require("node:path").join(__dirname, "proxy.txt"), process.env.LINGER_SYSTEM_HTTPS_PROXY ?? "");
+      process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
+    `,
+      {
+        resolveProxy,
+        loginShellEnv: new Promise(() => undefined),
+      },
+    );
+    try {
+      await f.host.start();
+      await vi.waitFor(() => expect(f.module.status().phase).toBe("ready"), {
+        timeout: 5_000,
+      });
+      expect(resolveProxy).toHaveBeenCalledWith(
+        "wss://stt-rt.soniox.com/transcribe-websocket",
+      );
+      expect(
+        readFileSync(path.join(f.installerDirectory, "proxy.txt"), "utf8"),
+      ).toBe("http://127.0.0.1:7890");
+      expect(
+        f.logs.find((entry) => entry.event === "local_server.system_proxy")
+          ?.fields?.source,
+      ).toBe("system");
+      await f.host.stop("quit");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it("resumes without a proxy when resolving it hangs", async () => {
     vi.stubEnv("HTTPS_PROXY", undefined);
@@ -442,7 +566,7 @@ describe("LocalServerModule resume coordination", () => {
 
     await f.host.start();
 
-    await vi.waitFor(() => expect(f.module.status().phase).toBe("ready"));
+    await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
     expect(runtimeEvents).toHaveBeenCalledTimes(1);
     expect(
       f.logs.find(
@@ -476,7 +600,7 @@ describe("LocalServerModule resume coordination", () => {
 
     await f.host.start();
 
-    await vi.waitFor(() => expect(f.module.status().phase).toBe("ready"));
+    await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
     expect(runtimeEvents).toHaveBeenCalledTimes(1);
     await f.host.stop("quit");
   });
@@ -664,7 +788,7 @@ describe("LocalServerModule resume coordination", () => {
         },
         fetch: (async (input: string | URL | Request) => {
           const url = String(input);
-          if (url === "http://localhost:63009")
+          if (url.startsWith("http://localhost:63009"))
             return new Response(null, { status: 200 });
           throw new Error("connection refused");
         }) as typeof fetch,
@@ -712,7 +836,7 @@ describe("LocalServerModule resume coordination", () => {
         fetch: (async (input: string | URL | Request) => {
           const url = String(input);
           // Unrelated server answers 200 on the moved port.
-          if (url === "http://localhost:63009")
+          if (url.startsWith("http://localhost:63009"))
             return new Response(null, { status: 200 });
           throw new Error("connection refused");
         }) as typeof fetch,
@@ -968,6 +1092,140 @@ describe("LocalServerModule resume coordination", () => {
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(runs(f)).toBe(1);
     });
+
+    it.each([502, 503])(
+      "treats /readyz %i as unreachable during launch and watch even when / answers 200",
+      async (degradedStatus) => {
+        // /readyz stays degraded until this many resumes have run, so the
+        // server turns healthy the moment the expected resume finishes and
+        // the 30 ms watch cannot race the assertions into an extra recovery.
+        let healthyAfterRuns = 1;
+        const probe = vi.fn(async (input: string | URL | Request) => {
+          const url = new URL(
+            typeof input === "string" ? input : input.toString(),
+          );
+          if (url.pathname === "/readyz") {
+            return new Response(null, {
+              status: runs(f) >= healthyAfterRuns ? 200 : degradedStatus,
+            });
+          }
+          return new Response(null, { status: 200 });
+        }) as typeof fetch;
+        const f = setupResumeFixture(counting, {
+          fetch: probe,
+          watchMs: 30,
+          unreachableGraceMs: 30,
+        });
+        await f.host.start();
+        await waitForInstaller(() =>
+          expect(f.module.status().phase).toBe("ready"),
+        );
+        expect(f.showStarting).toHaveBeenCalledOnce();
+        expect(runs(f)).toBe(1);
+
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(runs(f)).toBe(1);
+
+        healthyAfterRuns = 2;
+        await waitForInstaller(() => expect(runs(f)).toBe(2));
+        expect(recoveries(f)).toEqual([{ trigger: "watch" }]);
+        await f.host.stop("quit");
+      },
+    );
+
+    it("falls back to HEAD / when an older server returns 404 for /readyz", async () => {
+      const probe = vi.fn(async (input: string | URL | Request) => {
+        const url = new URL(
+          typeof input === "string" ? input : input.toString(),
+        );
+        if (url.pathname === "/readyz") {
+          return new Response(null, { status: 404 });
+        }
+        return new Response(null, { status: 200 });
+      }) as typeof fetch;
+      const f = setupResumeFixture(counting, { fetch: probe });
+      await f.host.start();
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      expect(f.showStarting).not.toHaveBeenCalled();
+      expect(probe).toHaveBeenCalledWith(
+        "http://localhost:3000/readyz",
+        expect.objectContaining({ method: "HEAD" }),
+      );
+      expect(probe).toHaveBeenCalledWith(
+        "http://localhost:3000",
+        expect.objectContaining({ method: "HEAD" }),
+      );
+      await f.host.stop("quit");
+    });
+
+    it("passes resume_revived when fast_ready_check passed yet --resume reports a cold path", async () => {
+      const probe = vi.fn(
+        async () => new Response(null, { status: 200 }),
+      ) as typeof fetch;
+      const f = setupResumeFixture(
+        `
+          process.stdout.write(JSON.stringify({
+            code: 0,
+            details: { origin: "http://localhost:3000" },
+            resumeTimings: {
+              path: "cold",
+              probeMs: 12,
+              coldStartMs: 1500,
+              totalMs: 1520,
+            },
+          }) + "\\n");
+        `,
+        { fetch: probe },
+      );
+      await f.host.start();
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      expect(f.showStarting).not.toHaveBeenCalled();
+      expect(f.setServer).toHaveBeenCalledWith(
+        "http://localhost:3000",
+        "http://localhost:3000",
+        { reason: "resume_revived" },
+      );
+      await f.host.stop("quit");
+    });
+
+    it("keeps resume_ready on warm resume even when localModelsRestored is true", async () => {
+      const probe = vi.fn(
+        async () => new Response(null, { status: 200 }),
+      ) as typeof fetch;
+      const f = setupResumeFixture(
+        `
+          process.stdout.write(JSON.stringify({
+            code: 0,
+            details: {
+              origin: "http://localhost:3000",
+              localModelsRestored: true,
+              restoredLocalModels: ["model-a"],
+            },
+            resumeTimings: {
+              path: "warm",
+              probeMs: 10,
+              totalMs: 40,
+            },
+          }) + "\\n");
+        `,
+        { fetch: probe },
+      );
+      await f.host.start();
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      expect(f.showStarting).not.toHaveBeenCalled();
+      expect(f.setServer).toHaveBeenCalledWith(
+        "http://localhost:3000",
+        "http://localhost:3000",
+        { reason: "resume_ready" },
+      );
+      await f.host.stop("quit");
+    });
   });
 
   describe("localServer config flag lifecycle", () => {
@@ -1037,7 +1295,9 @@ describe("LocalServerModule resume coordination", () => {
         process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
       `);
       await f.host.start();
-      await vi.waitFor(() => expect(f.module.status().phase).toBe("ready"));
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
       expect(f.config.get().localServer).toBe(true);
 
       // Moving ports for the same local server preserves localServer.
@@ -1068,12 +1328,14 @@ describe("LocalServerModule resume coordination", () => {
         },
       );
       await f.host.start();
-      await vi.waitFor(() => expect(f.module.status().phase).toBe("ready"));
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
 
       const opened = vi.fn();
       f.bus.on("setup.open", opened);
       f.bus.emit("local-server.reset");
-      await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
+      await waitForInstaller(() => expect(opened).toHaveBeenCalledOnce());
       expect(f.hide).toHaveBeenCalledOnce();
       expect(f.loadServer).toHaveBeenCalledOnce();
       expect(f.config.get().serverUrl).toBeUndefined();
@@ -1149,7 +1411,9 @@ describe("LocalServerModule resume coordination", () => {
         );
         await f.host.start();
         if (localServer === true) {
-          await vi.waitFor(() => expect(f.module.status().phase).toBe("ready"));
+          await waitForInstaller(() =>
+            expect(f.module.status().phase).toBe("ready"),
+          );
           rmSync(path.join(f.home, "desktop", "local-server.json"), {
             force: true,
           });
@@ -1202,7 +1466,9 @@ describe("LocalServerModule resume coordination", () => {
         },
       );
       await f.host.start();
-      await vi.waitFor(() => expect(f.module.status().phase).toBe("ready"));
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
       expect(f.config.get().localServer).toBe(true);
 
       // Local -> remote clears both the tracked local origin and localServer.
@@ -1508,6 +1774,10 @@ describe("orphaned local server recovery during LocalServerModule.start()", () =
     await f.host.start();
 
     expect(f.probe).toHaveBeenCalledOnce();
+    expect(f.probe).toHaveBeenCalledWith(
+      "http://localhost:3000",
+      expect.objectContaining({ method: "HEAD" }),
+    );
     expect(f.setupOpened).not.toHaveBeenCalled();
     expect(f.config.get().computerId).toBe("cmp_alive");
     expect(f.credentials.read()?.computerId).toBe("cmp_alive");
@@ -1524,7 +1794,9 @@ describe("orphaned local server recovery during LocalServerModule.start()", () =
       { record: "valid", reachable: false },
     );
     await valid.host.start();
-    await vi.waitFor(() => expect(valid.module.status().phase).toBe("ready"));
+    await waitForInstaller(() =>
+      expect(valid.module.status().phase).toBe("ready"),
+    );
     expect(valid.setupOpened).not.toHaveBeenCalled();
     expect(valid.config.get().computerId).toBe("cmp_1");
     expect(valid.credentials.read()?.computerId).toBe("cmp_1");
@@ -1579,5 +1851,845 @@ describe("orphaned local server recovery during LocalServerModule.start()", () =
         preferredRuntime: "codex",
       }),
     ).toBe(false);
+  });
+});
+
+function createValidRepo(root: string): string {
+  const repo = path.join(root, "valid-repo");
+  mkdirSync(path.join(repo, "scripts"), { recursive: true });
+  writeFileSync(
+    path.join(repo, "package.json"),
+    JSON.stringify({ name: "linger" }),
+  );
+  writeFileSync(path.join(repo, "scripts", "source-native.mjs"), "// stub\n");
+  return repo;
+}
+
+describe("LocalServerModule warm restart fast path", () => {
+  it("reaches ready immediately while reconciling in the background and adopting runtime updates", async () => {
+    const root = tempDirectory();
+    const repo = createValidRepo(root);
+    const gateFile = path.join(root, "release-resume.flag");
+    const home = path.join(root, "home");
+    const installerDirectory = path.join(root, "installer");
+    mkdirSync(installerDirectory, { recursive: true });
+    writeFileSync(
+      path.join(installerDirectory, "package.json"),
+      '{"type":"commonjs"}',
+    );
+    writeFileSync(
+      path.join(installerDirectory, "installer.js"),
+      `
+        const fs = require("node:fs");
+        const gate = ${JSON.stringify(gateFile)};
+        const timer = setInterval(() => {
+          if (!fs.existsSync(gate)) return;
+          clearInterval(timer);
+          process.stdout.write(JSON.stringify({
+            code: 0,
+            details: {
+              origin: "http://localhost:3000",
+              localModelsRestored: true,
+              restoredLocalModels: ["qwen-3"],
+            },
+            runtime: {
+              environment: {
+                LINGER_LOCALMODELS_BIN: "/tools/localmodels-new",
+                CODEX_HOME: "/home/codex",
+              },
+            },
+          }) + "\\n");
+        }, 20);
+      `,
+    );
+    const node = path.join(home, "desktop", "node", `v${NODE_RUNTIME_VERSION}`);
+    mkdirSync(path.join(node, "bin"), { recursive: true });
+    fixtureNode(path.join(node, "bin", "node"));
+    mkdirSync(path.join(home, "desktop"), { recursive: true });
+    writeFileSync(
+      path.join(home, "desktop", "local-server.json"),
+      JSON.stringify({
+        home,
+        repo,
+        origin: "http://localhost:3000",
+        version: "0.16.20",
+      }),
+    );
+    writeAppliedInstance(home);
+
+    const logs: Array<{
+      level: string;
+      event: string;
+      fields?: Record<string, unknown>;
+    }> = [];
+    const setServer = vi.fn(() => true);
+    const showStarting = vi.fn();
+    const showStartFailed = vi.fn();
+    const bus = new EventBus();
+    const runtimeEvents = vi.fn();
+    bus.on("computer.runtime", runtimeEvents);
+    const config = new ConfigStore(path.join(root, "config.json"), {
+      serverUrl: "http://localhost:3000",
+      computerId: "cmp_1",
+      runtimeEnvironment: {
+        LINGER_LOCALMODELS_BIN: "/tools/localmodels-old",
+      },
+    });
+    const module = new LocalServerModule({
+      home,
+      version: "0.16.20",
+      installerDirectory,
+      platform: "linux",
+      arch: "x64",
+      pollMs: 10,
+      signIn: async () => {},
+      serverIdentity: async () => ({
+        origin: "http://localhost:3000",
+        teamhub: "http://127.0.0.1:8080",
+        key: new Uint8Array(32),
+      }),
+      proveServer: async () => {},
+      fetch: (async () => new Response("", { status: 200 })) as typeof fetch,
+    });
+    const host = new ModuleHost(
+      [
+        {
+          ...stubModule("WindowManager"),
+          setServer,
+          hide: vi.fn(),
+          loadServer: vi.fn(),
+          showStarting,
+          showUpdating: vi.fn(),
+          showStartFailed,
+        } as never,
+        {
+          ...stubModule("Enrollment"),
+          unenroll: vi.fn(async () => {}),
+        } as never,
+        module,
+      ],
+      {
+        config,
+        bus,
+        log: {
+          info: (event, fields) => logs.push({ level: "info", event, fields }),
+          warn: (event, fields) => logs.push({ level: "warn", event, fields }),
+          error: (event, fields) =>
+            logs.push({ level: "error", event, fields }),
+        },
+      },
+    );
+
+    await host.start();
+
+    // Ready BEFORE the background installer is released.
+    await waitForInstaller(() => expect(module.status().phase).toBe("ready"));
+    expect(showStarting).not.toHaveBeenCalled();
+    expect(setServer).toHaveBeenCalledWith(
+      "http://localhost:3000",
+      "http://localhost:3000",
+      { reason: "resume_ready" },
+    );
+    const fastLog = logs.find(
+      (entry) => entry.event === "local_server.resume_fast_ready",
+    );
+    expect(typeof fastLog?.fields?.ms).toBe("number");
+    expect(
+      logs.find((entry) => entry.event === "local_server.resume_succeeded"),
+    ).toBeUndefined();
+
+    // Release background reconcile and verify runtime update + localModelsRestored.
+    writeFileSync(gateFile, "go");
+    await waitForInstaller(() =>
+      expect(
+        logs.find((entry) => entry.event === "local_server.resume_succeeded"),
+      ).toMatchObject({
+        fields: { background: true },
+      }),
+    );
+    expect(config.get().runtimeEnvironment).toEqual({
+      LINGER_LOCALMODELS_BIN: "/tools/localmodels-new",
+      CODEX_HOME: "/home/codex",
+    });
+    expect(runtimeEvents).toHaveBeenCalled();
+    expect(showStartFailed).not.toHaveBeenCalled();
+    await host.stop("quit");
+  });
+
+  it("keeps the ready window intact if background reconciliation fails transiently", async () => {
+    const root = tempDirectory();
+    const repo = createValidRepo(root);
+    const f = setupResumeFixture(
+      `
+        setTimeout(() => {
+          process.stdout.write(JSON.stringify({ code: 1, message: "transient model probe failure" }) + "\\n");
+        }, 60);
+      `,
+      {
+        fetch: (async () => new Response("", { status: 200 })) as typeof fetch,
+        serverIdentity: async () => ({
+          origin: "http://localhost:3000",
+          teamhub: "http://127.0.0.1:8080",
+          key: new Uint8Array(32),
+        }),
+        proveServer: async () => {},
+        initialConfig: {
+          runtimeEnvironment: { LINGER_LOCALMODELS_BIN: "/tools/localmodels" },
+        },
+      },
+    );
+    writeFileSync(
+      path.join(f.home, "desktop", "local-server.json"),
+      JSON.stringify({
+        home: f.home,
+        repo,
+        origin: "http://localhost:3000",
+        version: "0.16.20",
+      }),
+    );
+
+    await f.host.start();
+    await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
+    await waitForInstaller(() =>
+      expect(
+        f.logs.find(
+          (entry) => entry.event === "local_server.resume_background_failed",
+        ),
+      ).toBeDefined(),
+    );
+    expect(f.module.status().phase).toBe("ready");
+    expect(f.showStartFailed).not.toHaveBeenCalled();
+    await f.host.stop("quit");
+  });
+
+  it("aborts in-flight background reconciliation cleanly on stop", async () => {
+    const root = tempDirectory();
+    const repo = createValidRepo(root);
+    const f = setupResumeFixture(`setInterval(() => {}, 1000);`, {
+      fetch: (async () => new Response("", { status: 200 })) as typeof fetch,
+      serverIdentity: async () => ({
+        origin: "http://localhost:3000",
+        teamhub: "http://127.0.0.1:8080",
+        key: new Uint8Array(32),
+      }),
+      proveServer: async () => {},
+      initialConfig: {
+        runtimeEnvironment: { LINGER_LOCALMODELS_BIN: "/tools/localmodels" },
+      },
+    });
+    writeFileSync(
+      path.join(f.home, "desktop", "local-server.json"),
+      JSON.stringify({
+        home: f.home,
+        repo,
+        origin: "http://localhost:3000",
+        version: "0.16.20",
+      }),
+    );
+
+    await f.host.start();
+    await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
+    await f.host.stop("quit");
+    expect(
+      f.logs.find(
+        (entry) => entry.event === "local_server.resume_background_failed",
+      ),
+    ).toBeUndefined();
+  });
+
+  it("falls back to blocking resume when server identity check fails or runtimeEnvironment is empty", async () => {
+    const root = tempDirectory();
+    const repo = createValidRepo(root);
+
+    // 1. Empty runtimeEnvironment -> blocking resume.
+    const emptyEnv = setupResumeFixture(
+      `
+        setTimeout(() => {
+          process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
+        }, 40);
+      `,
+      {
+        fetch: (async () => new Response("", { status: 200 })) as typeof fetch,
+        serverIdentity: async () => ({
+          origin: "http://localhost:3000",
+          teamhub: "http://127.0.0.1:8080",
+          key: new Uint8Array(32),
+        }),
+        proveServer: async () => {},
+        initialConfig: { runtimeEnvironment: {} },
+      },
+    );
+    writeFileSync(
+      path.join(emptyEnv.home, "desktop", "local-server.json"),
+      JSON.stringify({
+        home: emptyEnv.home,
+        repo,
+        origin: "http://localhost:3000",
+        version: "0.16.20",
+      }),
+    );
+    await emptyEnv.host.start();
+    await waitForInstaller(() =>
+      expect(emptyEnv.module.status().phase).toBe("ready"),
+    );
+    expect(
+      emptyEnv.logs.find(
+        (entry) => entry.event === "local_server.resume_fast_ready",
+      ),
+    ).toBeUndefined();
+    await emptyEnv.host.stop("quit");
+
+    // 2. Identity proof fails -> blocking resume.
+    const unverified = setupResumeFixture(
+      `
+        setTimeout(() => {
+          process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
+        }, 40);
+      `,
+      {
+        fetch: (async () => new Response("", { status: 200 })) as typeof fetch,
+        serverIdentity: async () => ({
+          origin: "http://localhost:3000",
+          teamhub: "http://127.0.0.1:8080",
+          key: new Uint8Array(32),
+        }),
+        proveServer: async () => {
+          throw new LocalServerUnverifiedError("mismatch");
+        },
+        initialConfig: {
+          runtimeEnvironment: { LINGER_LOCALMODELS_BIN: "/tools/localmodels" },
+        },
+      },
+    );
+    writeFileSync(
+      path.join(unverified.home, "desktop", "local-server.json"),
+      JSON.stringify({
+        home: unverified.home,
+        repo,
+        origin: "http://localhost:3000",
+        version: "0.16.20",
+      }),
+    );
+    await unverified.host.start();
+    await waitForInstaller(() =>
+      expect(unverified.module.status().phase).toBe("ready"),
+    );
+    expect(
+      unverified.logs.find(
+        (entry) => entry.event === "local_server.resume_fast_ready",
+      ),
+    ).toBeUndefined();
+    await unverified.host.stop("quit");
+  });
+
+  it("suppresses fast-ready when update is true or legacy source keys are adopted", async () => {
+    // 1. Legacy source .env keys present -> adopts keys and stays on blocking resume.
+    const root = tempDirectory();
+    const repo = createValidRepo(root);
+    const keysFixture = setupResumeFixture(
+      `
+        setTimeout(() => {
+          process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
+        }, 40);
+      `,
+      {
+        fetch: (async () => new Response("", { status: 200 })) as typeof fetch,
+        serverIdentity: async () => ({
+          origin: "http://localhost:3000",
+          teamhub: "http://127.0.0.1:8080",
+          key: new Uint8Array(32),
+        }),
+        proveServer: async () => {},
+        initialConfig: {
+          runtimeEnvironment: { LINGER_LOCALMODELS_BIN: "/tools/localmodels" },
+        },
+      },
+    );
+    writeFileSync(
+      path.join(keysFixture.home, "desktop", "local-server.json"),
+      JSON.stringify({
+        home: keysFixture.home,
+        repo,
+        origin: "http://localhost:3000",
+        version: "0.16.20",
+      }),
+    );
+    const legacySourceDir = path.join(
+      keysFixture.home,
+      "desktop",
+      "source",
+      "legacy-prev",
+    );
+    mkdirSync(legacySourceDir, { recursive: true });
+    writeFileSync(
+      path.join(legacySourceDir, ".env"),
+      "COMPOSIO_API_KEY=cmp_adopted_secret\n",
+    );
+    await keysFixture.host.start();
+    await waitForInstaller(() =>
+      expect(keysFixture.module.status().phase).toBe("ready"),
+    );
+    expect(
+      keysFixture.logs.find(
+        (entry) => entry.event === "local_server.resume_fast_ready",
+      ),
+    ).toBeUndefined();
+    expect(
+      keysFixture.logs.find(
+        (entry) => entry.event === "local_server.keys_moved",
+      ),
+    ).toBeDefined();
+    await keysFixture.host.stop("quit");
+
+    // 2. Source update pending (`sourceArchive` sha differs from `repo` basename) -> blocking update resume.
+    const updateRoot = tempDirectory();
+    const updateHome = path.join(updateRoot, "home");
+    const updateRepo = createValidRepo(updateRoot);
+    const installerDirectory = path.join(updateRoot, "installer");
+    mkdirSync(installerDirectory, { recursive: true });
+    writeFileSync(
+      path.join(installerDirectory, "package.json"),
+      '{"type":"commonjs"}',
+    );
+    writeFileSync(
+      path.join(installerDirectory, "installer.js"),
+      `process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");`,
+    );
+    const node = path.join(
+      updateHome,
+      "desktop",
+      "node",
+      `v${NODE_RUNTIME_VERSION}`,
+    );
+    mkdirSync(path.join(node, "bin"), { recursive: true });
+    fixtureNode(path.join(node, "bin", "node"));
+    mkdirSync(path.join(updateHome, "desktop"), { recursive: true });
+    writeFileSync(
+      path.join(updateHome, "desktop", "local-server.json"),
+      JSON.stringify({
+        home: updateHome,
+        repo: updateRepo,
+        origin: "http://localhost:3000",
+        version: "0.16.19",
+      }),
+    );
+    const updateLogs: Array<{ event: string }> = [];
+    const showUpdating = vi.fn();
+    const updateModule = new LocalServerModule({
+      home: updateHome,
+      version: "0.16.20",
+      installerDirectory,
+      platform: "linux",
+      arch: "x64",
+      pollMs: 10,
+      sourceArchive: {
+        url: "https://example.invalid/source.tar.gz",
+        sha256: "a".repeat(64),
+      },
+      signIn: async () => {},
+      serverIdentity: async () => ({
+        origin: "http://localhost:3000",
+        teamhub: "http://127.0.0.1:8080",
+        key: new Uint8Array(32),
+      }),
+      proveServer: async () => {},
+      fetch: (async () => new Response("", { status: 200 })) as typeof fetch,
+    });
+    const updateHost = new ModuleHost(
+      [
+        {
+          ...stubModule("WindowManager"),
+          setServer: vi.fn(() => true),
+          hide: vi.fn(),
+          loadServer: vi.fn(),
+          showStarting: vi.fn(),
+          showUpdating,
+          showStartFailed: vi.fn(),
+        } as never,
+        {
+          ...stubModule("Enrollment"),
+          unenroll: vi.fn(async () => {}),
+        } as never,
+        updateModule,
+      ],
+      {
+        config: new ConfigStore(path.join(updateRoot, "config.json"), {
+          serverUrl: "http://localhost:3000",
+          computerId: "cmp_1",
+          runtimeEnvironment: { LINGER_LOCALMODELS_BIN: "/tools/localmodels" },
+        }),
+        bus: new EventBus(),
+        log: {
+          info: (event) => updateLogs.push({ event }),
+          warn: (event) => updateLogs.push({ event }),
+          error: (event) => updateLogs.push({ event }),
+        },
+      },
+    );
+    await updateHost.start();
+    await waitForInstaller(() => expect(showUpdating).toHaveBeenCalledOnce());
+    expect(
+      updateLogs.find(
+        (entry) => entry.event === "local_server.resume_fast_ready",
+      ),
+    ).toBeUndefined();
+    await updateHost.stop("quit");
+  });
+
+  it("emits computer.runtime on background localModelsRestored even when runtimeEnvironment is unchanged", async () => {
+    const root = tempDirectory();
+    const repo = createValidRepo(root);
+    const unchangedEnv = { LINGER_LOCALMODELS_BIN: "/tools/localmodels" };
+    const f = setupResumeFixture(
+      `
+        setTimeout(() => {
+          process.stdout.write(JSON.stringify({
+            code: 0,
+            details: {
+              origin: "http://localhost:3000",
+              localModelsRestored: true,
+              restoredLocalModels: ["qwen-3"],
+            },
+            runtime: {
+              environment: ${JSON.stringify(unchangedEnv)},
+            },
+          }) + "\\n");
+        }, 40);
+      `,
+      {
+        fetch: (async () => new Response("", { status: 200 })) as typeof fetch,
+        serverIdentity: async () => ({
+          origin: "http://localhost:3000",
+          teamhub: "http://127.0.0.1:8080",
+          key: new Uint8Array(32),
+        }),
+        proveServer: async () => {},
+        initialConfig: { runtimeEnvironment: unchangedEnv },
+      },
+    );
+    writeFileSync(
+      path.join(f.home, "desktop", "local-server.json"),
+      JSON.stringify({
+        home: f.home,
+        repo,
+        origin: "http://localhost:3000",
+        version: "0.16.20",
+      }),
+    );
+    const runtimeEvents = vi.fn();
+    f.bus.on("computer.runtime", runtimeEvents);
+
+    await f.host.start();
+    await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
+    await waitForInstaller(() =>
+      expect(
+        f.logs.find((entry) => entry.event === "local_server.resume_succeeded"),
+      ).toMatchObject({ fields: { background: true } }),
+    );
+    expect(runtimeEvents).toHaveBeenCalledTimes(1);
+    await f.host.stop("quit");
+  });
+
+  it("aborts in-flight background reconciliation on server.changed without applying late runtime updates", async () => {
+    const root = tempDirectory();
+    const repo = createValidRepo(root);
+    const gateFile = path.join(root, "release-server-changed.flag");
+    const f = setupResumeFixture(
+      `
+        const fs = require("node:fs");
+        const gate = ${JSON.stringify(gateFile)};
+        const timer = setInterval(() => {
+          if (!fs.existsSync(gate)) return;
+          clearInterval(timer);
+          process.stdout.write(JSON.stringify({
+            code: 0,
+            details: { origin: "http://localhost:3001" },
+            runtime: { environment: { LINGER_LOCALMODELS_BIN: "/tools/late" } },
+          }) + "\\n");
+        }, 20);
+      `,
+      {
+        fetch: (async () => new Response("", { status: 200 })) as typeof fetch,
+        serverIdentity: async () => ({
+          origin: "http://localhost:3000",
+          teamhub: "http://127.0.0.1:8080",
+          key: new Uint8Array(32),
+        }),
+        proveServer: async () => {},
+        initialConfig: {
+          runtimeEnvironment: { LINGER_LOCALMODELS_BIN: "/tools/initial" },
+        },
+      },
+    );
+    writeFileSync(
+      path.join(f.home, "desktop", "local-server.json"),
+      JSON.stringify({
+        home: f.home,
+        repo,
+        origin: "http://localhost:3000",
+        version: "0.16.20",
+      }),
+    );
+
+    await f.host.start();
+    await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
+    // User switches to a remote team server while background reconcile is in flight.
+    f.bus.emit("server.changed", "https://team.example.com");
+    writeFileSync(gateFile, "go");
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(f.config.get().runtimeEnvironment).toEqual({
+      LINGER_LOCALMODELS_BIN: "/tools/initial",
+    });
+    expect(
+      f.logs.find((entry) => entry.event === "local_server.origin_moved"),
+    ).toBeUndefined();
+    expect(
+      f.logs.find(
+        (entry) => entry.event === "local_server.resume_background_failed",
+      ),
+    ).toBeUndefined();
+    await f.host.stop("quit");
+  });
+
+  it("aborts in-flight background reconciliation when a new installation begins", async () => {
+    const root = tempDirectory();
+    const repo = createValidRepo(root);
+    const gateFile = path.join(root, "release-install-abort.flag");
+    const startedFile = path.join(root, "resume-started.flag");
+    const home = path.join(root, "home");
+    const installerDirectory = path.join(root, "installer");
+    mkdirSync(installerDirectory, { recursive: true });
+    writeFileSync(
+      path.join(installerDirectory, "package.json"),
+      '{"type":"commonjs"}',
+    );
+    writeFileSync(
+      path.join(installerDirectory, "distribution.json"),
+      JSON.stringify({
+        platform: "linux",
+        arch: "x64",
+        nativeSources: [{ target: "linux-x64" }],
+      }),
+    );
+    writeFileSync(
+      path.join(installerDirectory, "installer.js"),
+      `
+        const fs = require("node:fs");
+        if (!process.argv.includes("--resume")) process.exit(1);
+        fs.writeFileSync(${JSON.stringify(startedFile)}, "started");
+        const gate = ${JSON.stringify(gateFile)};
+        const timer = setInterval(() => {
+          if (!fs.existsSync(gate)) return;
+          clearInterval(timer);
+          process.stdout.write(JSON.stringify({
+            code: 0,
+            details: { origin: "http://localhost:3001" },
+            runtime: { environment: { LINGER_LOCALMODELS_BIN: "/tools/stale" } },
+          }) + "\\n");
+        }, 20);
+      `,
+    );
+    const node = path.join(home, "desktop", "node", `v${NODE_RUNTIME_VERSION}`);
+    mkdirSync(path.join(node, "bin"), { recursive: true });
+    fixtureNode(path.join(node, "bin", "node"));
+    mkdirSync(path.join(home, "desktop"), { recursive: true });
+    writeFileSync(
+      path.join(home, "desktop", "local-server.json"),
+      JSON.stringify({
+        home,
+        repo,
+        origin: "http://localhost:3000",
+        version: "0.16.20",
+      }),
+    );
+    writeAppliedInstance(home);
+
+    const logs: Array<{ event: string }> = [];
+    const config = new ConfigStore(path.join(root, "config.json"), {
+      serverUrl: "http://localhost:3000",
+      computerId: "cmp_1",
+      runtimeEnvironment: { LINGER_LOCALMODELS_BIN: "/tools/initial" },
+    });
+    const module = new LocalServerModule({
+      home,
+      version: "0.16.20",
+      installerDirectory,
+      checkout: repo,
+      platform: "linux",
+      arch: "x64",
+      pollMs: 10,
+      freeBytes: Number.MAX_SAFE_INTEGER,
+      signIn: async () => {},
+      serverIdentity: async () => ({
+        origin: "http://localhost:3000",
+        teamhub: "http://127.0.0.1:8080",
+        key: new Uint8Array(32),
+      }),
+      proveServer: async () => {},
+      fetch: (async () => new Response("", { status: 200 })) as typeof fetch,
+    });
+    const host = new ModuleHost(
+      [
+        {
+          ...stubModule("WindowManager"),
+          setServer: vi.fn(() => true),
+          hide: vi.fn(),
+          loadServer: vi.fn(),
+          showStarting: vi.fn(),
+          showUpdating: vi.fn(),
+          showStartFailed: vi.fn(),
+        } as never,
+        {
+          ...stubModule("Enrollment"),
+          unenroll: vi.fn(async () => {}),
+        } as never,
+        module,
+      ],
+      {
+        config,
+        bus: new EventBus(),
+        log: {
+          info: (event) => logs.push({ event }),
+          warn: (event) => logs.push({ event }),
+          error: (event) => logs.push({ event }),
+        },
+      },
+    );
+
+    await host.start();
+    await waitForInstaller(() => expect(module.status().phase).toBe("ready"));
+    await waitForInstaller(() => expect(existsSync(startedFile)).toBe(true));
+    expect(module.status().available).toBe(true);
+    // Starting an install cancels the in-flight background reconcile immediately.
+    await module.begin().catch(() => undefined);
+    writeFileSync(gateFile, "go");
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(config.get().runtimeEnvironment).toEqual({
+      LINGER_LOCALMODELS_BIN: "/tools/initial",
+    });
+    expect(
+      logs.find((entry) => entry.event === "local_server.resume_succeeded"),
+    ).toBeUndefined();
+    expect(
+      logs.find(
+        (entry) => entry.event === "local_server.resume_background_failed",
+      ),
+    ).toBeUndefined();
+    await host.stop("quit");
+  });
+
+  const warmOptions = {
+    serverIdentity: async () => ({
+      origin: "http://localhost:3000",
+      teamhub: "http://127.0.0.1:8080",
+      key: new Uint8Array(32),
+    }),
+    proveServer: async () => {},
+    initialConfig: {
+      runtimeEnvironment: { LINGER_LOCALMODELS_BIN: "/tools/localmodels" },
+    },
+  };
+  const writeWarmRecord = (home: string, repo: string) =>
+    writeFileSync(
+      path.join(home, "desktop", "local-server.json"),
+      JSON.stringify({
+        home,
+        repo,
+        origin: "http://localhost:3000",
+        version: "0.16.20",
+      }),
+    );
+
+  it("leaves a background reconcile alone while the services it restarts do not answer", async () => {
+    const root = tempDirectory();
+    const repo = createValidRepo(root);
+    const gate = path.join(root, "release-resume.flag");
+    const server = { up: true };
+    // Each --resume counts itself and waits for the gate before succeeding.
+    const f = setupResumeFixture(
+      `
+        const fs = require("node:fs");
+        fs.appendFileSync(require("node:path").join(__dirname, "runs"), "x");
+        const timer = setInterval(() => {
+          if (!fs.existsSync(${JSON.stringify(gate)})) return;
+          clearInterval(timer);
+          process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
+        }, 10);
+      `,
+      {
+        ...warmOptions,
+        fetch: (async () => {
+          if (!server.up) throw new Error("offline");
+          return new Response("", { status: 200 });
+        }) as typeof fetch,
+        watchMs: 30,
+        unreachableGraceMs: 30,
+      },
+    );
+    writeWarmRecord(f.home, repo);
+    const runs = () => {
+      try {
+        return readFileSync(path.join(f.installerDirectory, "runs"), "utf8")
+          .length;
+      } catch {
+        return 0;
+      }
+    };
+
+    await f.host.start();
+    await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
+    await waitForInstaller(() => expect(runs()).toBe(1));
+    server.up = false;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(runs()).toBe(1);
+    expect(
+      f.logs.filter(
+        (entry) => entry.event === "local_server.unreachable_resume",
+      ),
+    ).toEqual([]);
+
+    // Once the reconcile settles, the watch recovers the server again.
+    writeFileSync(gate, "");
+    await waitForInstaller(() =>
+      expect(
+        f.logs.find((entry) => entry.event === "local_server.resume_succeeded"),
+      ).toMatchObject({ fields: { background: true } }),
+    );
+    expect(
+      f.logs.find(
+        (entry) => entry.event === "local_server.resume_background_failed",
+      ),
+    ).toBeUndefined();
+    await waitForInstaller(() => expect(runs()).toBe(2));
+    expect(
+      f.logs
+        .filter((entry) => entry.event === "local_server.unreachable_resume")
+        .map((entry) => entry.fields),
+    ).toEqual([{ trigger: "watch" }]);
+    await f.host.stop("quit");
+  });
+
+  it("resumes in the foreground while user.env holds keys the services have not taken", async () => {
+    const root = tempDirectory();
+    const repo = createValidRepo(root);
+    const f = setupResumeFixture(
+      `process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");`,
+      {
+        ...warmOptions,
+        fetch: (async () => new Response("", { status: 200 })) as typeof fetch,
+        userEnvironmentPending: true,
+      },
+    );
+    writeWarmRecord(f.home, repo);
+
+    await f.host.start();
+    await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
+    expect(
+      f.logs.find((entry) => entry.event === "local_server.resume_fast_ready"),
+    ).toBeUndefined();
+    expect(
+      f.logs.find((entry) => entry.event === "local_server.resume_succeeded"),
+    ).not.toMatchObject({ fields: { background: true } });
+    await f.host.stop("quit");
   });
 });

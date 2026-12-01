@@ -54,7 +54,12 @@ func (m *Manager) ensureCuaService(ctx context.Context) (string, error) {
 	socket := filepath.Join(directory, "driver.sock")
 	// The stamp records the settings the running service started with. A
 	// service an earlier Computer started with other settings is replaced.
-	stamp, settings := filepath.Join(directory, "environment"), strings.Join(cuaServiceEnvironment, "\n")
+	serviceEnv := append([]string(nil), cuaServiceEnvironment...)
+	themeDir := cuaCursorThemeDir(m.options.CuaPath)
+	if themeDir != "" {
+		serviceEnv = append(serviceEnv, "CUA_DRIVER_CURSOR_THEME_DIR="+themeDir)
+	}
+	stamp, settings := filepath.Join(directory, "environment"), strings.Join(serviceEnv, "\n")
 	if cuaSocketListening(socket) {
 		if current, _ := os.ReadFile(stamp); string(current) == settings {
 			return socket, nil
@@ -72,10 +77,13 @@ func (m *Manager) ensureCuaService(ctx context.Context) (string, error) {
 	defer cancel()
 	app := filepath.Join(filepath.Dir(m.options.CuaPath), "CuaDriver.app")
 	arguments := []string{"-n", "-g"}
-	for _, variable := range cuaServiceEnvironment {
+	for _, variable := range serviceEnv {
 		arguments = append(arguments, "--env", variable)
 	}
 	arguments = append(arguments, "-a", app, "--args", "serve", "--no-permissions-gate", "--socket", socket)
+	if themeDir != "" {
+		arguments = append(arguments, "--cursor-theme", lingerCursorThemeID)
+	}
 	command := exec.CommandContext(launchCtx, "/usr/bin/open", arguments...)
 	command.Env = m.env
 	if err := command.Run(); err != nil {
@@ -143,11 +151,8 @@ var errDriverGone = fmt.Errorf("COMPUTER_DRIVER_RESTARTED: the desktop driver st
 // stops the background driver application under memory pressure.
 var errDriverStopped = errors.New("COMPUTER_DRIVER_RESTARTED: macOS stopped the desktop driver during this call, usually for low memory, so the call may or may not have taken effect. The next computer call starts a new driver: read the window again first, because earlier element tokens no longer work")
 
-// driverStopped reports whether this session's transport closed because its
-// service process exited. Then no action can still run, so the session
-// settles its unknown action and retires; the Operation opens a new one.
-func (c *cuaSession) driverStopped() bool {
-	if c.servicePID == 0 || !c.client.closed() {
+func (c *cuaSession) serviceProcessExited() bool {
+	if c.servicePID == 0 || c.client == nil || !c.client.closed() {
 		return false
 	}
 	process, err := os.FindProcess(c.servicePID)
@@ -157,15 +162,16 @@ func (c *cuaSession) driverStopped() bool {
 	// The proxy can notice the closed socket before the service is reaped.
 	for deadline := time.Now().Add(time.Second); ; {
 		if errors.Is(process.Signal(syscall.Signal(0)), os.ErrProcessDone) {
-			break
+			return true
 		}
 		if time.Now().After(deadline) {
 			return false
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+}
+
+func (c *cuaSession) retireStoppedDriverLocked() {
 	if !c.lost {
 		c.lost, c.ended, c.started, c.desktop = true, true, false, false
 		if c.unknown.finish(true) == nil {
@@ -173,6 +179,28 @@ func (c *cuaSession) driverStopped() bool {
 		}
 		_ = c.client.close()
 	}
+}
+
+// driverStopped reports whether this session's transport closed because its
+// service process exited. Then no action can still run, so the session
+// settles its unknown action and retires; the Operation opens a new one.
+func (c *cuaSession) driverStopped() bool {
+	if !c.serviceProcessExited() {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.retireStoppedDriverLocked()
+	return true
+}
+
+// driverStoppedLocked is driverStopped for callers already holding c.mu
+// (such as drain -> endSessionLocked), avoiding recursive mutex self-deadlock.
+func (c *cuaSession) driverStoppedLocked() bool {
+	if !c.serviceProcessExited() {
+		return false
+	}
+	c.retireStoppedDriverLocked()
 	return true
 }
 
@@ -260,6 +288,7 @@ func (m *Manager) stopCuaGrant() {
 // RestartCua stops the CuaDriver service; the next Cua call starts a new one.
 // A trusted embedding host owns its service, so it is left running.
 func (m *Manager) RestartCua() error {
+	_ = m.closeIdleCua(false)
 	if m.options.CuaEmbedded {
 		return nil
 	}

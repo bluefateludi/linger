@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -44,6 +45,16 @@ import (
 
 func main() {
 	closeInheritedFDs()
+	// Chrome launches the registered Native Messaging executable directly with
+	// chrome-extension://<id>/ in argv.
+	if localtools.IsNativeMessagingInvocation(os.Args[1:]) {
+		home := localtools.NativeHostHomeDir(os.Environ())
+		if err := localtools.RunNativeMessagingHost(context.Background(), os.Stdin, os.Stdout, home); err != nil {
+			_, _ = fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	// Codex runs this before every shell command, and the managed Pi
 	// extension before a bash call that may need it.
 	if len(os.Args) == 2 && os.Args[1] == "shell-text-hook" {
@@ -258,7 +269,10 @@ func run(args []string) (resultErr error) {
 	if err != nil {
 		return err
 	}
+	managedPiRoots := localmodels.NewManagedPiRootCache(localModelsStateDir)
+	initialRoots := managedPiRoots.Refresh(providerEnvironment)
 	providers, runtimes := providerInstallations(discovered, providerEnvironment, localModelsStateDir)
+	syncManagedPiCompactionThresholds(providerEnvironment, providers["pi"].ContextWindows, initialRoots, nil)
 	providerCatalog := lingercontext.NewProviderCatalog(providers)
 	workspaceGrants := make(map[string]lingercontext.WorkspaceGrant)
 	wireGrants := make([]map[string]any, 0, len(computer.WorkspaceGrants))
@@ -334,7 +348,9 @@ func run(args []string) (resultErr error) {
 		toolManager, err = localtools.New(localtools.Options{
 			StateDirectory: computer.StateDirectory, Environment: providerEnvironment,
 			NodePath: toolInstallation.NodePath, PlaywrightEntry: toolInstallation.PlaywrightEntry, CuaPath: cuaPath,
-			CuaEmbedded: cuaSocket != "", CuaSocket: cuaSocket,
+			ComputerID: computer.ComputerID, DisplayName: computer.DisplayName,
+			NativeHostExecutable: localtools.ResolveNativeHostExecutable(executable),
+			CuaEmbedded:          cuaSocket != "", CuaSocket: cuaSocket,
 		})
 		if err != nil {
 			return err
@@ -402,12 +418,22 @@ func run(args []string) (resultErr error) {
 	if piEnabled && !hasPi && !piDeferred {
 		libraryHarnessDir = localmodels.HarnessRoot(localModelsStateDir)
 	}
+	var warmupMCPServers func(context.Context) (json.RawMessage, func(), error)
+	if toolManager != nil && resolver.ToolGuide != "" {
+		warmupMCPServers = localtools.OpenWarmupComputerMCP
+	}
+	var activeModelSource atomic.Pointer[localmodels.ModelSource]
+	withPiSettingsSync := func(fn func()) {
+		activeModelSource.Load().WithPiSettingsSync(fn)
+	}
 	localModels = localmodels.New(localmodels.Options{
 		Tool: localModelsTool, Environment: baseProviderEnvironment,
 		JobDirectory:        jobDir,
 		ProbeCacheDirectory: filepath.Join(computer.StateDirectory, "local-models"),
 		HarnessDirectory:    libraryHarnessDir,
 		NodePath:            nodePath,
+		ManagedPiRoots:      managedPiRoots,
+		WithPiSettingsSync:  withPiSettingsSync,
 		// The library publishes only from Act and Refresh, which the Daemon
 		// calls once it runs.
 		Publish: func(snapshot wire.LocalModelsSnapshot) { localDaemon.PublishLocalModels(snapshot) },
@@ -423,18 +449,62 @@ func run(args []string) (resultErr error) {
 			default:
 			}
 		},
+		WarmupPrefix: (&daemon.PrefixWarmupRunner{
+			ContentURL: func() string {
+				if localDaemon == nil {
+					return ""
+				}
+				return localDaemon.ContentURL()
+			},
+			PiInstallation: func() (lingercontext.ProviderInstallation, bool) {
+				install, ok, lookupErr := providerCatalog.Lookup(context.Background(), "pi")
+				if lookupErr == nil && ok && install.ExecutablePath != "" {
+					return install, true
+				}
+				if localModels != nil {
+					if exe := localModels.PiExecutable(); exe != "" {
+						return lingercontext.ProviderInstallation{
+							Type:           "pi",
+							ExecutablePath: exe,
+							Environment:    currentProviderEnvironment(),
+							ModelGateway:   true,
+							APILink:        true,
+						}, true
+					}
+				}
+				return lingercontext.ProviderInstallation{}, false
+			},
+			ManagedMCPExtension:  piExtension,
+			ServiceCommand:       serviceCommand,
+			ToolGuide:            resolver.ToolGuide,
+			HostEnvironmentGuide: resolver.HostEnvironmentGuide,
+			TeamHubCLI:           teamhubBin != "",
+			TempBase:             operationTempBase,
+			WarmupMCPServers:     warmupMCPServers,
+		}).Warmup,
 	})
 	defer localModels.Close()
+	localModels.StartSettling()
+	localSpeech := localmodels.NewSpeech(localmodels.SpeechOptions{
+		Tool:         localModelsTool,
+		Environment:  baseProviderEnvironment,
+		JobDirectory: filepath.Join(computer.StateDirectory, "local-speech", "jobs"),
+		Publish:      func(snapshot wire.LocalSpeechSnapshot) { localDaemon.PublishLocalSpeech(snapshot) },
+	})
+	defer localSpeech.Close()
 	antigravityExecutable := &antigravityExecutableTracker{path: discovered.Installations["antigravity"].ExecutablePath}
 	applyDiscovered := func(publishCtx context.Context, next provider.DiscoveryResult) error {
 		reconcileLocalModelsHarness(localModels, piEnabled, localModelsStateDir, next)
 		if antigravityExecutable.changed(next) && localDaemon != nil {
 			localDaemon.InvalidateAntigravityResidents("executable_changed")
 		}
+		env := currentProviderEnvironment()
+		roots := managedPiRoots.Refresh(env)
+		syncManagedPiCompactionThresholds(env, piDiscoveredContextWindows(next), roots, withPiSettingsSync)
 		return applyRuntimeDiscovery(
 			publishCtx,
 			next,
-			currentProviderEnvironment(),
+			env,
 			localModelsStateDir,
 			providerCatalog,
 			controller,
@@ -442,10 +512,11 @@ func run(args []string) (resultErr error) {
 		)
 	}
 	modelSource := localmodels.NewModelSource(localmodels.ModelSourceOptions{
-		Tool:         localModelsTool,
-		Environment:  baseProviderEnvironment,
-		JobDirectory: jobDir,
-		NodePath:     nodePath,
+		Tool:            localModelsTool,
+		Environment:     baseProviderEnvironment,
+		JobDirectory:    jobDir,
+		NodePath:        nodePath,
+		LibrarySnapshot: localModels.Snapshot,
 		OnApplied: func(applyCtx context.Context) map[string][]localmodels.RuntimeModelOption {
 			localModels.Refresh(applyCtx)
 			var catalogs map[string][]localmodels.RuntimeModelOption
@@ -462,6 +533,7 @@ func run(args []string) (resultErr error) {
 			return catalogs
 		},
 	})
+	activeModelSource.Store(modelSource)
 	codexModelSessions := &provider.CodexSessions{Root: filepath.Join(computer.StateDirectory, "model-invoke", "codex-sessions")}
 	antigravityHome, _ := localworkspace.AntigravitySourceHome(providerEnvironment)
 	localDaemon, err = daemon.New(daemon.Options{
@@ -483,6 +555,8 @@ func run(args []string) (resultErr error) {
 			TempBase: operationTempBase, RuntimeHomeRoot: filepath.Join(computer.StateDirectory, "runtime-homes"),
 			CodexModelSessionHome: codexModelSessions.Home(),
 			PiMCPExtension:        piExtension,
+			ManagedPiRoots:        managedPiRoots.Roots,
+			WithPiSettingsSync:    withPiSettingsSync,
 			ShellTextHook:         executable,
 		}, OperationResolver: resolver,
 		Ledger: daemon.NewMemoryLedger(), Registrations: registrationStore, Assignments: assignmentStore, ContextViews: views,
@@ -492,6 +566,7 @@ func run(args []string) (resultErr error) {
 		CLICredentials:      cliCredentials,
 		TeamHubCLIBin:       teamhubBin,
 		LocalModels:         localModels,
+		LocalSpeech:         localSpeech,
 		ModelSource:         modelSource,
 		ModelInvoker: provider.ModelInvoker{
 			TempBase:         operationTempBase,
@@ -542,6 +617,9 @@ func run(args []string) (resultErr error) {
 	if err != nil {
 		return err
 	}
+	if toolManager != nil {
+		controlServer.SetBrowserBridge(toolManager.BrowserBridgeHandler())
+	}
 	if err := controlServer.Start(); err != nil {
 		return err
 	}
@@ -550,7 +628,17 @@ func run(args []string) (resultErr error) {
 		defer closeCancel()
 		_ = controlServer.Close(closeCtx)
 	}()
+	if toolManager != nil {
+		unregisterNativeHost, regErr := toolManager.RegisterBrowserNativeHost()
+		if regErr != nil {
+			slog.Warn("browser.native_host_register_failed", "error", regErr)
+		} else {
+			defer unregisterNativeHost()
+		}
+	}
 	if desktop != nil {
+		desktop.onStopComputerUseApp = localDaemon.StopComputerUseApp
+		desktop.onStopAllComputerUse = localDaemon.StopAllComputerUse
 		go desktop.read(os.Stdin, controller.Shutdown)
 		go reportDesktopStatus(ctx, desktop.encode, localDaemon, desktopStatusInterval)
 	}
@@ -953,14 +1041,12 @@ func providerInstallations(discovered provider.DiscoveryResult, environment map[
 			}
 			runtimeEnvironment["PATH"] = diagnostic.ExecutionPath
 		}
-		contextWindows := make(map[string]int, len(diagnostic.Models))
+		contextWindows := piContextWindows(diagnostic)
 		defaultModel := ""
 		for _, model := range diagnostic.Models {
-			if model.ContextWindow > 0 {
-				contextWindows[model.ID] = model.ContextWindow
-			}
-			if model.IsDefault && defaultModel == "" {
+			if model.IsDefault {
 				defaultModel = model.ID
+				break
 			}
 		}
 		gateway := localmodels.GatewayRuntime(environment, localModelsStateDir, runtimeType)
@@ -974,6 +1060,48 @@ func providerInstallations(discovered provider.DiscoveryResult, environment map[
 	}
 	sort.Strings(runtimes)
 	return providers, runtimes
+}
+
+func piContextWindows(diagnostic provider.RuntimeDiagnostic) map[string]int {
+	contextWindows := make(map[string]int, len(diagnostic.Models))
+	for _, model := range diagnostic.Models {
+		if model.ContextWindow > 0 {
+			contextWindows[model.ID] = model.ContextWindow
+		}
+	}
+	return contextWindows
+}
+
+func piDiscoveredContextWindows(discovered provider.DiscoveryResult) map[string]int {
+	piDiagnostic, ok := discovered.Installations["pi"]
+	if !ok {
+		return nil
+	}
+	return piContextWindows(piDiagnostic)
+}
+
+func syncManagedPiCompactionThresholds(environment map[string]string, contextWindows map[string]int, roots []string, withPiSettingsSync func(func())) {
+	if len(contextWindows) == 0 {
+		return
+	}
+	sourceEnv, err := localworkspace.PiSourceEnvironment(environment)
+	if err != nil {
+		return
+	}
+	agentDir := sourceEnv["PI_CODING_AGENT_DIR"]
+	if agentDir == "" {
+		return
+	}
+	sync := func() {
+		if err := native.SyncPiCompactionModelOverrides(agentDir, contextWindows, roots...); err != nil && !errors.Is(err, native.ErrUnmanagedPiAgentDir) {
+			slog.Warn("pi.compaction_settings_sync_failed", "error", err)
+		}
+	}
+	if withPiSettingsSync != nil {
+		withPiSettingsSync(sync)
+		return
+	}
+	sync()
 }
 
 func hostEnvironmentGuide(goos string) string {
@@ -1226,7 +1354,26 @@ func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *local
 		}
 		model := diagnostic.Models[i]
 		model.Label, model.IsDefault = source.ModelLabel, true
+		model.AllowedReasoningEffort, model.DefaultReasoningEffort = byokReasoningEfforts(model.AllowedReasoningEffort, model.DefaultReasoningEffort)
 		shaped[index].Models = []provider.RuntimeModel{model}
 	}
 	return shaped
+}
+
+// byokReasoningEfforts starts a BYOK model without reasoning. The Runtime
+// lists efforts for the gateway route whatever model sits behind it, and many
+// endpoints reject a request that carries a reasoning effort, so one is only
+// sent once the person picks a level.
+func byokReasoningEfforts(allowed []string, defaultEffort string) ([]string, string) {
+	if len(allowed) == 0 {
+		return allowed, defaultEffort
+	}
+	i := slices.IndexFunc(allowed, func(effort string) bool {
+		effort = strings.ToLower(strings.TrimSpace(effort))
+		return effort == "none" || effort == "off"
+	})
+	if i >= 0 {
+		return allowed, allowed[i]
+	}
+	return append([]string{"none"}, allowed...), "none"
 }

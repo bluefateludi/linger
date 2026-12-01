@@ -70,9 +70,12 @@ type OperationSpec struct {
 	LocalEvidence func(ctx context.Context, tool, input string) *permission.Evidence
 	// LocalAllowed reports whether a local browser or desktop call runs
 	// without review.
-	LocalAllowed         func(tool, input string) bool
-	RegisterToolReviewer func(*permission.Reviewer) (func(), error)
-	ClaudeSkillNames     []string
+	LocalAllowed func(tool, input string) bool
+	// ResolveComputerTarget resolves the macOS application target for a
+	// computer tool call before permission review.
+	ResolveComputerTarget func(ctx context.Context, tool, input string) *permission.Desktop
+	RegisterToolReviewer  func(*permission.Reviewer) (func(), error)
+	ClaudeSkillNames      []string
 	// ContextSkillDigest identifies the Skill packages of the Context View
 	// the Daemon published into the workspace.
 	ContextSkillDigest      string
@@ -126,9 +129,46 @@ type Executor struct {
 	// of a models cache for a Context's new home.
 	CodexModelSessionHome string
 	PiMCPExtension        string
+	// ManagedPiRoots resolves the verified Linger-managed Pi profile roots
+	// for syncing managed Pi settings.
+	ManagedPiRoots func() []string
+	// WithPiSettingsSync coordinates managed Pi settings.json writes with an
+	// active model-source switch when provided.
+	WithPiSettingsSync func(func())
 	// ShellTextHook is the Daemon's own executable, which Runs start as
 	// shell-text-hook before a shell command; empty runs no hook.
 	ShellTextHook string
+}
+
+// SyncPiCompactionSettings updates Linger-managed Pi compaction overrides for
+// spec.Model and spec.ContextWindow off the Daemon admission lock.
+func (e Executor) SyncPiCompactionSettings(spec OperationSpec) {
+	if e.ManagedPiRoots == nil || spec.Provider != "pi" || spec.Model == "" || spec.Model == "default" || spec.Model == "pi-default" || spec.ContextWindow <= 0 {
+		return
+	}
+	environment, err := localworkspace.PiSourceEnvironment(cloneEnvironment(spec.Environment))
+	if err != nil {
+		return
+	}
+	agentDir := environment["PI_CODING_AGENT_DIR"]
+	if agentDir == "" {
+		return
+	}
+	roots := e.ManagedPiRoots()
+	syncOverride := func() {
+		if syncErr := native.SyncPiCompactionModelOverride(agentDir, spec.Model, spec.ContextWindow, roots...); syncErr != nil && !errors.Is(syncErr, native.ErrUnmanagedPiAgentDir) {
+			logger := e.Logger
+			if logger == nil {
+				logger = slog.Default()
+			}
+			logger.Warn("pi.compaction_settings_sync_failed", "model", spec.Model, "error", syncErr)
+		}
+	}
+	if e.WithPiSettingsSync != nil {
+		e.WithPiSettingsSync(syncOverride)
+		return
+	}
+	syncOverride()
 }
 
 type Result struct {
@@ -187,6 +227,7 @@ func (e Executor) PrepareProvider(ctx context.Context, spec OperationSpec) (Resu
 	spec.TrustedLocalMCPTools = nil
 	spec.LocalEvidence = nil
 	spec.LocalAllowed = nil
+	spec.ResolveComputerTarget = nil
 	spec.RegisterToolReviewer = nil
 	execution, err := e.Start(ctx, spec, func(context.Context, protocol.Event) error { return nil })
 	if err != nil {
@@ -567,7 +608,7 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		}
 		var reviewer *permission.Reviewer
 		if spec.ReviewsPermissions() {
-			reviewer = &permission.Reviewer{Requester: bridge, TeamHubCommands: teamhubCommands, ScriptScope: permission.ScriptScope(spec.AgentID, spec.ScopeID), LocalEvidence: spec.LocalEvidence, LocalAllowed: spec.LocalAllowed, Environment: permission.Environment{
+			reviewer = &permission.Reviewer{Requester: bridge, TeamHubCommands: teamhubCommands, ScriptScope: permission.ScriptScope(spec.AgentID, spec.ScopeID), LocalEvidence: spec.LocalEvidence, LocalAllowed: spec.LocalAllowed, ResolveComputerTarget: spec.ResolveComputerTarget, Environment: permission.Environment{
 				RuntimeVersion: spec.CodexVersion, Platform: runtime.GOOS, Workspace: spec.WorkingDirectory,
 			}}
 		}

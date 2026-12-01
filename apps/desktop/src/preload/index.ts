@@ -105,7 +105,13 @@ const api: LingerDesktopApi = {
     },
   },
   voiceWindow: {
-    showMainWindow: () => ipcRenderer.invoke(IPC.voiceWindowShowMain),
+    floats: true,
+    onClosed: (callback) => {
+      const listener = (_event: unknown, frameName: string): void =>
+        callback(frameName);
+      ipcRenderer.on(IPC.voiceWindowClosed, listener);
+      return () => ipcRenderer.off(IPC.voiceWindowClosed, listener);
+    },
   },
   language: {
     set: (language) => ipcRenderer.invoke(IPC.languageSet, language),
@@ -133,6 +139,11 @@ const api: LingerDesktopApi = {
     startInstall: (request) =>
       ipcRenderer.invoke(IPC.driverUpdateStartInstall, request),
     clearInstallState: () => ipcRenderer.invoke(IPC.driverUpdateClearState),
+  },
+  localModelsStorage: {
+    openFolder: () => ipcRenderer.invoke(IPC.localModelsStorageOpenFolder),
+    revealPath: (targetPath) =>
+      ipcRenderer.invoke(IPC.localModelsStorageRevealPath, targetPath),
   },
   ...(process.platform === "darwin"
     ? {

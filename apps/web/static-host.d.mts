@@ -6,7 +6,17 @@ export declare function createStaticHost(options?: {
   controlToken?: string;
   allowedStaticRoot?: string;
   artifactId?: string;
+  teamHubBaseUrl?: string;
 }): (request: IncomingMessage, response: ServerResponse) => Promise<void>;
+
+export declare function probeTeamHubHealth(
+  teamHubBaseUrl: string,
+  response?: Pick<ServerResponse, "writableEnded" | "once" | "off">,
+  options?: { service?: string },
+): Promise<{
+  statusCode: number;
+  body: { ok: boolean; service: string; upstream?: string };
+}>;
 
 export declare function serviceProxyRoutes(
   environment: Readonly<Record<string, string | undefined>>,

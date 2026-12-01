@@ -73,7 +73,21 @@ pin that breaks the managed Runtimes cannot land. The
 localmodels kit opens a lock update merge request for each new stable Codex
 or Claude Code at least seven days old; it should merge only after that
 Runtime's canary passes on that version.
-It performs bounded protocol and authentication probes.
+It performs bounded protocol and authentication probes across ordered,
+deduplicated executable candidates (`ConfiguredPaths`, every matching
+executable on `PATH` and standard install directories, desktop app bundles,
+`ManagedPaths`, and `BundledPaths`). An explicit `ConfiguredPaths` override
+with no managed or bundled fallback remains exclusive so discovery does not
+silently switch to `PATH`. When a candidate definitively fails (the version
+command exits with an error, its version is unusable or too old, or the
+protocol handshake fails, as with an incompatible `PATH` shim) and more
+candidates remain, discovery logs a redacted
+`runner.runtime_discovery.candidate_skipped` warning and probes the next
+candidate, preserving the highest-priority failure if all candidates fail. A
+timeout or cancellation reports that candidate instead of falling through,
+so a slow cold start does not pin a lower-priority copy. One deadline, a
+single candidate's worst case (two version attempts plus the protocol and
+catalog phases), bounds the whole walk.
 A protocol probe passes once the Runtime answers the handshake, however the
 process exits after its input closes. When the handshake fails, the daemon log
 records `runner.runtime_probe.handshake_failed` with the exit status and the
@@ -239,7 +253,12 @@ downloaded model that Run's Agent names.
   handling runs off the connection loop.
 - Before a Run. A Pi Run whose model is a library row's `pi_model` reaches
   the Daemon because the Pi catalog lists every downloaded library model
-  (Pi catalog below), and waits until that model is loaded. A model no row of the last readable snapshot
+  (Pi catalog below), and waits until that model is loaded. When
+  `d.localModels.WillLoad(model)` reports that the model needs to load (or wait
+  on an active load) and `runner.welcome`'s `service_features` names
+  `local_model_loading_status`, the Daemon emits a pre-`run.started`
+  `status.changed` event (`status: "queued", stage: "loading_local_model"`)
+  before blocking in `EnsureLoaded`. A model no row of the last readable snapshot
   names (a BYOK or setup-stack model) costs no tool call and no wait; once
   the installer lock wait below has ended, neither does a model that
   snapshot shows loaded while its loopback engine `/health` (and saved local
@@ -267,16 +286,20 @@ downloaded model that Run's Agent names.
   (the installer's `localModelsLockFile` names the same file),
   and the installer's resume reloads the saved `runtime_model` under the
   same lock. A relaunch inside either window would read the models as still
-  loaded, or start a second load. So once per Daemon, before the first Run
-  decision for a library model, the Daemon takes and at once releases that
-  lock (`BEGIN EXCLUSIVE` with no busy wait, then `ROLLBACK`), retrying
-  every second while it is busy, for at most 3 minutes, and then reads the
-  status afresh. A Run that arrives during a restore therefore waits for it,
-  and the restore's load then shows as `loading`, which the Run waits on
-  instead of starting another. A missing lock file, or one that is not a
-  regular file of the current user, is not waited for. A restore that takes
-  the lock only after the probe is not ordered; its load still shows as
-  `loading` once it starts.
+  loaded, or start a second load. So once per Daemon, started asynchronously
+  at Daemon startup (`StartSettling`, or before the first Run decision for a
+  library model if not yet finished), the Daemon takes and at once releases
+  that lock (`BEGIN EXCLUSIVE` with no busy wait, then `ROLLBACK`), retrying
+  every second while it is busy, for at most 3 minutes. `EnsureLoaded`
+  forces a fresh status read after settling only when the probe found the
+  lock busy and no status read started after settling has committed yet; when the lock was
+  already idle and the cached loaded model passes health checks, it takes
+  the fast path without invoking `library status`. A Run that arrives during
+  a restore therefore waits for it, and the restore's load then shows as
+  `loading`, which the Run waits on instead of starting another. A missing
+  lock file, or one that is not a regular file of the current user, is not
+  waited for. A restore that takes the lock only after the probe is not
+  ordered; its load still shows as `loading` once it starts.
 - Pi catalog. localmodels registers a model with Pi only while it is
   loaded, so after a quit Pi lists none of them, and with no model at all
   Pi asks for a sign-in. When Pi runs on the managed local models source
@@ -321,7 +344,11 @@ downloaded model that Run's Agent names.
   `runner.welcome`'s `service_features` names
   `local_models_external_holders` and stripped otherwise; the Models page calls only those "Other
   apps" and shows the rest of `used_bytes` beyond `holders` neutrally, since
-  an engine can hold more than its catalog estimate). Structural and
+  an engine can hold more than its catalog estimate). `host.models_dir`,
+  `host.models_dir_exists`, and per-model `storage` are decoded and sanitized
+  from `localmodels`, with `host.models_dir` falling back to
+  `<base_dir>/models` on older kits, and sent only when `runner.welcome`'s
+  `service_features` names `local_models_storage`. Structural and
   security invariants (`id`, unique model IDs, `fit`, `state`, `pool`,
   `pi_model` length, non-negative speeds, HTTPS `source_url`) still fail
   closed as `TOOL_FAILED`, while extensible display and diagnostic enums
@@ -347,8 +374,8 @@ downloaded model that Run's Agent names.
   `concurrency > 1`, the Daemon runs a one-time loopback concurrency probe
   (persisting only measured results atomically in `concurrency-probes.json`
   under the local models cache directory, keyed by model ID, engine, engine
-  label, pool, context tokens, configured concurrency, and tool version;
-  looking up deploy auth bearer tokens and endpoint model names in
+  label, pool, context tokens, configured concurrency, tool version, and probe
+  version; looking up deploy auth bearer tokens and endpoint model names in
   `<LOCALMODELS_STATE>/library/models/*.json` + `<deploy_dir>/api-key`). While
   probing runs, the row is overlaid as `state: "loading"` with
   `concurrency_probing: true` (sent only when `runner.welcome`'s
@@ -358,6 +385,28 @@ downloaded model that Run's Agent names.
   cached, omit `concurrency` for that load so scheduling falls back to
   adaptive limits, and retry on the next load. Models with omitted or `<= 1`
   configured concurrency skip probing.
+  After a PolyStrata model (`engine` `"polystrata"` or `"strata"`) reaches
+  `loaded` and any concurrency probe completes, the Daemon runs an asynchronous
+  prefix warm-up: it fetches `GET <contentURL>/static-prefixes/v1`, opens a
+  temporary schema-only `computer` MCP server when computer UI tools are
+  enabled, and runs one-shot `--no-session` Pi turns with `LINGER_PI_STRATA_PIN`
+  to prefill and pin RAM-resident KV prefixes (`linger-meta` and
+  `linger-alter-ego`, selecting minimal, compact, or full instructions from the
+  model's context window; roughly 0.5 GiB of host RAM per pinned prefix on typical
+  4B-9B models). Warm-up leaves the model's snapshot `state` as `loaded`, skips
+  non-PolyStrata engines, defers cleanly when runtime prerequisites
+  (`contentURL` or Pi installation) are not ready yet, and marks completed, HTTP
+  404 (unsupported), or failed warm-ups as settled so a failed attempt does not
+  retry until the model unloads and reloads.
+  Elastic admission metadata (`minimum_memory_bytes`, `degraded`,
+  `requested_posture`, `effective_posture`, `degradation_reason`,
+  `memory_pressure_warning`, `oom_retries`, `forced` on `LocalModel`, plus
+  `pool`, `need_bytes`, `free_bytes`, `shortfall_bytes`, `can_force` on
+  `LocalModelError` and `shortfall_bytes`, `can_force` on
+  `LocalModelActionRefusal`) is sanitized forward-compatibly and sent only when
+  `runner.welcome`'s `service_features` names `local_models_admission_v2`; it
+  is stripped otherwise. `load` commands may carry `force: true` (passed to
+  `localmodels library load --force`).
   The snapshot is sent after
   every welcome, after every action or job end, and at most every 2 seconds
   for progress. When a job enters the `download` phase, the Daemon publishes
@@ -367,6 +416,22 @@ downloaded model that Run's Agent names.
   rereads the status first so pool use, placement, and unloaded models appear
   atomically before publishing. Later lines of the phase update that snapshot
   without another read.
+- Idle auto-unload and standby guards. `Library` disables automatic idle
+  unload by default (`defaultIdleUnloadTTL = 0`) and starts the 30-second
+  idle sweeper only when configured with a positive `Options.IdleUnloadTTL`.
+  When enabled, it tracks active
+  Run, `model_invoke`, and Pi session-compaction use leases (`AcquireUse`; a
+  Pi call that names no model leases every loaded library model, since Pi
+  answers it with whichever one is loaded) and
+  `lastUsedAt` (updated on lease release, load completion, and startup `Refresh`
+  of already loaded models), and unloads any idle loaded model (`ActionUnload`,
+  never `stack down`; localmodels stops Bifrost only once it serves nothing, and
+  the next load starts it again) after acquiring its per-model `ensure.turn`
+  non-blockingly so it never races an incoming JIT `EnsureLoaded`. Regardless of
+  idle auto-unload, `provider.prepare` returns `not_eligible`
+  immediately for standby Pi local models instead of spawning Pi, and
+  `model_invoke` with `wake_local_model: false` checks `IsLoadedHealthy` and
+  answers `unavailable` without waking a standby model.
 - Error causes. `library status` keeps only a failed row's `code` and
   `detail`; the `cause` and `path` of a `GATEWAY_REGISTRATION_FAILED` reach
   the Daemon only on the job's error line (`GATEWAY_HOME_NOT_PRIVATE`: the
@@ -431,8 +496,15 @@ environment (`OverlayEnvironment`) and executable paths
 managed Runtime updates take effect without rewriting `model-source.json`. It
 also drops any stale `byok-home` entry in `local` mode in favor of the managed
 `gateway-home` Pi profile, never falls back to cloud models in `local` mode
-(`agentRuntimeModel`), and under BYOK lists only the BYOK model in each
-Runtime's catalog.
+(`agentRuntimeModel`), verifies that an explicit `local` model switch
+(`local_model_id` set) resolves to the requested library row's `pi_model`
+without falling back to another loaded model (logging redacted
+`model_source.target_mismatch` and refusing with `MODEL_SOURCE_FAILED` on
+mismatch, and logging redacted `model_source.command_succeeded` on successful
+`apply`), and under BYOK lists only the BYOK model in each Runtime's catalog.
+When that model offers reasoning efforts, its catalog offers `none`, adding it
+when missing, and defaults to it, so no reasoning effort reaches the endpoint
+until the owner picks a level.
 
 Before a Run or model call on a Runtime whose profile is the BYOK source's,
 the Daemon checks the saved loopback gateway's `/health` (`EnsureGateway` in
@@ -547,12 +619,18 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   `powershell_51` for `teamhub` commands containing `"` or `<<`, refusing POSIX
   heredocs (`<<'EOF'`) on all PowerShell versions and embedded double quotes in
   native `teamhub` arguments (outside PowerShell here-strings) on Windows
-  PowerShell 5.1 (`powershell.exe`). Across both `bash` and `powershell`,
-  `pi-mcp.mjs` also runs a per-Run consecutive-failure loop guard (reset on
-  `before_agent_start`, exempting `--help`/`-h`/`--schema`, warning on the 3rd
-  consecutive failure and blocking further retries after 5 consecutive
-  failures) so repeated failing retries of the same `teamhub` subcommand or
-  shell command stop early.
+  PowerShell 5.1 (`powershell.exe`). Across `bash`, `powershell`, and
+  `mcp__computer__ui_exec`, `pi-mcp.mjs` also runs a per-Run consecutive-failure
+  loop guard (reset on `before_agent_start`, exempting `--help`/`-h`/`--schema`
+  on shell tools and pure `ui.help(...)` on `ui_exec`, and never cleared by
+  `mcp__computer__ui_reset`): shell tools warn on the 3rd consecutive failure
+  and block after 5, while `ui_exec` warns on the 2nd identical failing script
+  and blocks after 3 (`MCP_UI_IDENTICAL_WARN_THRESHOLD = 2`,
+  `MCP_UI_IDENTICAL_BLOCK_THRESHOLD = 3`), warns on the 4th consecutive
+  distinct `ui_exec` error and blocks after 6 (`MCP_UI_TOTAL_WARN_THRESHOLD = 4`,
+  `MCP_UI_TOTAL_BLOCK_THRESHOLD = 6`), and blocks after 2 consecutive guard
+  failures (`UI_NO_ACTION` / `UI_LOOP_GUARD`,
+  `MCP_UI_GUARD_BLOCK_THRESHOLD = 2`) so repeated failing retries stop early.
 - Antigravity runs the same `permission.ShellTextRewritten` check inside its
   managed `PreToolUse` hook for `run_command` (except on Windows, where shells
   are PowerShell), returning `{"decision":"deny","reason":...}` so the model
@@ -793,30 +871,62 @@ through the standard-input protocol.
 
 Each Operation with installed drivers exposes two Model Context Protocol (MCP)
 tools, `computer.ui_exec` and `computer.ui_reset`. The Daemon keeps the native
-desktop service and the Playwright browser service private. Only the public
-entry appears in the model's tool catalog. Each nested action keeps its original
-permission check, arguments, evidence collector, operation lease and receipt.
+desktop service and the Playwright browser service private. On Pi, the
+`computer` MCP server registers with `exposure: "deferred"` behind Pi's native
+`tool_search` tool (and is unloaded automatically at the start of each Run so
+non-UI chats never see `ui_exec` in Turn-0 tool schemas unless loaded on demand).
+Each nested action keeps its original permission check, arguments, evidence
+collector, operation lease and receipt.
 
 `ui_exec` runs an async JavaScript function body. The bundled Node child hosts
 QuickJS compiled to WebAssembly. A separate engine compiles the script. The
 execution engine has no filesystem, network, process or module loader, and it
 rejects dynamic code evaluation. The Daemon limits memory, runtime, call count
 and output. Only the explicit `state` object is intended to persist between
-calls within one Operation. An uncaught script error resets `state`, so a
-script catches the failures it expects. `ui_reset` discards this state and image handles.
+calls within one Operation. An uncaught script error resets `state` by
+disposing and recreating the QuickJS guest VM in-process (reusing the compiled
+WASM module and bumping `generation`); timeouts, cancellations, fatal errors,
+and RSS breaches terminate and replace the Node child. `ui_reset` discards
+`state` and image handles without clearing unknown action records, the
+`UI_LOOP_GUARD` identical-failure streak (which warns on a second identical
+failing script+error and blocks a third identical retry before dispatch), or the
+zero-action streak (`UI_NO_ACTION` on a 2nd zero-action call before any driver
+action or a 4th after one, escalating to `UI_LOOP_GUARD`/`stop` on the 3rd
+before any driver action, the 5th after one, or a repeated identical zero-action
+script; pure `ui.help(...)` calls remain exempt).
 Applications and action records survive a reset. An unknown write outcome
 blocks further writes to its driver in this Operation. Every `ui_exec` and
-`ui_reset` result lists the Operation's unknown actions. Retained images share
+`ui_reset` result lists the Operation's unknown actions. Failed `ui_exec`
+replies include a deterministic `escalation` field (`"retry"` when safe to
+adjust and retry, `"use_different_tool"` when another tool or channel such as
+`humanlike-browse` is required—including `UI_NO_ACTION`—, `"ask_user"` for
+permissions, screen locks, user takeover, or browser connection prompts, and
+`"stop"` when a write must not be replayed—including `UI_LOOP_GUARD`,
+`COMPUTER_ACTION_UNKNOWN`, `COMPUTER_INPUT_PARTIAL`, `COMPUTER_POLICY_DENIED`,
+`COMPUTER_INPUT_BUDGET`, and `COMPUTER_SITE_COOLDOWN`) alongside an optional
+UPPER_SNAKE `error_code` when a driver or guard produced one. Retained images share
 a 12 MiB budget; once it is spent, an action returns a text note in place of
 its image until `ui_reset`, so a completed action never reports an error.
 
-Use `await ui.page(url)` for a managed browser and `ui.window(pid, window_id)`
-for a macOS window. Use `ui.computer.list_windows({app: appName})` to discover
-a named window and check its title. `await ui.page(url)` navigates and returns
-the observation itself; `await ui.window(pid, window_id).observe()` and
-`await view.observe()` return the visible text and actions. Call `view.click(role, name)` on that observation and use its
-returned view for the next step. A newer driver call in the same namespace
-expires the previous observation. In a browser, `view.fill(fields)` resolves
+Use `await ui.page(url)` for a managed browser, `await ui.app(nameOrBundle, opts?)`
+for a high-level desktop app handle (reusing a running window matched by
+`app_name`, launching by name or bundle ID when absent, and following open modal
+dialogs via structured `_meta.modal_window_ids` metadata), or
+`ui.window(pid, window_id)` for a specific macOS or Windows window. Use
+`ui.computer.list_windows({app: appName})` to discover a named window and check
+its title. `await ui.page(url)` navigates and returns the observation itself
+(supporting `text`, `observe()`, `click`, `type`, `select`, `fill`, and
+`screenshot()`); `await ui.window(pid, window_id).observe(opts?)` and
+`await view.observe(opts?)` return the visible text and actions (`text`,
+`observe(opts?)`, `click`, `type`, `press`, `hotkey`, and `screenshot()`),
+while `ui.window(pid, window_id).screenshot()` also captures a display-only
+screenshot directly without requiring a prior `observe()`. `observe({screenshot: true})`
+attaches both the accessibility tree and screenshot; after an unfiltered read
+within the same `ui_exec` turn, subsequent unfiltered `observe()` calls
+automatically pass `since: "latest"` (pass `{full: true}` to force a full tree).
+Call `view.click(role, name)` on that observation and use its returned view for
+the next step. A newer driver call in the same namespace expires the previous
+observation. In a browser, `view.fill(fields)` resolves
 all named fields against one observation before sending the driver call. If an
 action has no browser snapshot, the helper obtains one. Use `ui.help("browser")`
 or `ui.help("computer")` for the underlying methods. `ui.emit(result)` selects
@@ -826,6 +936,45 @@ returns an observation holding screenshots delivers those screenshots too. A
 result with an image part carries no `structuredContent`, because Codex shows
 the model `structuredContent` in place of `content` and would drop the image;
 its last text part is the same summary.
+
+For a browser row `generic [ref=...] [cursor=pointer]: text`, use
+`view.click('generic', exactVisibleText)`. The role and visible text must
+match exactly one control.
+
+For coordinate input, capture a PNG CSS-pixel viewport and save its token:
+`const f = await view.capture(); state.viewport = f._meta.viewportObservation; return f`.
+Returning the image or selecting it with `ui.emit` authorizes a single click
+once the successful reply includes the image. Text snapshots, discarded
+images, element or full-page screenshots, and device-pixel screenshots cannot
+authorize a click. In the next call use
+`const v = await ui.page({viewportObservation: state.viewport}); return await v.clickAt(x, y, {visual: 'always'})`.
+Coordinates are nonnegative integers from the viewport's top-left corner.
+The raw `ui.browser.mouse_click_xy({x, y, expectedObservation})` uses the same
+guard. The driver checks a clipped 17-by-17 CSS-pixel area against the
+delivered PNG. Window scrolling, viewport changes, or a changed scroll
+offset in a container covering the point require a fresh capture.
+Unrelated animation and sidebar scrolling can continue. Coordinate input
+inside embedded frames is unavailable. Use a control reference there.
+A confirmed click whose readback fails retains its receipt. An unknown
+outcome blocks further writes. Never replay either click.
+
+On macOS, `return await view.click(role, name, {visual: 'always'})` returns
+the screenshot from the existing post-click read of that process and window.
+`ui.emit(view)` or emitting its image handle also delivers the frame.
+`if_changed` compares with the last visual click frame included in a previous
+`ui_exec` response. It compares the pixels at the resolution supplied by the
+driver, which may resize the capture before returning it. A different target
+or image size starts a new baseline. Identical pixels produce
+`visual_status: "unchanged"` and the click receipt. Reading only the text,
+discarding a frame, or exceeding an image budget does not establish a new
+baseline. After `ui_reset`, the first selected frame is delivered again.
+
+On Windows, the driver may substitute a desktop crop when window capture
+fails. Its occlusion check cannot establish the image source. Both visual
+modes therefore request only the target window's text and return the click
+receipt with `visual_status: "unavailable"`. On macOS, a missing post-click
+frame also returns this status. Read the window again to check the effect.
+Ordinary window reads and clicks keep their existing screenshot behavior.
 
 The public tool allows ten minutes. The default script budget is 165 seconds,
 with up to nine minutes per call. Nested calls reserve time to return their
@@ -931,17 +1080,27 @@ the Agent named last.
 A modal dialog, a window at `NSModalPanelWindowLevel`, is in none of those
 lists: Cua `list_windows` holds only layer-0 windows, and a screenshot of a
 window shows that window alone. The Daemon asks the window server for an
-application's on-screen modal dialogs and names any other than the addressed
-window in the result of `get_window_state`, `list_windows` with a `pid`, and
-each input. Foreground input and keys addressed to such a dialog pass the
-front-window check, and `bring_to_front` on it brings the application forward
-without a `window_id`, which Cua accepts only for ordinary windows. Each query
-takes about 150 ms: a read or a background input makes one, and a foreground
-input or key that names a window makes two.
+application's visible (`alpha > 0.01`, larger than `40x40`) modal dialogs and
+names any other than the addressed window in the result of `get_window_state`,
+`list_windows` with a `pid`, and each input (omitting floating utility panels
+at `NSFloatingWindowLevel` and untitled sibling overlays when already
+addressing a modal dialog). Foreground input and keys addressed to a visible
+floating or modal panel pass the front-window check, and `bring_to_front` on it
+(or any window Cua rejects with `bring_to_front_window_not_ordinary`) brings
+the application forward without a `window_id`, which Cua accepts only for
+ordinary windows. Floating utility panels and non-blocking overlays (off-screen,
+transparent, tiny, or untitled child windows without an AX window during
+foreground pointer clicks) do not hijack `focusedWindow` or block input to the
+application's main window. Each query takes about 150 ms: a read or a
+background input makes one, and a foreground input or key that names a window
+makes two.
 
 The Daemon remembers the application it raised last. When the user brings
 another application forward, key input returns `COMPUTER_USER_TOOK_OVER` and the
-Daemon does not take the foreground back. Before every key and every 16
+Daemon does not take the foreground back (switching to the Linger desktop client
+itself to view or reply in chat is exempt so `focusApp` can re-front the target
+app without interrupting the flow, while mid-typing and paste guards still check
+that the target app itself is frontmost). Before every key and every 16
 characters of text, the Daemon checks the frontmost application; if it changed
 midway, it stops and returns `COMPUTER_INPUT_PARTIAL` with the number of
 characters typed.
@@ -972,7 +1131,10 @@ selected in the Trash puts it back, and that context menus do not appear in
 window reads.
 
 The Agent calls `get_window_state` once at the end of a series of inputs, with
-`since:"latest"` to see the effect. `get_window_state` may take only `pid`; the
+`since:"latest"` to see the effect; delta text replies collapse runs of three or
+more consecutively numbered removed rows into a single compact
+`- [a..b] (n removed)` line (handled automatically by the `ui.window()` delta
+cache). `get_window_state` may take only `pid`; the
 Daemon then reads that application's focused window, such as a panel that just
 opened. Choosing the focused window skips windows that are off screen, such as a
 save panel's accessory view. When the focused window has no readable
@@ -992,7 +1154,7 @@ macOS reads text only, with no screenshot by default.
 
 A read without `timeout_ms` gets a 4000 ms walk budget for the accessibility tree: Cua's own 1000 ms cuts a browser page of a thousand nodes, and a cut tree counts as unreadable.
 A screenshot is attached only when the Agent passes `include_screenshot: true`. When a window's tree cannot be read, the Daemon waits 400 ms and reads the text again with a 6000 ms budget, and only then reads once more with a screenshot.
-Screenshots become JPEG of the same size before they reach the Runtime: the Runtime resends earlier screenshots every turn, so a 1 MB PNG slows every later turn. Coordinate clicks keep the same pixel grid.
+Screenshots are compacted to JPEG before they reach the Runtime: the Runtime resends earlier screenshots every turn, so a 1 MB PNG slows every later turn. On macOS, Retina window captures larger than the window's logical `window_bounds` are downscaled to 1:1 logical dimensions (updating only the leading `window_id=...` header's `size=WxH`) and pointer coordinates sent back to `cua-driver` (`click`, `double_click`, `right_click`, `move_cursor`, `drag`, `scroll`) are scaled back to driver pixel space using the recorded window scale; verbose Objective-C `NSImage` dumps are stripped and unlabeled titlebar close/minimize/zoom chrome buttons are annotated from `window_bounds`. On Windows and non-Retina captures, coordinate clicks keep the same pixel grid.
 macOS also offers `run_script`: Cua runs one JavaScript program in a single call, with loops, waits, reads and input inside the driver, and returns only its value to the model.
 The Daemon admits only background, output-file-free scripts, fits the time limit into the call's remaining time, and cuts the result to its text: the first and last call-log lines and 40000 characters, with no screenshots.
 On macOS, `click` takes `delivery_mode: "foreground"` and `action`: the first for web controls that react only to a real pointer, the second for accessibility actions such as `show_alternate_ui`.
@@ -1034,55 +1196,87 @@ window diff, because Cua already waits for its own read-back after input. The MC
 initialize result carries no usage instructions, because Codex prepends them to
 every tool description and the model's tool listing would be truncated.
 
-When the default browser is not Chrome, the local browser uses a separate Agent
-profile directory, stored under `computer-tools/browser-profiles/` in the state
-directory. That profile runs in Google Chrome, or on macOS and Windows in
-Microsoft Edge when Chrome is not installed. With neither, a browser call fails
-with `BROWSER_UNAVAILABLE` before anything runs, which Live reports as
-`browser_unavailable`. Cua can observe the native Chrome window that Playwright connects to.
+On macOS and Windows, whenever Google Chrome is installed and the owner has
+neither connected it nor skipped the connection, browser tools ask to connect
+the owner's Chrome through the Playwright Extension. Owners who choose "Skip
+and remember" (persisted as `computer-tools/browser-connections/<owner>.skip`)
+or Computers without Chrome installed (and Linux) use a dedicated local CDP
+profile stored under `computer-tools/browser-profiles/` in the state directory.
+A later successful `configure` clears the skip record automatically. That local
+profile runs in Google Chrome, or on macOS and Windows in Microsoft Edge when
+Chrome is not installed. On Linux, Chromium starts with `--password-store=basic`
+so GNOME keyring prompts do not block automated runs. Healthy Playwright MCP and
+CDP proxy pairs for an Agent's dedicated browser are reused across Operations
+while idle (10 minutes). For `browser_navigate` calls targeting a `file://` URL
+strictly inside the Operation's `WorkingDirectory`, the Daemon serves the
+workspace over an Operation-scoped loopback HTTP preview server (`127.0.0.1:0`
+with a random token prefix and realpath containment) and rewrites the URL, while
+rejecting out-of-workspace `file://` URLs with `FILE_URL_OUTSIDE_WORKSPACE`.
+Structured URL and iframe bot-wall detection (11 challenge families: Cloudflare,
+Google Sorry, DataDome, PerimeterX, Akamai, GeeTest, Tencent Captcha, NetEase
+YiDun, Taobao Verify, Aliyun WAF, and Xiaohongshu Verify) attaches
+`_meta.bot_wall` (`detected`, `family`, `channel`, `recommended_route`,
+`recommended_action`, and `upgrade_available`) plus a `COMPUTER_BOT_WALL` text
+hint to successful `browser_navigate`/`browser_snapshot` results on both local
+CDP (`agent_cdp`) and connected Chrome (`user_chrome_extension`, recommending
+in-place `report_blocker` or user-approved upgrade without auto-persisting a
+route). Per-owner Domain Route Memory persists remembered `humanlike_browse`
+registrable domains under `computer-tools/domain-routes-<owner>.json` with a
+14-day TTL (bounded to 256 entries per owner; loopback, `.local`, and raw IP
+hosts are never stored). After resolving Chrome connection readiness, subsequent
+`browser_navigate` calls short-circuit with `COMPUTER_ROUTE_HUMANLIKE` before
+touching CDP or starting Playwright for remembered `bot_wall:*` or post-bot-wall
+`user_authorized` domains on local CDP (`agent_cdp`), and only for explicit
+post-bot-wall `user_authorized` domains on connected Chrome
+(`user_chrome_extension`, so an earlier local CDP `bot_wall:*` entry never
+blocks a newly connected signed-in Chrome; ordinary exploratory `launch_app`
+records remain hints and do not block `browser_navigate` on any channel). With
+neither browser installed, a browser call fails with `BROWSER_UNAVAILABLE`
+before anything runs, which Live reports as `browser_unavailable`. Cua can
+observe the native Chrome window that Playwright connects to.
 
-On macOS, `launch_app` with `agent_browser: true` opens the Computer's own
-browser window for a site that watches for automated browsers. The Agent drives
-it only with the computer tools, never through Playwright or a debugging port.
-In Chrome it is a window of the Computer's own in the user's everyday Chrome,
-with the user's sign-ins, history and device trust. The window opens through
-Chrome's command line, one site per call, so no key reaches the user's other
-windows. A covered window keeps working only when Chrome runs with
-`--disable-backgrounding-occluded-windows`, which Chrome reads only when it
-starts. A Chrome that is not running starts with it. A Chrome the user started
-without it is used as it runs: Chrome freezes the Computer's window while
-another window covers it completely, so `launch_app` sets
-`pauses_when_covered` and tells the Agent to ask the user to leave part of the
-window uncovered when a page stops changing. The Daemon never quits the user's
-Chrome and never asks the user to, because a quit loses text typed into a page
-and not yet sent. After a start, before the Computer opens its window, it
-waits until the list of Chrome windows stops changing, so every restored
-window is there. The Computer's window is the new
-window with one tab: the one whose address bar shows the site just opened, or
-the only new window when the home page moved to another site. Two or more new
+On macOS, Windows, and Linux, `launch_app` with `agent_browser: true` opens the
+Computer's zero-CDP browser window for a site that watches for automated
+browsers and records the site in `computer-tools/domain-routes-<owner>.json`. The Agent
+drives it only with the computer tools, never through Playwright or a debugging
+port. On macOS, Chrome opens a window in the user's everyday Chrome when Chrome
+is not running (starting it with `--disable-backgrounding-occluded-windows`) or
+is already running with that flag; when everyday Chrome is already running
+without `--disable-backgrounding-occluded-windows`, the Daemon neither reuses it
+nor restarts it and instead falls through directly to a dedicated zero-CDP
+isolated profile (`computer-tools/agent-chrome`) with persistent cookies,
+`--disable-backgrounding-occluded-windows`, and full background keyboard input
+support. Windows and Linux apply the same zero-CDP isolated fallback
+(`computer-tools/agent-chrome` / `agent-edge`) when an everyday Chromium browser
+runs without `--disable-backgrounding-occluded-windows`, and launch Firefox
+with a persistent isolated profile (`computer-tools/agent-firefox` and
+`user.js` preferences, `-no-remote`). After a start of everyday Chrome on macOS,
+before the Computer opens its window, it waits until the list of Chrome windows
+stops changing, so every restored window is there. The Computer's window is the
+new window with one tab: the one whose address bar shows the site just opened,
+or the only new window when the home page moved to another site. Two or more new
 one-tab windows that the site does not tell apart are refused with
 `COMPUTER_WINDOW_AMBIGUOUS`. Every window the Computer opened there stays its
-own for pacing and the key rule, until Chrome restarts. The address bar and
-the tabs are found by role and place in the window, not by their names, which
+own for pacing and the key rule, until Chrome restarts. The address bar and the
+tabs are found by role and place in the window, not by their names, which
 follow the user's language. The Daemon finds the running Chrome by its
-executable wherever the app is installed. The user's Chrome takes no keys from
-the Computer (`COMPUTER_KEYS_REFUSED`), in any of its windows, in tool calls,
-`run_actions` steps and scripts: a shortcut
-runs as a menu command in the Chrome window that has the keyboard, and Cua
-types text as keys that all read as the A key. A key named by its
-`element_token` goes to the app the token was read from, and a key that names
-no app is refused while that Chrome runs. Not even Return bound to a search
-box goes: Cua refuses a background key while its app has another window, and
-the user's Chrome always has one. A script's guard refuses a key whose
-arguments name an app or window of their own, and no script opens an app or
-URL, so the key rule knows every app a script reaches. The Agent fills fields
-with `set_value`, presses the page's buttons and goes back through its links.
-The Daemon removes the separate Chrome profile `computer-tools/agent-chrome`
-when it starts, after quitting the Chrome that still runs on it.
-Edge and Firefox each run as a separate instance with their own profile under
+executable wherever the app is installed. The user's everyday Chrome takes no
+keys from the Computer (`COMPUTER_KEYS_REFUSED`), in any of its windows, in tool
+calls, `run_actions` steps and scripts: a shortcut runs as a menu command in the
+Chrome window that has the keyboard, and Cua types text as keys that all read as
+the A key. A key named by its `element_token` goes to the app the token was read
+from, and a key that names no app is refused while that Chrome runs. Not even
+Return bound to a search box goes: Cua refuses a background key while its app
+has another window, and the user's Chrome always has one. A script's guard
+refuses a key whose arguments name an app or window of their own, and no script
+opens an app or URL, so the key rule knows every app a script reaches. The
+Agent fills fields in everyday Chrome with `set_value`, presses the page's
+buttons and goes back through its links; isolated `agent-chrome` runs under its
+own PID so background keyboard input works normally there. Edge and Firefox each
+run as a separate instance with their own profile under
 `computer-tools/agent-<browser>` in the state directory, so the user signs in
-there once. Safari cannot run a second profile; the Computer uses its own
-window in the user's Safari. Without a `bundle_id`, the Daemon picks the first
+there once. Safari cannot run a second profile; the Computer uses its own window
+in the user's Safari. Without a `bundle_id`, the Daemon picks the first
 installed of Chrome, Edge, Firefox and Safari.
 It opens a site only at its home page and refuses any other web address with
 `COMPUTER_HOME_PAGE_ONLY`: the Agent reaches a search, listing or item through
@@ -1157,10 +1351,16 @@ call returns `COMPUTER_DRIVER_RESTARTED`, and the next call starts a new service
 and session. A normal exit closes the Chrome the Computer started itself.
 
 Windows uses the bundled `cua/cua-driver.exe` (Cua 0.35.4); the release manifest's
-`cua_entry` points to it, and the installer refuses a bundle without it. Each
-Operation starts its own `cua-driver.exe mcp --direct`. Only that driver enters
-the Operation's Job Object; applications started by `launch_app` belong to the
-user and stay after the task. The Daemon must run in the signed-in user's desktop
+`cua_entry` points to it, and the installer refuses a bundle without it. Cleanly
+drained `cua-driver` clients are pooled across Operations while idle (5 minutes)
+to avoid repeated cold starts; only the driver enters its Job Object, so
+applications started by `launch_app` or `open_url` belong to the user and stay
+after the task. Windows `get_window_state` reads default to text-first (with
+degraded retry and screenshot fallback), post-input readbacks return the full
+accessibility tree, and `CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS=0` avoids double
+waiting. `open_url` validates `http(s)://` URLs or non-executable `file://` URLs
+inside the workspace or user home and opens them via `ShellExecuteW`. The Daemon
+must run in the signed-in user's desktop
 session: session 0 returns `COMPUTER_SESSION_NONINTERACTIVE`, the lock screen and
 secure desktop return `COMPUTER_DESKTOP_LOCKED` without sending input, and an
 unavailable UI Automation returns `COMPUTER_PERMISSION_REQUIRED` without
@@ -1187,7 +1387,23 @@ activating it and orders it right below the window in front, so the user's
 foreground window and keyboard focus stay unchanged and background input then
 reaches it. An input to a window the Daemon just restored is not sent: the
 element positions of the earlier read belonged to the minimized window, so the
-Agent reads the window again first. Windows Operations get `WindowsToolGuide`.
+Agent reads the window again first.
+
+On macOS, Windows, and Linux, `launch_app` with `agent_browser: true` opens one
+site's home page in the user's browser without a remote debugging port (Chrome,
+Edge, Firefox, or Safari on macOS; Chrome, Edge, or Firefox on Windows; Chrome,
+Chromium, or Firefox on Linux — suited for unattended/Xvfb displays) and routes
+subsequent inputs through the shared pacing, budget (`300`/task, `1500`/day),
+site-lock, and `report_blocker` (60-minute domain cooldown) guardrails. The
+`humanlike-browse` built-in Skill (`1.2.0`) documents this cross-platform route.
+
+`ui_exec` exposes a concise OS-scoped tool description and lazily injects the
+full OS- and surface-scoped playbook (`ui_guide`) once on the first `ui_exec`
+call of an Operation (and again after `ui_reset`). Agents can reload the
+playbook on demand after context compaction with `await ui.help('guide')`.
+
+Windows Operations get `WindowsToolGuide`, macOS Operations get `MacToolGuide`,
+and Linux Operations get `NativeLinuxToolGuide`.
 
 Linux controls the signed-in user's X11 desktop. The driver `local_linux.py` is
 embedded in the Go binary; it reads windows through AT-SPI and sends input with
@@ -1260,8 +1476,13 @@ Input on a locked screen would reach the lock dialog, so every input first asks
 the desktop's screen saver service (GNOME, freedesktop, Cinnamon or Xfce) and
 fails with `SCREEN_LOCKED` while it is active. Only input enters the action
 record; a screenshot or window read that a Daemon crash interrupts sent
-nothing and leaves no block. When the driver exits, as after a lost
-accessibility bus, the next call starts a new driver.
+nothing and leaves no block. When an Operation ends cleanly without unknown
+actions, the Daemon resets `local_linux.py` (clearing clipboards and held
+inputs) and retains it in a 1-slot idle pool (5 minutes) so subsequent
+Operations skip Python and AT-SPI startup. When the driver exits, as after a
+lost accessibility bus, the next call starts a new driver. `paste_text` detects
+terminal windows by inspecting the active window's `WM_CLASS` via `libX11`
+directly rather than scanning all windows on the display.
 
 A window read walks at most 1,500 shown accessibility nodes, 30 levels deep, and
 skips hidden subtrees such as closed menus. A larger page still returns the
@@ -1272,11 +1493,28 @@ tells the Agent to ask the user to turn it on. Screenshots are sent as JPEG
 unless the PNG is smaller, as on macOS and Windows.
 
 The user attaches their everyday Chrome from Settings, Computers, or from the
-card an Agent posts in a Room chat when it needs that browser. The connection uses the official Playwright Extension's token, stored
-readable only by the current user under `computer-tools/browser-connections/`.
-macOS and Windows support this mode; Linux returns `unsupported`. When the default
-browser is Chrome and it is not connected, the status is `not_connected` and
-browser calls wait for the user to connect rather than use a separate browser. A
+card an Agent posts in a Room chat when it needs that browser. The preferred
+connection pairs the Linger Chrome extension (`apps/chrome-extension`) over
+Chrome Native Messaging (`com.heylinger.computer`, served by
+`linger-computer-daemon native-messaging` and backed by the owner-only daemon
+registry under `~/.linger/browser-native-hosts/`): the owner confirms a 4-character
+verification code in the extension's `pair.html`, the Daemon verifies a live
+loopback Playwright relay round trip with a single-use launch ticket, and the
+resulting non-secret grant reference (`extension_kind: "linger"`, `grant_id`,
+`installation_id`) is stored readable only by the current user under
+`computer-tools/browser-connections/`. Each Agent works in its own isolated
+background tabs grouped under a shared purple `Linger` tab group, with an
+isolated-world border overlay and virtual cursor; revoking a grant from either
+Linger or the extension cancels in-flight handshakes, stops active Playwright
+relays, and detaches extension debugging without closing user-created tabs.
+The official Playwright Extension's token mode (`extension_kind: "playwright"`)
+remains supported in the same private store.
+macOS and Windows support this mode; Linux returns `unsupported`. When Google
+Chrome is installed and the owner has neither connected it nor chosen "Skip and
+remember", the status is `not_connected` and browser calls wait for the user to
+connect or skip rather than silently falling back to the built-in local CDP
+browser. Completing either Linger extension pairing or Playwright token
+configuration clears any earlier "Skip and remember" marker for that owner. A
 Computer that can connect the everyday browser declares the host capability
 `browser_connection`. A Linux Computer, or one without the local browser tools,
 does not declare it, answers a connection request as unsupported, and does not
@@ -1318,7 +1556,7 @@ an unrelated part of its cleanup fails. The `computer` tool names are Cua 0.35.4
 `move_cursor`, `press_key`, `launch_app` and `bring_to_front`. `doctor` reports
 Chrome and the extension.
 
-The release bundle pins Playwright MCP 0.0.83 and QuickJS-WASI 3.6.2.
+The release bundle pins Playwright MCP 0.0.86 and QuickJS-WASI 3.6.2.
 CLI and Desktop ship the same engine in `cli/computer-tools/node_modules/quickjs-wasi/`.
 The release manifest covers its JavaScript files and WebAssembly binary.
 Pi's MCP extension uses the
@@ -1336,10 +1574,11 @@ startup, so the extension then restores the value Pi inherited, and the
 commands Pi starts never resolve a package from the bundle.
 
 The same extension carries Pi's bash `pipefail` wrapper, permission review,
-dynamic MCP attachment, and the Windows PowerShell UTF-8 override, so every Pi
-Run loads it with `NODE_PATH` pointing at the tools' `node_modules` (and
-`mcp__*` in `--tools` when MCP is wired or syncable; Windows Pi passes
-`powershell` in `--tools` instead of `bash`). On Room-presence
+dynamic MCP attachment, per-Run deferred-tool unloading (via both
+`/linger-sync-mcp` and `before_agent_start`), and the Windows PowerShell UTF-8
+override, so every Pi Run loads it with `NODE_PATH` pointing at the tools'
+`node_modules` (and `mcp__*` plus `tool_search` in `--tools` when MCP is wired
+or syncable; Windows Pi passes `powershell` in `--tools` instead of `bash`). On Room-presence
 `provider.prepare`, Pi starts with a 40-second timeout, verifies `get_state`
 and applies any clamped thinking level, then parks without submitting a prompt.
 When a Run adopts a parked Pi process whose MCP server set changed, the Daemon
@@ -1375,6 +1614,15 @@ when its fence still admits it; transport errors, unhealthy probes, and
 cancellation (which sends a bounded `abort` RPC) retire the process before
 returning; and a pre-RPC gateway or local model failure parks the untouched
 process back when its fence still admits it.
+
+Before Runs start and on model library updates, the Daemon writes computed
+`compaction.modelOverrides` (`reserveTokens` and `keepRecentTokens`) into
+Linger-managed `gateway-home`/`byok-home` `<agentDir>/settings.json` under
+Pi's `<settingsPath>.lock` directory lock, coordinated with `ModelSource.Apply`
+via a shared `RWMutex` and without modifying personal `~/.pi/agent`. During
+idle compaction, `compactPi` compares the active model's snapshotted launch
+thresholds against `<agentDir>/settings.json` before pre-flight checks and
+after preparation, retiring any stale parked Pi process with `no_process`.
 
 The compatibility probe of the pinned Playwright catalog is
 `TestPinnedPlaywrightCatalog`; it needs `LINGER_PLAYWRIGHT_COMPAT_ENTRY` and

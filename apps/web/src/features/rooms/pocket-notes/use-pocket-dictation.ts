@@ -21,7 +21,7 @@ const idle: VoiceModeState = {
 };
 
 /**
- * Soniox dictation for the Pocket Note, carried by the Another Me Direct
+ * Speech dictation for the Pocket Note, carried by the Another Me Direct
  * Room's chat dictation session: each finished turn goes to `onTurn`, and the
  * words still being recognized stay in `liveText`.
  */
@@ -121,6 +121,22 @@ export function usePocketDictation({
     state.status === "listening" ||
     state.status === "closing";
 
+  async function stop() {
+    const controller = controllerRef.current;
+    if (!controller) return "";
+    setStopping(true);
+    abortRef.current?.abort();
+    try {
+      await Promise.all([controller.pause(), controller.whenDeliverySettles()]);
+      return controller.getState().text;
+    } finally {
+      setLevel(0);
+      setStopping(false);
+      setState(idle);
+      setSessionKey((key) => key + 1);
+    }
+  }
+
   return {
     available: offered && Boolean(roomId),
     /** Starting asks for a Soniox key first. */
@@ -145,23 +161,6 @@ export function usePocketDictation({
       void controllerRef.current?.start();
     },
     /** Stops the microphone, drains trailing words, and returns what is left. */
-    async stop() {
-      const controller = controllerRef.current;
-      if (!controller) return "";
-      setStopping(true);
-      abortRef.current?.abort();
-      try {
-        await Promise.all([
-          controller.pause(),
-          controller.whenDeliverySettles(),
-        ]);
-        return controller.getState().text;
-      } finally {
-        setLevel(0);
-        setStopping(false);
-        setState(idle);
-        setSessionKey((key) => key + 1);
-      }
-    },
+    stop,
   };
 }

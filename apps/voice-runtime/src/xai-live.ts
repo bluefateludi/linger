@@ -64,12 +64,11 @@ const serverTools = [{ type: "web_search" }];
 const serverToolNames = new Set(serverTools.map((tool) => tool.type));
 
 // Reply quickly. Against real and paused Chinese speech (2026-11-09) Grok's
-// own default split 11 of 12 paused sentences; 400 ms sometimes ends a turn
-// mid-sentence, and the split turns are joined without their repeated start.
-// LiveKit's on-device end-of-turn model could not tell finished Chinese
-// sentences from unfinished ones, so the silence alone decides.
+// own default split 11 of 12 paused sentences; 400 ms keeps turn ends crisp
+// once local Silero gating sends silence, and split turns are joined without
+// their repeated start. Omit threshold/prefix overrides so server VAD keeps
+// its calibrated onset sensitivity for barge-in.
 const turnEndSilenceMs = 400;
-
 const minimumSpeed = 0.7;
 const maximumSpeed = 1.5;
 
@@ -128,7 +127,7 @@ export function withLanguage(output: string, latestWords?: string) {
       : words;
   return `${output}
 
-If this result leads to another tool call for the same request, make that call now without a word. The request has already been acknowledged. Choose one for this response: a function call alone, in complete silence, or a spoken answer for the user. If a step succeeds but more work remains, or a read fails and another source is available, continue silently. Speak as soon as the whole request is fulfilled or you need a decision, permission or other help. On a partial failure that blocks progress, say what succeeded and what still needs attention. Leave recovered errors out of the final answer. When you speak, reply in the language of the user's latest words (“${quoted}”), every word except names of people, companies, products and apps, whatever language this result is in, and start the answer with its subject and the requested fact. For a meeting overview, start with what the participants discussed or decided; give the main point and at most one supporting detail. Omit source attributions and all commentary on reading, searching, sufficiency, or which material you used, even in the opening words. Tool fields such as Wiki summary, Quick Notes and transcript stay unspoken. Name a source only if the user asks for its identity or a disagreement between sources changes the answer. For an action the user requested, describe what you did with I as its subject.`;
+If this result leads to another tool call for the same request, make that call now without a word. The request has already been acknowledged. Choose one for this response: a function call alone, in complete silence, or a spoken answer for the user. If a step succeeds but more work remains, or a read fails and another source is available, continue silently. Speak as soon as the whole request is fulfilled or you need a decision, permission or other help. On a partial failure that blocks progress, say what succeeded and what still needs attention. Leave recovered errors out of the final answer. When you speak, reply in the language of the user's latest words (“${quoted}”), every word except names of people, companies, products and apps, whatever language this result is in, and start the answer with its subject and the requested fact. For a meeting overview, start with what the participants discussed or decided; give the main point and at most one supporting detail. Omit source attributions and all commentary on reading, searching, sufficiency, or which material you used, even in the opening words. Tool fields such as Wiki summary, Quick Notes and transcript stay unspoken. Name a source only if the user asks for its identity or a disagreement between sources changes the answer. For an action the user requested, describe what you did in the first person using the first-person pronoun of the user's language (never the literal English word “I” when speaking another language).`;
 }
 
 const maximumQueuedEvents = 2_048;
@@ -140,6 +139,10 @@ export const liveInputRate = 24_000;
 const inputRate = liveInputRate;
 // Appended on mute so server VAD closes the turn.
 const muteSilence = Buffer.alloc(inputRate * 0.7 * 2);
+// Continuous local silence required after `response.done` before releasing a
+// held local barge-in edit when server VAD never opened `speech_started`.
+// Leaves RTT headroom for an in-flight `speech_started` after a short turn.
+const pendingEditSilenceSamples = inputRate * 1.2;
 
 // Grok sometimes writes a tool call as words instead of calling it, in a
 // GLM-style markup (`<tool_call>name<arg_key>k</arg_key><arg_value>v…`) or
@@ -254,6 +257,8 @@ interface Response {
   canceled: boolean;
   /** The assistant item this response speaks, for truncation. */
   itemId?: string;
+  /** The user input item this response answers, for transcript fallback. */
+  inputId?: string;
   /** Words that may begin a tool call written out, held with their audio. */
   held: string;
   heldAudio: Int16Array[];
@@ -277,11 +282,11 @@ export const cutOffNote =
 
 /**
  * Closes the replayed Room history. Grok reads the replay as the same
- * conversation, so a goodbye that ended the previous call ended this one at
- * its first words unless the history is marked as before this call.
+ * conversation, so it can recap earlier messages or treat a previous goodbye
+ * as ending this call unless the history is marked as silent pre-call context.
  */
 export const newCallNote =
-  "A new voice call starts here. Everything above is earlier Room history from before this call: a goodbye or a call that ended there does not end this call. Answer what the user says from now on.";
+  "A new voice call starts here. Everything above is earlier Room history from before this call, kept only as silent reference: do not summarize, recap, or bring it up on your own, and a goodbye or a call that ended there does not end this call. Answer only what the user says from now on.";
 
 export class XaiLiveSession implements LiveSession {
   readonly #audioTransport: "binary" | "json";
@@ -310,19 +315,30 @@ export class XaiLiveSession implements LiveSession {
   private playingItemId?: string;
   /**
    * A local barge-in's cancel and truncation, held until the provider's VAD
-   * opens the input; see cancel(). The canceled response finishing, or a new
-   * one starting, also releases it, so a sound the provider never took for
-   * speech cannot leave it to land turns later.
+   * opens the input; see cancel(). When the canceled response finishes while
+   * local speech audio is still streaming, keep holding until speech_started
+   * (or local silence / a new response) so editing the conversation before
+   * server VAD opens the input does not stall interim captions.
    */
-  #pendingInputEdit?: { response?: Response; run: () => void };
+  #pendingInputEdit?: {
+    response?: Response;
+    responseDone?: boolean;
+    run: () => void;
+  };
+  /** Most recent input PCM frame carried non-zero local speech. */
+  #localSpeechActive = false;
+  /** Continuous silent input samples received after `response.done` on a held edit. */
+  #silenceAfterEditSamples = 0;
   /** Calls handed to the worker whose outputs have not come back yet. */
   private readonly pendingCalls = new Set<string>();
   private responseWanted = false;
   /** The update the wanted response says, if any. */
   private wantedResponse?: ResponseRequest;
   private afterToolInstructions = "";
-  /** Input items whose transcript the worker already received as final. */
+  /** Input items whose authoritative final transcript has already been emitted. */
   private readonly completedInputs = new Set<string>();
+  /** Input items closed only by a response.done/speech_started fallback (reconcilable by a late final). */
+  private readonly fallbackCompleted = new Map<string, string>();
   private readonly inputTexts = new Map<string, string>();
   private lastInputId?: string;
   /** The user's latest words, quoted back with tool results. */
@@ -509,15 +525,29 @@ export class XaiLiveSession implements LiveSession {
 
   appendAudio(frame: Int16Array) {
     if (this.muted) return;
+    const hasSignal = frame.some((sample) => sample !== 0);
+    this.#localSpeechActive = hasSignal;
+    if (hasSignal) this.#silenceAfterEditSamples = 0;
+    else if (this.#pendingInputEdit?.responseDone)
+      this.#silenceAfterEditSamples += frame.length;
     this.#sendAudio(
       Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength),
     );
+    if (
+      !hasSignal &&
+      this.#pendingInputEdit?.responseDone &&
+      this.#silenceAfterEditSamples >= pendingEditSilenceSamples
+    )
+      this.#releaseInputEdit();
   }
 
   mute() {
     if (this.muted) return;
+    this.#localSpeechActive = false;
+    this.#silenceAfterEditSamples = 0;
     this.#sendAudio(muteSilence);
     this.muted = true;
+    if (this.#pendingInputEdit?.responseDone) this.#releaseInputEdit();
   }
 
   unmute() {
@@ -528,31 +558,42 @@ export class XaiLiveSession implements LiveSession {
     playedMs,
     localSpeech,
   }: { playedMs?: number; localSpeech?: boolean } = {}) {
-    if (this.wantedResponse === "tool_result") {
+    this.waitingTell = undefined;
+    if (this.wantedResponse) {
       this.responseWanted = false;
       this.wantedResponse = undefined;
     }
     const response = this.response;
     const active = response && !response.canceled ? response : undefined;
-    if (active) active.canceled = true;
+    if (active) {
+      active.canceled = true;
+      // Cancel an in-flight provider response right away on local barge-in too,
+      // so xAI stops generating the interrupted reply instead of delaying
+      // server VAD speech_started and interim captions until it finishes.
+      this.send({ type: "response.cancel" });
+    }
     const itemId = this.playingItemId;
     const edit = () => {
-      if (active) {
-        if (!localSpeech) this.send({ type: "response.cancel" });
-        this.noteCutOff(active);
-      }
+      if (active) this.noteCutOff(active);
       if (itemId && playedMs !== undefined) this.truncate(itemId, playedMs);
     };
     // Editing the conversation before server VAD opens the input can stall its
-    // interim transcripts until the user stops. Silence old output locally now.
+    // interim transcripts until the user stops. Hold noteCutOff and truncate
+    // until speech_started while response.cancel stops the old generation now.
     if (!localSpeech) return edit();
     this.#releaseInputEdit();
-    this.#pendingInputEdit = { response: active, run: edit };
+    this.#silenceAfterEditSamples = 0;
+    this.#pendingInputEdit = {
+      response: active,
+      responseDone: active === undefined,
+      run: edit,
+    };
   }
 
   #releaseInputEdit() {
     const pending = this.#pendingInputEdit;
     this.#pendingInputEdit = undefined;
+    this.#silenceAfterEditSamples = 0;
     pending?.run();
   }
 
@@ -768,6 +809,12 @@ export class XaiLiveSession implements LiveSession {
       case "input_audio_buffer.speech_started": {
         const itemId = text("item_id");
         this.#releaseInputEdit();
+        if (
+          this.lastInputId &&
+          this.lastInputId !== itemId &&
+          !this.completedInputs.has(this.lastInputId)
+        )
+          this.completeInput(this.lastInputId, false);
         this.lastInputId = itemId;
         return this.push({ type: "speech_started", itemId });
       }
@@ -785,11 +832,20 @@ export class XaiLiveSession implements LiveSession {
       }
       case "conversation.item.input_audio_transcription.completed": {
         const itemId = text("item_id");
-        this.inputTexts.set(itemId, text("transcript"));
-        this.latestWords = text("transcript") || this.latestWords;
+        if (this.completedInputs.has(itemId)) return;
+        const transcript = text("transcript");
+        const previous = this.inputTexts.get(itemId);
+        this.inputTexts.set(itemId, transcript);
+        this.latestWords = transcript || this.latestWords;
         // Interim segments also arrive as "completed", marked in_progress; the
         // final one carries no status at all, so only in_progress is interim.
-        if (event.status !== "in_progress") this.completeInput(itemId);
+        if (event.status !== "in_progress") this.completeInput(itemId, true);
+        else if (transcript && transcript !== previous)
+          this.push({
+            type: "transcript_delta",
+            itemId,
+            text: transcript,
+          });
         return;
       }
       case "response.created": {
@@ -813,6 +869,7 @@ export class XaiLiveSession implements LiveSession {
           updateId,
           tools,
           afterTool: metadata?.tool_result === "true",
+          inputId: update ? undefined : this.lastInputId,
           audioStarted: false,
           canceled: false,
           held: "",
@@ -882,8 +939,11 @@ export class XaiLiveSession implements LiveSession {
       case "response.done": {
         const response = this.response;
         this.response = undefined;
-        if (response && this.#pendingInputEdit?.response === response)
-          this.#releaseInputEdit();
+        if (response && this.#pendingInputEdit?.response === response) {
+          if (this.#localSpeechActive)
+            this.#pendingInputEdit.responseDone = true;
+          else this.#releaseInputEdit();
+        }
         const status = (event.response as Record<string, unknown> | undefined)
           ?.status;
         const canceled = response?.canceled === true || status === "cancelled";
@@ -893,6 +953,14 @@ export class XaiLiveSession implements LiveSession {
             this.runTextCall(response, response.markup);
           else this.release(response);
         }
+        if (
+          response &&
+          !canceled &&
+          !response.update &&
+          response.inputId &&
+          !this.completedInputs.has(response.inputId)
+        )
+          this.completeInput(response.inputId, false);
         this.push({
           type: "response_finished",
           canceled,
@@ -933,15 +1001,14 @@ export class XaiLiveSession implements LiveSession {
   }
 
   /**
-   * The response that may emit output now, or none once it was canceled. A
-   * reply to the latest input settles that input's transcript first, since
-   * the worker binds replies to the turn it last completed.
+   * The response that may emit output now, or none once it was canceled.
+   * Settling the user's input transcript waits for the provider's final
+   * transcription event (or response.done fallback) so a fast reply does not
+   * freeze an incomplete interim transcript.
    */
   private outputResponse() {
     const response = this.response;
     if (!response || response.canceled) return undefined;
-    if (!response.update && this.lastInputId)
-      this.completeInput(this.lastInputId);
     return response;
   }
 
@@ -1080,13 +1147,27 @@ export class XaiLiveSession implements LiveSession {
     });
   }
 
-  private completeInput(itemId: string) {
+  private completeInput(itemId: string, authoritative = true) {
     if (this.completedInputs.has(itemId)) return;
-    this.completedInputs.add(itemId);
     const text = this.inputTexts.get(itemId) ?? "";
+    if (!authoritative) {
+      if (this.fallbackCompleted.has(itemId)) return;
+      this.fallbackCompleted.set(itemId, text);
+      if (this.fallbackCompleted.size > 64) {
+        const oldest = this.fallbackCompleted.keys().next().value!;
+        this.fallbackCompleted.delete(oldest);
+        this.inputTexts.delete(oldest);
+      }
+      this.push({ type: "transcript_completed", itemId, text });
+      return;
+    }
+    const fallbackText = this.fallbackCompleted.get(itemId);
+    this.fallbackCompleted.delete(itemId);
+    this.completedInputs.add(itemId);
     this.inputTexts.delete(itemId);
     if (this.completedInputs.size > 64)
       this.completedInputs.delete(this.completedInputs.values().next().value!);
+    if (fallbackText !== undefined && fallbackText === text) return;
     this.push({ type: "transcript_completed", itemId, text });
   }
 

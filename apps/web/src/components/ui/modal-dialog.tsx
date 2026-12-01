@@ -65,6 +65,7 @@ export function ModalDialog({
   closeOnBackdrop = false,
   description,
   footer,
+  headerActions,
   onClose,
   size,
   title,
@@ -78,6 +79,8 @@ export function ModalDialog({
   description?: ReactNode;
   /** Right-aligned action row; omitted dialogs render no footer. */
   footer?: ReactNode;
+  /** Icon buttons that sit before Close in the header, such as a toggle. */
+  headerActions?: ReactNode;
   onClose: () => void;
   /** One of four standard widths; omit for a full-screen or custom frame. */
   size?: DialogSize;
@@ -100,12 +103,19 @@ export function ModalDialog({
     if (typeof dialog.showModal === "function") {
       if (!dialog.open) {
         dialog.showModal();
-        // showModal focuses the header close button first; keep initial focus
-        // on the content. Moving focus on from a focused control would mark it
-        // keyboard focus, so the first row or field lit up on every open; it
-        // shows only once the person uses the keyboard.
+        // showModal focuses the header's first button (a header action or
+        // Close); keep initial focus on the content. Moving focus on from a
+        // focused control would mark it keyboard focus, so the first row or
+        // field lit up on every open; it shows only once the person uses the
+        // keyboard.
         const close = closeButtonRef.current;
-        if (close && document.activeElement === close) {
+        const focused = document.activeElement;
+        const header = dialog.querySelector(".app-dialog-header");
+        if (
+          close &&
+          focused instanceof HTMLElement &&
+          header?.contains(focused)
+        ) {
           // A control marked data-autofocus starts the dialog; React's
           // autoFocus never reaches the DOM, so showModal() cannot see it.
           const target =
@@ -113,9 +123,9 @@ export function ModalDialog({
             firstFocusable(dialog.querySelector(".app-dialog-body")) ??
             firstFocusable(dialog.querySelector(".app-dialog-footer")) ??
             close;
-          // Refocusing the close button itself would keep its ring, so it
-          // lets go first.
-          close.blur();
+          // Refocusing a header button would keep its ring, so it lets go
+          // first.
+          focused.blur();
           target.focus({ focusVisible: false });
         }
       }
@@ -169,7 +179,14 @@ export function ModalDialog({
                 <p className="app-dialog-description">{description}</p>
               ) : null}
             </div>
-            <DialogCloseButton onClick={onClose} ref={closeButtonRef} />
+            {headerActions !== undefined ? (
+              <div className="flex shrink-0 items-center gap-1">
+                {headerActions}
+                <DialogCloseButton onClick={onClose} ref={closeButtonRef} />
+              </div>
+            ) : (
+              <DialogCloseButton onClick={onClose} ref={closeButtonRef} />
+            )}
           </header>
           <div className="app-dialog-body">{children}</div>
           {footer !== undefined ? (

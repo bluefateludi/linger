@@ -11,14 +11,13 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { Icon } from "@/components/ui/icon";
 import { Skeleton } from "@/components/ui/skeleton";
 import { relativeTime } from "@/features/local-computer/computer-relative-time";
-import { StatusDot } from "@/features/local-computer/computer-row";
 import { useDesktopComputer } from "@/features/local-computer/desktop-computer";
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
 import {
@@ -30,9 +29,13 @@ import {
   tenantAgentsQueryOptions,
 } from "@/features/rooms/room-queries";
 import { requireRoomRouteParam } from "@/features/rooms/room-route-params";
+import { useVoiceMediaPolicy } from "@/features/rooms/voice-control/use-voice-media-policy";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
+import { VoiceLocalModelsSection } from "@/features/voice-settings/voice-local-models-section";
+import { localSpeechQueryOptions } from "@/features/voice-settings/voice-settings-queries";
+import { voiceSettingsMessages } from "@/features/voice-settings/voice-settings.messages";
 import type {
   TeamHubLocalComputerPage,
   TeamHubTenantAgent,
@@ -57,6 +60,7 @@ import {
 import { FeaturedModelSpotlight } from "./featured-model-spotlight";
 import { AdvancedDialog } from "./local-model-details";
 import { ModelRow } from "./local-model-row";
+import { ModelStorageSummaryRow } from "./model-storage-location";
 import {
   MakeRoomDialog,
   RemoveModelDialog,
@@ -72,7 +76,7 @@ import {
   debugBannerCopy,
   hostBlockerCopy,
   libraryUnavailableCopy,
-  memoryGuidanceCopy,
+  loadNoRoomRefusalCopy,
   modelSourceReadErrorCopy,
 } from "./local-models-copy";
 import { localModelsMessages as m } from "./local-models.messages";
@@ -92,28 +96,27 @@ import {
 import {
   buildModelGroups,
   downloadStopped,
-  formatGigabytes,
   hostBlocker,
   joinList,
   loadCheck,
-  memoryGuidance,
-  memorySegments,
-  memorySummary,
   modelEntries,
+  parseLocalModelRefusalDetails,
   poolFreeBytes,
   poolOf,
+  requiredLoadBytes,
+  type LocalModelRefusalDetails,
   type ModelCardGroup,
   type ModelEntry,
   type ModelStatus,
 } from "./local-models-rules";
 import { ByokPanel } from "./byok-panel";
 import {
-  activeSourceLabel,
   ModelSourceTabs,
+  type ModelsVoiceTabStatus,
+  type ModelsPageTab,
   useModelSourceSwitch,
 } from "./model-source-panel";
 import {
-  type ModelSourceMode,
   modelSourceQueryKey,
   modelSourceQueryOptions,
   type ModelSourceStatus,
@@ -211,7 +214,9 @@ export function ModelsPage() {
   }
 
   return (
-    <main className="mx-auto flex min-h-0 w-full max-w-(--app-settings-width) flex-col pb-10">
+    // Keeps its content's height so the Settings viewport scrolls it instead
+    // of squeezing the cards inside.
+    <main className="mx-auto flex w-full max-w-(--app-settings-width) flex-col pb-10">
       {sharedId ? (
         <ComputerModels
           computerId={sharedId}
@@ -347,181 +352,10 @@ function Notice({ children }: { children: ReactNode }) {
   );
 }
 
-const memorySegmentColors = [
-  "bg-rain-500",
-  "bg-lichen-500",
-  "bg-sun-500",
-] as const;
-
-function MemorySummaryCard({
-  canRecheck,
-  guidanceCopy,
-  onDetails,
-  onRecheck,
-  readOnly,
-  rechecking,
-  summary,
-  view,
-}: {
-  canRecheck: boolean;
-  guidanceCopy?: { body: string; title: string };
-  onDetails: () => void;
-  onRecheck: () => void;
-  readOnly: boolean;
-  rechecking: boolean;
-  summary: ReturnType<typeof memorySummary>;
-  view: LocalModelsView;
-}) {
-  const translation = useTranslation();
-  const { t } = translation;
-  const { componentBytes, models, otherBytes, unaccountedBytes } =
-    memorySegments(view);
-  const pct = (bytes: number) =>
-    `${summary.totalBytes ? Math.min(100, (bytes / summary.totalBytes) * 100) : 0}%`;
-
-  return (
-    <div className="mt-5 overflow-hidden rounded-2xl bg-card shadow-sm">
-      <div className="px-4 py-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
-            <p className="text-[13.5px] font-medium tabular-nums text-foreground">
-              {t(summary.gpu ? m.gpuMemoryInUse : m.memoryInUse, {
-                total: formatGigabytes(summary.totalBytes, t),
-                used: formatGigabytes(summary.usedBytes, t),
-              })}
-            </p>
-            <span
-              className={cn(
-                "inline-flex h-5 items-center rounded-full px-2 text-[11px] font-medium tabular-nums",
-                guidanceCopy
-                  ? "bg-[var(--app-status-warning-surface)] text-app-warning"
-                  : "bg-muted/75 text-muted-foreground",
-              )}
-            >
-              {t(m.memoryFree, {
-                free: formatGigabytes(summary.freeBytes, t),
-              })}
-            </span>
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            {canRecheck ? (
-              <Button
-                aria-label={t(m.recheckMemory)}
-                loading={rechecking}
-                onClick={onRecheck}
-                size="compactIcon"
-                title={
-                  view.observed_at
-                    ? t(m.memoryFreeChecked, {
-                        free: formatGigabytes(summary.freeBytes, t),
-                        time: relativeTime(view.observed_at, translation),
-                      })
-                    : undefined
-                }
-                tone="ghost"
-              >
-                {rechecking ? null : <Icon icon={RefreshIcon} size={14} />}
-              </Button>
-            ) : null}
-            <Button onClick={onDetails} size="compact" tone="subtle">
-              {t(m.details)}
-            </Button>
-          </div>
-        </div>
-        <div
-          aria-hidden
-          className="mt-3 flex h-2 w-full overflow-hidden rounded-full bg-muted/80"
-        >
-          {models.map((item, index) => (
-            <span
-              className={cn(
-                "h-full border-r-2 border-card transition-[width] duration-200 last:border-r-0 motion-reduce:transition-none",
-                memorySegmentColors[index % memorySegmentColors.length],
-              )}
-              key={item.id}
-              style={{ width: pct(item.bytes) }}
-              title={`${item.name} · ${formatGigabytes(item.bytes, t)}`}
-            />
-          ))}
-          {componentBytes > 0 ? (
-            <span
-              className="h-full border-r-2 border-card bg-muted-foreground/45 transition-[width] duration-200 last:border-r-0 motion-reduce:transition-none"
-              style={{ width: pct(componentBytes) }}
-            />
-          ) : null}
-          {otherBytes > 0 ? (
-            <span
-              className="h-full bg-muted-foreground/25 transition-[width] duration-200 motion-reduce:transition-none"
-              style={{ width: pct(otherBytes) }}
-              title={t(m.otherAppsSize, {
-                size: formatGigabytes(otherBytes, t),
-              })}
-            />
-          ) : null}
-          {unaccountedBytes > 0 ? (
-            <span
-              className="h-full bg-muted-foreground/15 transition-[width] duration-200 motion-reduce:transition-none"
-              style={{ width: pct(unaccountedBytes) }}
-              title={t(m.systemAndEngineSize, {
-                size: formatGigabytes(unaccountedBytes, t),
-              })}
-            />
-          ) : null}
-        </div>
-      </div>
-      {guidanceCopy ? (
-        <aside
-          aria-label={t(m.memoryGuidance)}
-          className="flex flex-col items-start justify-between gap-2.5 border-t border-border/50 bg-[var(--app-status-warning-surface)]/55 px-4 py-2.5 sm:flex-row sm:items-center"
-        >
-          <div className="flex min-w-0 flex-1 items-start gap-2">
-            <Icon
-              className="mt-0.5 shrink-0 text-app-warning"
-              icon={Alert02Icon}
-              size={14}
-            />
-            <div className="min-w-0 flex-1">
-              <p className="text-xs font-medium text-app-warning">
-                {guidanceCopy.title}
-              </p>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                {guidanceCopy.body}
-              </p>
-            </div>
-          </div>
-          {readOnly ? null : (
-            <Button
-              className="shrink-0"
-              loading={rechecking}
-              onClick={onRecheck}
-              size="compact"
-              tone="subtle"
-            >
-              {t(m.recheckMemory)}
-            </Button>
-          )}
-        </aside>
-      ) : null}
-    </div>
-  );
-}
-
 function ModelsLoadingSkeleton({ label }: { label: string }) {
   return (
     <div aria-busy="true" className="mt-5 space-y-5" role="status">
       <span className="sr-only">{label}</span>
-      <div className="rounded-2xl bg-card px-4 py-3.5 shadow-sm">
-        <div className="flex items-center justify-between gap-3">
-          <div className="space-y-2">
-            <Skeleton className="h-4 w-56" />
-          </div>
-          <div className="flex gap-1.5">
-            <Skeleton className="size-7 rounded-full" />
-            <Skeleton className="h-7 w-16 rounded-full" />
-          </div>
-        </div>
-        <Skeleton className="mt-2.5 h-1.5 w-full rounded-full" />
-      </div>
       <div className="divide-y divide-border/55 overflow-hidden rounded-2xl bg-card shadow-outline">
         {[0, 1, 2].map((index) => (
           <div className="flex items-center gap-3 px-4 py-3" key={index}>
@@ -563,6 +397,7 @@ function ComputerModels({
   const t = useT();
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   // Only the owner switches sources, and only their own Computers carry a
   // display name here.
   const hasOwnedSource = displayName !== undefined;
@@ -584,7 +419,6 @@ function ComputerModels({
   });
   const view = query.data;
   const [dialog, setDialog] = useState<Dialog | null>(null);
-  const summary = view?.available ? memorySummary(view) : undefined;
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const reportedOffline = view
     ? view.computer.status === "offline"
@@ -645,10 +479,26 @@ function ComputerModels({
     tenantId,
   ]);
   const status = source.data?.status;
-  const [tab, setTab] = useState<ModelSourceMode | null>(null);
+  const voicePolicy = useVoiceMediaPolicy(tenantId, hasOwnedSource);
+  const localSpeechEnabled = voicePolicy?.local_speech_enabled === true;
+  const localSpeech = useQuery({
+    ...localSpeechQueryOptions(client, tenantId, computerId),
+    enabled: hasOwnedSource && localSpeechEnabled,
+  });
+  // TeamHub counts an installed model as ready even while the runtime cannot
+  // load it, so the tab reads the Computer's runtime before saying In use.
+  const voiceStatus: ModelsVoiceTabStatus | undefined =
+    localSpeech.data?.available && localSpeech.data.runtime?.state === "error"
+      ? "failed"
+      : voicePolicy?.active_speech_provider === "local" &&
+          voicePolicy.local_speech_ready
+        ? "in-use"
+        : undefined;
+  const [tab, setTab] = useState<ModelsPageTab | null>(null);
   // A Computer on a subscription opens on Local model, which offers the way
   // off it; the Subscription tab is not offered.
-  const shownTab = tab ?? (status?.mode === "byok" ? "byok" : "local");
+  const shownTab: ModelsPageTab =
+    tab ?? (status?.mode === "byok" ? "byok" : "local");
   const computerName =
     displayName ?? view?.computer.display_name ?? t(m.thisComputer);
   const { feedback, switcher } = useModelSourceSwitch({
@@ -740,7 +590,6 @@ function ComputerModels({
     triggerRefresh,
   ]);
   const blocker = view?.available ? hostBlocker(view) : null;
-  const guidance = view?.available && !blocker ? memoryGuidance(view) : null;
   const queryErrorCode =
     query.error instanceof TeamHubError ? query.error.code : undefined;
   const showComputerPicker =
@@ -771,39 +620,20 @@ function ComputerModels({
     />
   ) : null;
 
-  function changeTab(next: ModelSourceMode) {
+  function changeTab(next: ModelsPageTab) {
     setTab(next);
     setRefreshError(null);
     switcher.clearFeedback();
   }
 
-  const hasMemorySummary = Boolean(view?.available && summary?.totalBytes);
-  const summaryGuidanceCopy =
-    !offline && view?.available && guidance
-      ? memoryGuidanceCopy(guidance, t)
-      : undefined;
   const showHeaderUtilities =
-    Boolean(view?.available) &&
-    !(shownTab === "local" && hasMemorySummary) &&
-    shownTab !== "byok";
+    Boolean(view?.available) && shownTab !== "byok" && shownTab !== "voice";
 
   return (
     <>
       <header className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
         <div className="min-w-48 flex-1">
           <h1 className="text-2xl text-foreground">{t(m.title)}</h1>
-          {status?.mode === "subscription" ? (
-            // Neither tab carries the in-use dot for a subscription source.
-            <p className="mt-1.5 inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-              <StatusDot tone={offline ? "neutral" : "success"} />
-              <span>
-                {t(m.agentsUse, {
-                  computer: computerName,
-                  source: activeSourceLabel(status, t),
-                })}
-              </span>
-            </p>
-          ) : null}
         </div>
         {computerPicker || showHeaderUtilities ? (
           <div className="flex flex-wrap items-center gap-2 pt-0.5">
@@ -838,7 +668,10 @@ function ComputerModels({
         <ModelSourceTabs
           active={status.mode}
           onChange={changeTab}
+          showVoiceTab={localSpeechEnabled}
           value={shownTab}
+          voiceLabel={t(voiceSettingsMessages.modelsTabVoice)}
+          voiceStatus={voiceStatus}
         />
       ) : hasOwnedSource && !offline && source.isPending ? (
         <div
@@ -894,7 +727,21 @@ function ComputerModels({
         </p>
       ) : null}
       {feedback}
-      {status && shownTab === "byok" ? (
+      {status && shownTab === "voice" ? (
+        <div className="mt-5">
+          <VoiceLocalModelsSection
+            compact
+            computerId={computerId}
+            computerName={computerName}
+            computerOffline={offline}
+            // Cloud speech is set up in Settings › Voice, on its Cloud tab.
+            onSwitchToCloud={() =>
+              void navigate(`/t/${tenantId}/settings/voice?tab=cloud`)
+            }
+            tenantId={tenantId}
+          />
+        </div>
+      ) : status && shownTab === "byok" ? (
         <>
           {offline && view ? (
             <Notice>
@@ -917,35 +764,24 @@ function ComputerModels({
         </>
       ) : view ? (
         <>
-          {view.available && summary?.totalBytes ? (
-            <MemorySummaryCard
-              canRecheck={canRecheck}
-              guidanceCopy={summaryGuidanceCopy}
-              onDetails={() => setDialog({ kind: "advanced" })}
-              onRecheck={recheckMemory}
-              readOnly={!view.viewer_is_owner}
-              rechecking={refresh.isPending}
-              summary={summary}
-              view={view}
-            />
-          ) : null}
+          <ModelStorageSummaryRow isLocalDesktop={isLocalDesktop} view={view} />
           <Library
             blocker={blocker}
             computer={computer}
             dialog={dialog}
-            guidance={guidance}
-            guidanceRenderedInSummary={Boolean(
-              hasMemorySummary && summaryGuidanceCopy,
-            )}
             isLocalDesktop={isLocalDesktop}
             offline={offline}
             onRefresh={recheckMemory}
             onSwitchToByok={status ? () => changeTab("byok") : undefined}
+            onSwitchToCloud={() =>
+              void navigate(`/t/${tenantId}/settings/voice?tab=cloud`)
+            }
             onUseForAgents={(modelId) =>
               switcher.request({ local_model_id: modelId, mode: "local" })
             }
             rechecking={refresh.isPending}
             setDialog={setDialog}
+            showVoiceModels={voicePolicy?.local_speech_enabled === true}
             status={status}
             switchingModelId={
               switcher.pending?.mode === "local"
@@ -1034,15 +870,15 @@ function Library({
   blocker,
   computer,
   dialog,
-  guidance,
-  guidanceRenderedInSummary = false,
   isLocalDesktop = false,
   offline: computerOffline,
   onRefresh,
   onSwitchToByok,
+  onSwitchToCloud,
   onUseForAgents,
   rechecking,
   setDialog,
+  showVoiceModels = false,
   status,
   switching,
   switchingModelId,
@@ -1052,15 +888,15 @@ function Library({
   blocker: ReturnType<typeof hostBlocker>;
   computer?: InventoryComputer;
   dialog: Dialog | null;
-  guidance: ReturnType<typeof memoryGuidance>;
-  guidanceRenderedInSummary?: boolean;
   isLocalDesktop?: boolean;
   offline: boolean;
   onRefresh: () => void;
   onSwitchToByok?: () => void;
+  onSwitchToCloud?: () => void;
   onUseForAgents: (modelId: string) => void;
   rechecking: boolean;
   setDialog: (dialog: Dialog | null) => void;
+  showVoiceModels?: boolean;
   status: ModelSourceStatus | undefined;
   switching: boolean;
   switchingModelId: string | undefined;
@@ -1092,6 +928,7 @@ function Library({
   const [failure, setFailure] = useState<{
     code?: string;
     modelId: string;
+    refusal?: LocalModelRefusalDetails;
   } | null>(null);
   const [assignError, setAssignError] = useState<string | null>(null);
   const [pendingSwitch, setPendingSwitch] = useState<{
@@ -1176,6 +1013,10 @@ function Library({
       setFailure({
         code: error instanceof TeamHubError ? error.code : undefined,
         modelId: input.modelId,
+        refusal:
+          error instanceof TeamHubError
+            ? parseLocalModelRefusalDetails(error.details)
+            : undefined,
       });
       setPendingSwitch((current) =>
         current?.modelId === input.modelId ? null : current,
@@ -1449,7 +1290,7 @@ function Library({
               freeBytes: poolFreeBytes(dialogPool),
               kept: [],
               loaded: [],
-              needBytes: dialogEntry.model.memory_bytes,
+              needBytes: requiredLoadBytes(dialogEntry.model),
               pool: dialogPool,
             }
           : null))
@@ -1459,10 +1300,6 @@ function Library({
     view.available && view.debug ? debugBannerCopy(view.debug, t) : undefined;
   const blockerCopy =
     view.available && blocker ? hostBlockerCopy(blocker, t) : undefined;
-  const guidanceCopy =
-    !offline && view.available && guidance
-      ? memoryGuidanceCopy(guidance, t)
-      : undefined;
 
   function act(input: LocalModelActionInput) {
     setDialog(null);
@@ -1590,6 +1427,7 @@ function Library({
         entry={entry}
         expanded={expandedKey === group.key}
         inSpotlight={inSpotlight}
+        isLocalDesktop={isLocalDesktop}
         key={group.key}
         onAssignAgent={
           entry.model.pi_model && canSwitchAgents
@@ -1602,6 +1440,7 @@ function Library({
         }
         onCancel={() => act({ action: "cancel", modelId })}
         onDownload={() => act({ action: "download", modelId })}
+        onForceLoad={() => act({ action: "load", force: true, modelId })}
         onLoad={() => load(entry)}
         onRecheck={!offline && !readOnly ? onRefresh : undefined}
         onRemove={() => setDialog({ kind: "remove", modelId })}
@@ -1693,12 +1532,54 @@ function Library({
           {failure ? (
             <div className="mt-6">
               <FormFeedback tone="danger">
-                {failedEntry
-                  ? t(m.modelFailure, {
-                      name: failedEntry.model.name,
-                      reason: actionErrorCopy(failure.code, t),
-                    })
-                  : actionErrorCopy(failure.code, t)}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {(() => {
+                      const reason =
+                        failure.code === "LOCAL_MODEL_NO_ROOM"
+                          ? loadNoRoomRefusalCopy(failure.refusal, t)
+                          : actionErrorCopy(failure.code, t);
+                      return failedEntry
+                        ? t(m.modelFailure, {
+                            name: failedEntry.model.name,
+                            reason,
+                          })
+                        : reason;
+                    })()}
+                  </span>
+                  {failure.code === "LOCAL_MODEL_NO_ROOM" &&
+                  failedEntry &&
+                  !offline &&
+                  !readOnly ? (
+                    <span className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        disabled={busy(failure.modelId)}
+                        onClick={() => load(failedEntry)}
+                        size="compact"
+                        tone="secondary"
+                      >
+                        {t(commonMessages.retry)}
+                      </Button>
+                      {failure.refusal?.canForce === true ? (
+                        <Button
+                          disabled={busy(failure.modelId)}
+                          onClick={() =>
+                            act({
+                              action: "load",
+                              force: true,
+                              modelId: failure.modelId,
+                            })
+                          }
+                          size="compact"
+                          title={t(m.loadAnywayWarning)}
+                          tone="ghost"
+                        >
+                          {t(m.actionLoadAnyway)}
+                        </Button>
+                      ) : null}
+                    </span>
+                  ) : null}
+                </div>
               </FormFeedback>
             </div>
           ) : null}
@@ -1897,39 +1778,6 @@ function Library({
               ) : null}
             </aside>
           ) : null}
-          {guidanceCopy && !guidanceRenderedInSummary ? (
-            <aside
-              aria-label={t(m.memoryGuidance)}
-              className="mt-5 flex flex-col items-start justify-between gap-3 rounded-2xl bg-[var(--app-status-warning-surface)]/75 px-4 py-3.5 sm:flex-row sm:items-center"
-            >
-              <div className="flex min-w-0 flex-1 items-start gap-2.5">
-                <Icon
-                  className="mt-0.5 shrink-0 text-app-warning"
-                  icon={Alert02Icon}
-                  size={15}
-                />
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-medium text-app-warning">
-                    {guidanceCopy.title}
-                  </p>
-                  <p className="mt-0.5 text-sm text-muted-foreground">
-                    {guidanceCopy.body}
-                  </p>
-                </div>
-              </div>
-              {readOnly ? null : (
-                <Button
-                  className="shrink-0"
-                  loading={rechecking}
-                  onClick={onRefresh}
-                  size="compact"
-                  tone="subtle"
-                >
-                  {t(m.recheckMemory)}
-                </Button>
-              )}
-            </aside>
-          ) : null}
           {entries.length === 0 ? (
             <>
               <div className="mt-5">
@@ -1938,6 +1786,23 @@ function Library({
               <EmptyState title={t(m.noModelsTitle)}>
                 {t(m.noModelsBody, { name })}
               </EmptyState>
+              {showVoiceModels ? (
+                <section
+                  aria-label={t(m.sectionVoiceModel)}
+                  className="mt-6 grid gap-2"
+                >
+                  <VoiceLocalModelsSection
+                    compact
+                    computerId={computerId}
+                    computerName={name}
+                    computerOffline={offline}
+                    heading={t(m.sectionVoiceModel)}
+                    headingLevel="h2"
+                    onSwitchToCloud={onSwitchToCloud}
+                    tenantId={tenantId}
+                  />
+                </section>
+              ) : null}
             </>
           ) : (
             <section aria-label={t(m.title)} className="mt-6 grid gap-6">
@@ -1954,14 +1819,43 @@ function Library({
                   </div>
                 </div>
               ) : null}
-              {availableCatalog.length > 0 ? (
-                <div className="grid gap-2">
+              {availableCatalog.length > 0 || showVoiceModels ? (
+                <div className="grid gap-4">
                   <h2 className="px-1 text-xs font-medium text-muted-foreground">
                     {t(m.sectionAvailable)}
                   </h2>
-                  <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
-                    {availableCatalog.map((group) => renderModelGroup(group))}
-                  </div>
+                  {showVoiceModels ? (
+                    <>
+                      {availableCatalog.length > 0 ? (
+                        <div className="grid gap-2">
+                          <h3 className="px-1 text-xs font-medium text-muted-foreground">
+                            {t(m.sectionMainModel)}
+                          </h3>
+                          <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
+                            {availableCatalog.map((group) =>
+                              renderModelGroup(group),
+                            )}
+                          </div>
+                        </div>
+                      ) : null}
+                      <div className="grid gap-2">
+                        <VoiceLocalModelsSection
+                          compact
+                          computerId={computerId}
+                          computerName={name}
+                          computerOffline={offline}
+                          heading={t(m.sectionVoiceModel)}
+                          headingLevel="h3"
+                          onSwitchToCloud={onSwitchToCloud}
+                          tenantId={tenantId}
+                        />
+                      </div>
+                    </>
+                  ) : (
+                    <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
+                      {availableCatalog.map((group) => renderModelGroup(group))}
+                    </div>
+                  )}
                 </div>
               ) : null}
               {sections.spotlightPosition === "afterAvailable"
@@ -1973,7 +1867,11 @@ function Library({
       )}
 
       {dialog?.kind === "advanced" ? (
-        <AdvancedDialog onClose={() => setDialog(null)} view={view} />
+        <AdvancedDialog
+          isLocalDesktop={isLocalDesktop}
+          onClose={() => setDialog(null)}
+          view={view}
+        />
       ) : null}
       {dialog?.kind === "updateDriver" ? (
         <UpdateDriverDialog
@@ -2003,6 +1901,20 @@ function Library({
             );
             act({
               action: "load",
+              modelId: dialogEntry.model.id,
+              unloadFirst,
+            });
+          }}
+          onForceLoad={(unloadFirst, switchAgentIds) => {
+            completedSwitchKeyRef.current = null;
+            setPendingSwitch(
+              canSwitchAgents && switchAgentIds.length
+                ? { agentIds: switchAgentIds, modelId: dialogEntry.model.id }
+                : null,
+            );
+            act({
+              action: "load",
+              force: true,
               modelId: dialogEntry.model.id,
               unloadFirst,
             });

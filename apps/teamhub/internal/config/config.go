@@ -20,10 +20,13 @@ import (
 )
 
 // A Session expires DefaultSessionTTL after its last renewal unless SessionTTL
-// says otherwise, and never later than SessionMaxLifetime after login.
+// says otherwise, and never later than SessionMaxLifetime after login. Local
+// desktop installations use LocalSessionTTL and LocalSessionMaxLifetime instead.
 const (
-	DefaultSessionTTL  = 30 * 24 * time.Hour
-	SessionMaxLifetime = 90 * 24 * time.Hour
+	DefaultSessionTTL       = 30 * 24 * time.Hour
+	SessionMaxLifetime      = 90 * 24 * time.Hour
+	LocalSessionTTL         = 10 * 365 * 24 * time.Hour
+	LocalSessionMaxLifetime = 100 * 365 * 24 * time.Hour
 )
 
 // Config collects the parsed runtime configuration that service components use.
@@ -89,6 +92,31 @@ type Config struct {
 	Jobs JobsConfig
 }
 
+// IsLocalInstallation reports whether this deployment is a local desktop
+// installation identified by TEAMHUB_LOCAL_IDENTITY_KEY.
+func (c Config) IsLocalInstallation() bool {
+	return c.LocalIdentityKey != ""
+}
+
+// EffectiveSessionTTL returns the idle Session lifetime for this deployment.
+// Local installations extend the default TTL so desktop users are not signed
+// out, while preserving any custom SessionTTL configured explicitly.
+func (c Config) EffectiveSessionTTL() time.Duration {
+	if c.IsLocalInstallation() && c.SessionTTL == DefaultSessionTTL {
+		return LocalSessionTTL
+	}
+	return c.SessionTTL
+}
+
+// EffectiveSessionMaxLifetime returns the maximum Session lifetime from login
+// for this deployment.
+func (c Config) EffectiveSessionMaxLifetime() time.Duration {
+	if c.IsLocalInstallation() {
+		return LocalSessionMaxLifetime
+	}
+	return SessionMaxLifetime
+}
+
 // JobsConfig paces River and the sweeps and retries tests wait on.
 type JobsConfig struct {
 	// PollInterval is how often River fetches available jobs.
@@ -132,6 +160,11 @@ type VoiceConfig struct {
 	// off whatever keys exist; without LINGER_SECRET_SEED or ffmpeg the App
 	// runs with voice off too.
 	MediaEnabled bool
+	// LocalSpeechEnabled is LINGER_LOCAL_SPEECH: whether transcription may run
+	// on an owner's Computer (or VOICE_LOCAL_ASR_URL). On by default; when off,
+	// transcription is cloud Soniox alone whatever a saved voice setting asks
+	// for, and the local speech routes answer unavailable.
+	LocalSpeechEnabled bool
 	// MediaToolsBin is TEAMHUB_VOICE_TOOLS_BIN: an optional pre-reserved
 	// absolute directory where ffmpeg and ffprobe appear asynchronously
 	// during native installation so TeamHub can enable voice media before
@@ -144,6 +177,10 @@ type VoiceConfig struct {
 	// Recording, Voice Mode dictation and Pocket Notes dictation, with archive
 	// recovery for recordings. It wins over a key saved in the product.
 	SonioxAPIKey string
+	// LocalASRURL is VOICE_LOCAL_ASR_URL: an optional direct OpenAI-compatible
+	// speech transcription base URL for headless deployments without an
+	// enrolled Computer.
+	LocalASRURL string
 	// LiveKitURL is the ws(s) origin browsers dial. LiveKitAPIURL is where
 	// TeamHub calls the LiveKit API: LIVEKIT_API_URL when TeamHub reaches
 	// LiveKit at another address (the root docker-compose.yml), otherwise the
@@ -169,6 +206,9 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if err := applyVoiceMedia(&cfg); err != nil {
+		return Config{}, err
+	}
+	if err := applyLocalSpeech(&cfg); err != nil {
 		return Config{}, err
 	}
 	if err := applyDerivedCredentials(&cfg); err != nil {
@@ -293,10 +333,11 @@ func Default() Config {
 			AppImportProviderCallBudget: 100,
 		},
 		Voice: VoiceConfig{
-			MediaEnabled:     true,
-			LiveKitURL:       "ws://127.0.0.1:17880",
-			LiveKitAPIKey:    "devkey",
-			LiveKitAPISecret: "devsecret-livekit-voice-local-only-32-bytes",
+			MediaEnabled:       true,
+			LocalSpeechEnabled: true,
+			LiveKitURL:         "ws://127.0.0.1:17880",
+			LiveKitAPIKey:      "devkey",
+			LiveKitAPISecret:   "devsecret-livekit-voice-local-only-32-bytes",
 		},
 		RoomDocument: defaultRoomDocumentConfig(),
 		Jobs: JobsConfig{
@@ -329,6 +370,7 @@ func applyEnvironment(cfg *Config) {
 	setNonemptyEnvironment(&cfg.WriteFenceFile, "TEAMHUB_WRITE_FENCE_FILE")
 	setNonemptyEnvironment(&cfg.Voice.SonioxAPIKey, "SONIOX_API_KEY")
 	setNonemptyEnvironment(&cfg.Voice.XaiAPIKey, "XAI_API_KEY")
+	setNonemptyEnvironment(&cfg.Voice.LocalASRURL, "VOICE_LOCAL_ASR_URL")
 	setNonemptyEnvironment(&cfg.Voice.LiveKitURL, "LIVEKIT_URL")
 	setNonemptyEnvironment(&cfg.Voice.LiveKitAPIURL, "LIVEKIT_API_URL")
 	setNonemptyEnvironment(&cfg.Voice.LiveKitAPIKey, "LIVEKIT_API_KEY")
@@ -499,6 +541,20 @@ func applyVoiceMedia(cfg *Config) error {
 			return errors.New("TEAMHUB_VOICE_TOOLS_BIN must be an absolute path")
 		}
 		cfg.Voice.MediaToolsBin = value
+	}
+	return nil
+}
+
+// applyLocalSpeech reads LINGER_LOCAL_SPEECH; unset keeps the default, on.
+func applyLocalSpeech(cfg *Config) error {
+	switch strings.TrimSpace(os.Getenv("LINGER_LOCAL_SPEECH")) {
+	case "":
+	case "on":
+		cfg.Voice.LocalSpeechEnabled = true
+	case "off":
+		cfg.Voice.LocalSpeechEnabled = false
+	default:
+		return errors.New("LINGER_LOCAL_SPEECH must be on or off")
 	}
 	return nil
 }

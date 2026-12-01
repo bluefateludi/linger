@@ -1118,6 +1118,18 @@ components:
         status:
           type: string
           enum: [queued, working, thinking, waiting_background]
+        stage:
+          type: string
+          enum: [loading_local_model]
+          description: >-
+            Optional structured stage for queued status (for example
+            loading_local_model while a standby local model loads before the
+            Runtime starts). Clients branch on stage, never title prose.
+        queue_ahead:
+          type: integer
+          format: int32
+          minimum: 0
+          description: Optional count of active or queued runs ahead when status is queued.
         title:
           type: string
           minLength: 1
@@ -1650,6 +1662,14 @@ components:
           maxItems: 1000
           items:
             $ref: "#/components/schemas/AgentRuntimeRunnerPlacement"
+        connected_apps:
+          type: boolean
+          description: >-
+            Whether TeamHub currently has a connected-app provider configured.
+        permission_review:
+          type: boolean
+          description: >-
+            Whether TeamHub currently has a Runtime permission judge enabled.
     TouchAgentRuntimeLocalComputerRequest:
       type: object
       additionalProperties: false
@@ -1952,6 +1972,7 @@ components:
             tokens name in the Agent's latest read of that window.
           properties:
             app: { type: string, maxLength: 256 }
+            bundle_id: { type: string, maxLength: 256 }
             window_title: { type: string, maxLength: 1024 }
             targets:
               type: array
@@ -1994,6 +2015,10 @@ components:
           type: string
           enum: [allow, needs_approval, deny, unavailable]
           description: unavailable means the judge failed; the Runtime must not run the call.
+        approval_scope:
+          type: string
+          enum: [once, task, always]
+          description: Scope of an allow decision for per-app desktop approvals. Absent or once allows only this call.
         message:
           type: string
           description: Text shown to the Runtime model when the call does not run. Empty for allow.

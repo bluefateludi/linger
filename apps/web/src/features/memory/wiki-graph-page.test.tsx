@@ -114,9 +114,7 @@ describe("WikiGraphPage", () => {
     const slider = await screen.findByRole("slider", {
       name: "Timeline playhead",
     });
-    expect(
-      screen.queryByRole("complementary", { name: "Daily report" }),
-    ).toBeNull();
+    expect(screen.queryByRole("dialog", { name: /^Daily report/ })).toBeNull();
     expect(screen.queryByRole("radio", { name: "Relations" })).toBeNull();
     expect(screen.getByRole("radio", { name: "Day" })).toHaveAttribute(
       "aria-checked",
@@ -153,9 +151,7 @@ describe("WikiGraphPage", () => {
     );
     expect(slider).toHaveAttribute("aria-valuetext", rulerDate);
     fireEvent.keyDown(slider, { key: "Home" });
-    expect(
-      screen.queryByRole("complementary", { name: "Daily report" }),
-    ).toBeNull();
+    expect(screen.queryByRole("dialog", { name: /^Daily report/ })).toBeNull();
     fireEvent.click(
       await screen.findByRole("button", { name: "Open Daily for 2026-09-01" }),
     );
@@ -170,8 +166,11 @@ describe("WikiGraphPage", () => {
     expect(first).not.toHaveTextContent("internal-only");
     expect(first).not.toHaveTextContent("Private source scaffolding");
     expect(first).not.toHaveTextContent("Hidden session details");
-    const panel = screen.getByRole("complementary", { name: "Daily report" });
-    expect(panel.parentElement).toBe(document.body);
+    const panel = screen.getByRole("dialog", { name: /^Daily report/ });
+    // Contents opens on demand.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Toggle Daily contents" }),
+    );
     const toc = await screen.findByRole("navigation", {
       name: "Daily contents",
     });
@@ -197,9 +196,6 @@ describe("WikiGraphPage", () => {
       screen.getByRole("button", { name: "Toggle Daily contents" }),
     );
     expect(screen.queryByRole("button", { name: "Expand Daily" })).toBeNull();
-    expect(
-      within(panel).getAllByRole("button", { name: /^Resize Daily / }),
-    ).toHaveLength(8);
     expect(listRequests()).toContainEqual({
       params: { tenantId: "tenant-northstar" },
       query: { kind: "daily", limit: "100", cursor: "next" },
@@ -214,15 +210,11 @@ describe("WikiGraphPage", () => {
       screen.queryByRole("article", { name: "2026-09-01 Daily content" }),
     ).toBeNull();
     expect(
-      screen.getAllByRole("complementary", { name: "Daily report" }),
+      screen.getAllByRole("dialog", { name: /^Daily report/ }),
     ).toHaveLength(1);
-    expect(screen.getByRole("complementary", { name: "Daily report" })).toBe(
-      panel,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Close Daily" }));
-    expect(
-      screen.queryByRole("complementary", { name: "Daily report" }),
-    ).toBeNull();
+    expect(screen.getByRole("dialog", { name: /^Daily report/ })).toBe(panel);
+    fireEvent.click(within(panel).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog", { name: /^Daily report/ })).toBeNull();
     // Reopen the same card without changing the selected period.
     fireEvent.click(
       screen.getByRole("button", { name: "Open Daily for 2026-09-02" }),
@@ -230,27 +222,20 @@ describe("WikiGraphPage", () => {
     expect(
       await screen.findByRole("article", { name: "2026-09-02 Daily content" }),
     ).toBeVisible();
-    // The page behind an open report is blurred; clicking it closes the report.
-    const backdrop = document.querySelector(".wiki-graph-daily-backdrop")!;
-    expect(backdrop).toHaveClass("backdrop-blur-sm");
-    fireEvent.click(backdrop);
-    expect(
-      screen.queryByRole("complementary", { name: "Daily report" }),
-    ).toBeNull();
-    expect(document.querySelector(".wiki-graph-daily-backdrop")).toBeNull();
+    // Clicking the backdrop around the report closes it.
+    fireEvent.click(screen.getByRole("dialog", { name: /^Daily report/ }));
+    expect(screen.queryByRole("dialog", { name: /^Daily report/ })).toBeNull();
     fireEvent.click(
       screen.getByRole("button", { name: "Open Daily for 2026-09-03" }),
     );
     expect(
       await within(
-        screen.getByRole("complementary", { name: "Daily report" }),
+        screen.getByRole("dialog", { name: /^Daily report/ }),
       ).findByText("No Daily report for this day."),
     ).toBeVisible();
     expect(get).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole("radio", { name: "Week" }));
-    expect(
-      screen.queryByRole("complementary", { name: "Daily report" }),
-    ).toBeNull();
+    expect(screen.queryByRole("dialog", { name: /^Daily report/ })).toBeNull();
     expect(
       await screen.findByRole("region", { name: "Weekly timeline" }),
     ).toBeVisible();
@@ -262,17 +247,18 @@ describe("WikiGraphPage", () => {
     });
     expect(weekly).toHaveTextContent("Report for 2026-08-31.");
     expect(weekly).not.toHaveTextContent("Hidden session details");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Toggle Weekly contents" }),
+    );
     expect(
-      screen.getByRole("navigation", { name: "Weekly contents" }),
+      await screen.findByRole("navigation", { name: "Weekly contents" }),
     ).toBeVisible();
     expect(listRequests()).toContainEqual({
       params: { tenantId: "tenant-northstar" },
       query: { kind: "weekly", limit: "100" },
     });
     fireEvent.click(screen.getByRole("radio", { name: "Day" }));
-    expect(
-      screen.queryByRole("complementary", { name: "Weekly report" }),
-    ).toBeNull();
+    expect(screen.queryByRole("dialog", { name: /^Weekly report/ })).toBeNull();
     expect(
       screen.getByRole("slider", { name: "Timeline playhead" }),
     ).toBeVisible();
@@ -292,6 +278,7 @@ describe("WikiGraphPage", () => {
     const { queryClient } = renderPage(runtime);
     const frame = await screen.findByTitle("Personal knowledge graph");
     wiki = wikiStatus({
+      failure_reason: "runtime_auth_required",
       published_generation: 1,
       state: "failed",
       updated_at: "2026-09-18T12:00:00Z",
@@ -299,7 +286,14 @@ describe("WikiGraphPage", () => {
     await queryClient.refetchQueries({
       queryKey: ["teamhub", "tenant-northstar", "personal-wiki", "status"],
     });
-    expect(await screen.findByText("Wiki update failed")).toBeVisible();
+    const trigger = await screen.findByRole("button", {
+      name: "Wiki update paused — sign in to your local Runtime to resume.",
+    });
+    expect(trigger).toBeVisible();
+    fireEvent.click(trigger);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Wiki update paused — sign in to your local Runtime to resume.",
+    );
     expect(screen.getByTitle("Personal knowledge graph")).toBe(frame);
     expect(frame).toHaveAttribute("srcdoc", html);
   });

@@ -18,6 +18,7 @@ import {
   OAuthCompletePage,
 } from "@/features/apps/oauth-complete-page";
 import { authenticatedLoginDestination } from "@/features/auth/authentication-return-to";
+import { trySilentDesktopLocalSignIn } from "@/features/auth/desktop-local-account";
 import {
   anotherMeQueryOptions,
   clearTeamHubQueries,
@@ -74,7 +75,7 @@ export function createAppRoutes(
       ErrorBoundary: FullPageRouteErrorSurface,
       HydrateFallback: InitialAppLoading,
       loader: withAuthenticationDeadline(async ({ request }) => {
-        try {
+        const loadRoot = async () => {
           const [sessionResult, tenantsResult] = await Promise.allSettled([
             queryClient.fetchQuery(teamHubSessionQueryOptions(client)),
             queryClient.fetchQuery(teamHubTenantsQueryOptions(client)),
@@ -85,8 +86,26 @@ export function createAppRoutes(
           if (sessionResult.status === "rejected") throw sessionResult.reason;
           if (tenantsResult.status === "rejected") throw tenantsResult.reason;
 
-          const session = sessionResult.value;
-          const tenants = tenantsResult.value;
+          return {
+            session: sessionResult.value,
+            tenants: tenantsResult.value,
+          };
+        };
+
+        try {
+          let loaded: Awaited<ReturnType<typeof loadRoot>>;
+          try {
+            loaded = await loadRoot();
+          } catch (error) {
+            loaded = await recoverDesktopSessionOnAuthError(
+              error,
+              request.signal,
+              queryClient,
+              loadRoot,
+            );
+          }
+
+          const { session, tenants } = loaded;
           const targetTenant = tenants.items[0];
 
           if (!targetTenant) {
@@ -150,7 +169,6 @@ export function createAppRoutes(
       }),
       path: "/login",
     },
-    { lazy: loadSharedDocumentPage, path: "/shared-documents" },
     {
       path: "/shared-room-history",
       lazy: async () => {
@@ -171,11 +189,22 @@ export function createAppRoutes(
           loadConnectComputerPage,
         ),
       loader: withAuthenticationDeadline(async ({ request }) => {
-        try {
-          await Promise.all([
+        const loadConnectComputer = () =>
+          Promise.all([
             queryClient.ensureQueryData(teamHubSessionQueryOptions(client)),
             queryClient.ensureQueryData(teamHubTenantsQueryOptions(client)),
           ]);
+        try {
+          try {
+            await loadConnectComputer();
+          } catch (error) {
+            await recoverDesktopSessionOnAuthError(
+              error,
+              request.signal,
+              queryClient,
+              loadConnectComputer,
+            );
+          }
           return null;
         } catch (error) {
           request.signal.throwIfAborted();
@@ -327,14 +356,31 @@ export function createAppRoutes(
           tenantRoomsQueryOptions(client, tenantId),
         );
 
-        try {
-          await Promise.all([
+        const loadShell = () =>
+          Promise.all([
             queryClient.ensureQueryData(teamHubSessionQueryOptions(client)),
             queryClient.ensureQueryData(teamHubIdentityQueryOptions(client)),
             queryClient.ensureQueryData(
               teamHubTenantQueryOptions(client, tenantId),
             ),
           ]);
+
+        try {
+          try {
+            await loadShell();
+          } catch (error) {
+            await recoverDesktopSessionOnAuthError(
+              error,
+              request.signal,
+              queryClient,
+              async () => {
+                void queryClient.prefetchQuery(
+                  tenantRoomsQueryOptions(client, tenantId),
+                );
+                return await loadShell();
+              },
+            );
+          }
         } catch (error) {
           request.signal.throwIfAborted();
           redirectAuthenticationError(error, queryClient);
@@ -385,12 +431,6 @@ async function loadConnectComputerPage() {
   const { ConnectComputerPage } =
     await import("@/features/local-computer/connect-computer-page");
   return { Component: ConnectComputerPage };
-}
-
-async function loadSharedDocumentPage() {
-  const { SharedDocumentPage } =
-    await import("@/features/rooms/documents/shared-document-page");
-  return { Component: SharedDocumentPage };
 }
 
 async function loadLibraryLayout() {
@@ -741,14 +781,6 @@ function createSettingsRoute(): RouteObject {
       },
       {
         lazy: async () => ({
-          Component: (
-            await import("@/features/settings/security-settings-page")
-          ).SecuritySettingsPage,
-        }),
-        path: "security",
-      },
-      {
-        lazy: async () => ({
           Component: (await import("@/features/local-computer/computers-page"))
             .ComputersPage,
         }),
@@ -764,6 +796,14 @@ function createSettingsRoute(): RouteObject {
       {
         lazy: async () => ({
           Component: (
+            await import("@/features/voice-settings/voice-settings-page")
+          ).VoiceSettingsPage,
+        }),
+        path: "voice",
+      },
+      {
+        lazy: async () => ({
+          Component: (
             await import("@/features/settings/language-settings-page")
           ).LanguageSettingsPage,
         }),
@@ -771,6 +811,8 @@ function createSettingsRoute(): RouteObject {
       },
       { loader: openModels, path: "local-models" },
       { loader: openProfile, path: "administration" },
+      // Security merged into Account; old links land there.
+      { loader: openProfile, path: "security" },
     ],
     ErrorBoundary: PanelRouteErrorSurface,
     // Settings is reachable from every surface, so it stays out of the shell
@@ -795,6 +837,25 @@ export function InitialAppLoading() {
       {t(commonMessages.loadingRoom)}
     </main>
   );
+}
+
+async function recoverDesktopSessionOnAuthError<T>(
+  error: unknown,
+  signal: AbortSignal,
+  queryClient: QueryClient,
+  retry: () => Promise<T>,
+): Promise<T> {
+  signal.throwIfAborted();
+  if (!(error instanceof TeamHubError && error.status === 401)) {
+    throw error;
+  }
+  const recovered = await trySilentDesktopLocalSignIn();
+  signal.throwIfAborted();
+  if (!recovered) {
+    throw error;
+  }
+  clearTeamHubQueries(queryClient);
+  return await retry();
 }
 
 function redirectAuthenticationError(

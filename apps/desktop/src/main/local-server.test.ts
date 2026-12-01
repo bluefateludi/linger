@@ -10,6 +10,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -43,9 +44,11 @@ import {
   FAST_POLL_WINDOW_MS,
   LOCAL_INSTANCE,
   LOCAL_STEPS,
+  LOCATION_FREE_BYTES,
   LocalServerModule,
   MIN_MACOS,
   anotherMeMissing,
+  changeOwnerPassword,
   checkLocation,
   computerNotOnline,
   followHttps,
@@ -58,18 +61,26 @@ import {
   parseSetCookie,
   pollDelayMs,
   LocalServerUnverifiedError,
+  setupModelOptions,
+  PasswordChangeError,
   proveLocalServer,
   runChild,
   RUNTIME_LOOKUP_HINT_MS,
   RUNTIME_LOOKUP_LIMIT_MS,
   SignInRejectedError,
   signInFailure,
+  signInWithLocalIdentity,
   signInWithPassword,
   unpackArchive,
   type LocalServerIdentity,
   type LocalServerOptions,
 } from "./local-server.js";
-import { localIdentityProof } from "@linger/local-installation/account";
+import type { SetupCommandRunner } from "./setup-sources.js";
+import {
+  localIdentityProof,
+  localSessionProof,
+} from "@linger/local-installation/account";
+import { tarCommand } from "@linger/local-installation/archive";
 import * as fsRetry from "@linger/local-installation/fs-retry";
 import { ensureLocalmodelsTool } from "@linger/local-installation/localmodels-tool";
 import * as nativeProcess from "@linger/local-installation/native-process";
@@ -164,6 +175,11 @@ if (args.includes("--migrate")) {
   process.exit(0);
 }
 if (args.includes("--check-byok")) {
+  const byok = JSON.parse(fs.readFileSync(0, "utf8") || "{}");
+  if (byok.modelId === "unreachable") {
+    process.stdout.write(JSON.stringify({ ok: false, code: "BYOK_UNREACHABLE", message: "Could not reach https://byok.example/v1/responses (URLError)." }) + "\n");
+    process.exit(1);
+  }
   fs.mkdirSync(path.join(home, "installer"), { recursive: true });
   fs.writeFileSync(
     path.join(home, "installer", "byok-env.json"),
@@ -239,7 +255,7 @@ if (args.includes("--prefetch-bifrost")) {
       ? fs.readFileSync(modelFile, "utf8").trim()
       : "qwen3-8b";
   const estimate = eligible
-    ? { model: modelName, downloadBytes: 6 * 1024 ** 3, diskBytes: 8 * 1024 ** 3, memoryBytes: 12 * 1024 ** 3 }
+    ? { model: modelName, downloadBytes: 6 * 1024 ** 3, diskBytes: 1024 ** 2, memoryBytes: 12 * 1024 ** 3 }
     : { model: "", downloadBytes: null, diskBytes: null, memoryBytes: null };
   if (fs.existsSync(path.join(home, "tool-download"))) {
     // The first check downloads the localmodels tool, counted before the report.
@@ -289,7 +305,13 @@ if (args.includes("--prefetch-bifrost")) {
     ...(lowMemory ? { basis: "capacity", memory: { ramAvailableBytes: 2899102924, ramRequiredBytes: 13689304433 } } : {}),
   };
   const finalEstimate = oldDriver || portBlocked ? { model: "", downloadBytes: null, diskBytes: null, memoryBytes: null } : estimate;
-  process.stdout.write(JSON.stringify({ hardware, localModels: { ...local, reasons, estimate: finalEstimate }, recommendation }) + "\n");
+  // The model library's name for the plan, when a test asks for one.
+  const libraryFile = path.join(target, "library-model");
+  const libraryModel = fs.existsSync(libraryFile) ? fs.readFileSync(libraryFile, "utf8").trim() : undefined;
+  // The picker's models, when a test lists some.
+  const modelsFile = path.join(target, "library-models");
+  const models = fs.existsSync(modelsFile) ? JSON.parse(fs.readFileSync(modelsFile, "utf8")) : undefined;
+  process.stdout.write(JSON.stringify({ hardware, localModels: { ...local, reasons, estimate: finalEstimate, ...(libraryModel ? { libraryModel } : {}), ...(models ? { models, totalMemoryBytes: 68719476736, availableMemoryBytes: 41231686041 } : {}) }, recommendation }) + "\n");
   process.exit(0);
 } else {
 fs.mkdirSync(path.join(home, "installer"), { recursive: true });
@@ -364,7 +386,7 @@ const sourceArchive = (root: string, variant?: string) => {
     ),
   );
   const file = path.join(root, "linger.tar.gz");
-  execFileSync("tar", [
+  execFileSync(tarCommand(), [
     "-czf",
     file,
     "-C",
@@ -588,8 +610,13 @@ const fixture = (
     }),
   );
   const node = path.join(home, "desktop", "node", `v${NODE_RUNTIME_VERSION}`);
-  mkdirSync(path.join(node, "bin"), { recursive: true });
-  fixtureNode(path.join(node, "bin", "node"));
+  if (platform === "win32") {
+    mkdirSync(node, { recursive: true });
+    fixtureNode(path.join(node, "node.exe"));
+  } else {
+    mkdirSync(path.join(node, "bin"), { recursive: true });
+    fixtureNode(path.join(node, "bin", "node"));
+  }
   prepare(home);
   const setServer = vi.fn(() => true);
   const showUpdating = vi.fn();
@@ -1210,6 +1237,71 @@ describe("LocalServerModule", () => {
     await f.host.stop("quit");
   });
 
+  it("retries sign-in polling on transient 504 and TimeoutError responses without aborting installation", async () => {
+    const api = installerApi();
+    api.runtime.setupChoice = "codex";
+    api.runtime.login = { state: "idle" };
+    let pollCount = 0;
+    const baseHandle = api.handle;
+    const flakyApi: typeof api = {
+      ...api,
+      handle: async (url, init) => {
+        if (url.pathname === "/api/runtime-login" && init?.method === "GET") {
+          pollCount += 1;
+          if (pollCount === 1) {
+            return Response.json(
+              {
+                code: "RUNTIME_LOGIN_TIMEOUT",
+                message:
+                  "Checking the AI runtime sign-in status timed out. Retry shortly.",
+              },
+              { status: 504 },
+            );
+          }
+          if (pollCount === 2) {
+            throw new DOMException(
+              "The operation was aborted due to timeout",
+              "TimeoutError",
+            );
+          }
+          if (pollCount === 3) {
+            throw Object.assign(new Error("headers timeout"), {
+              code: "UND_ERR_HEADERS_TIMEOUT",
+            });
+          }
+          api.runtime.login = { state: "ready" };
+        }
+        return baseHandle(url, init);
+      },
+    };
+    const f = fixture(
+      (home) => ({ ...withCheckout(home), signInPollMs: 5 }),
+      {},
+      checkout,
+      flakyApi,
+    );
+    const warn = vi.spyOn(f.host.ctx.log, "warn");
+    await f.host.start();
+    await f.module.begin();
+    expect(pollCount).toBeGreaterThanOrEqual(4);
+    expect(f.module.status().phase).toBe("ready");
+    expect(warn).toHaveBeenCalledWith(
+      "local_server.runtime_login_poll_failed",
+      expect.objectContaining({
+        runtime: "codex",
+        status: 504,
+        code: "RUNTIME_LOGIN_TIMEOUT",
+      }),
+    );
+    expect(warn).toHaveBeenCalledWith(
+      "local_server.runtime_login_poll_failed",
+      expect.objectContaining({
+        runtime: "codex",
+      }),
+    );
+    await f.host.stop("quit");
+  });
+
   it("names the runtime Auto chose, and installs another one instead", async () => {
     // Auto resolves to the local model, which runs on Pi.
     const api = installerApi();
@@ -1262,7 +1354,7 @@ describe("LocalServerModule", () => {
     mkdirSync(store, { recursive: true });
     writeFileSync(path.join(store, "index"), "packages");
     const bundleFile = path.join(root, "deps.tar.gz");
-    execFileSync("tar", [
+    execFileSync(tarCommand(), [
       "-czf",
       bundleFile,
       "-C",
@@ -1887,7 +1979,13 @@ describe("LocalServerModule", () => {
     writeFileSync(
       path.join(bundle, "runtime.tar.zst"),
       zstdCompressSync(
-        execFileSync("tar", ["-cf", "-", "-C", path.dirname(tree), "runtime"]),
+        execFileSync(tarCommand(), [
+          "-cf",
+          "-",
+          "-C",
+          path.dirname(tree),
+          "runtime",
+        ]),
       ),
     );
     const runtimeSha256 = createHash("sha256")
@@ -1900,7 +1998,11 @@ describe("LocalServerModule", () => {
           target: "linux-x64",
           sourceCommit: "a".repeat(40),
           sourceArchiveSha256,
-          archive: { file: "runtime.tar.zst", sha256, bytes: 1 },
+          archive: {
+            file: "runtime.tar.zst",
+            sha256,
+            bytes: statSync(path.join(bundle, "runtime.tar.zst")).size,
+          },
         }),
       );
     const install = async (glibcVersion = "2.35") => {
@@ -1981,7 +2083,7 @@ describe("LocalServerModule", () => {
     writeFileSync(path.join(skeletonRoot, "scripts", "with-local-env.mjs"), "");
 
     const archiveFile = path.join(f.root, "skeleton-linger.tar.gz");
-    execFileSync("tar", [
+    execFileSync(tarCommand(), [
       "-czf",
       archiveFile,
       "-C",
@@ -2018,7 +2120,7 @@ describe("LocalServerModule", () => {
     writeFileSync(
       path.join(runtimeBundle, "runtime.tar.zst"),
       zstdCompressSync(
-        execFileSync("tar", [
+        execFileSync(tarCommand(), [
           "-cf",
           "-",
           "-C",
@@ -2444,7 +2546,7 @@ describe("LocalServerModule", () => {
         model: {
           name: "qwen3-8b",
           downloadBytes: 6 * 1024 ** 3,
-          diskBytes: 8 * 1024 ** 3,
+          diskBytes: 1024 ** 2,
           memoryBytes: 12 * 1024 ** 3,
         },
         recommendation: "local-models",
@@ -2621,6 +2723,20 @@ describe("LocalServerModule", () => {
     expect(seenByok.ANTHROPIC_BASE_URL).not.toBe(
       "https://shell-profile.example",
     );
+    // A failed check keeps its code for the page's short line.
+    await installFixture.module.checkByok({
+      runtime: "codex",
+      baseUrl: "https://byok.example",
+      path: "/v1",
+      endpoint: "/responses",
+      modelId: "unreachable",
+      protocol: "openai-responses",
+    });
+    expect(installFixture.module.status().byokCheck).toEqual({
+      state: "failed",
+      code: "BYOK_UNREACHABLE",
+      message: "Could not reach https://byok.example/v1/responses (URLError).",
+    });
 
     await installFixture.module.begin();
     const seenServer = JSON.parse(
@@ -2708,29 +2824,6 @@ describe("LocalServerModule", () => {
       expect(updated.LINGER_COMPUTER_DAEMON).toBe(activeDaemon);
     });
   });
-
-  it("marks checked Inkling 2 Mini models with featuredInkling using the shared matcher", async () => {
-    const f = fixture({ checkout: "/src" }, {}, (home) => {
-      mkdirSync(home, { recursive: true });
-      writeFileSync(
-        path.join(home, "inspect-model"),
-        "thinkingmachines/Inkling-2-Mini",
-      );
-    });
-    await f.host.start();
-    f.module.inspect();
-    await waitForInstaller(() =>
-      expect(f.module.status().localModels).toMatchObject({
-        state: "checked",
-        eligible: true,
-        model: {
-          name: "thinkingmachines/Inkling-2-Mini",
-          featuredInkling: true,
-        },
-      }),
-    );
-  });
-
   it("forwards validated CUDA driver versions without leaking tool prose", async () => {
     const info = vi.spyOn(silentLog, "info");
     const f = fixture({ checkout: "/src" }, {}, (home) => {
@@ -2981,7 +3074,7 @@ describe("LocalServerModule", () => {
     );
     await f.host.start();
     await expect(f.module.begin({ runtime: "local" })).rejects.toThrow(
-      "The local model stack couldn't be checked. Local model setup couldn't finish or verify this computer's local model state and Pi configuration. Check folder permissions or repair the existing installation and try again, or choose another AI runtime.",
+      "The local model stack couldn't be checked. Try again, or choose another AI runtime. Details: The upstream tool could not verify the local stack binding: Restore the existing install and try again.",
     );
     expect(f.api.retried).toEqual([]);
     await f.host.stop("quit");
@@ -2994,10 +3087,10 @@ describe("LocalServerModule", () => {
         "The upstream tool could not verify the local stack binding: Pi's configuration or this computer's state cannot be read safely. Restore the existing install and try again.. Existing resources were preserved.",
     });
     expect(formatted).not.toContain("can't run the local model");
-    expect(formatted).toContain(
-      "couldn't finish or verify this computer's local model state and Pi configuration",
+    expect(formatted).toMatch(
+      /^The local model service didn't start or couldn't be verified\. Try again, or choose another AI runtime\. Details: /,
     );
-    expect(formatted).toContain("Check folder permissions or repair");
+    expect(formatted).not.toMatch(/folder permissions|GPU|graphics card/);
     expect(formatted).not.toContain("..");
     expect(formatted).toContain(
       "Restore the existing install and try again. Existing resources were preserved.",
@@ -3009,7 +3102,52 @@ describe("LocalServerModule", () => {
       errorReasons: ["binding-unavailable"],
     });
     expect(withReason).toBe(
-      "The local model stack couldn't be checked. Local model setup couldn't finish or verify this computer's local model state and Pi configuration. Check folder permissions or repair the existing installation and try again, or choose another AI runtime.",
+      "The local model stack couldn't be checked. Try again, or choose another AI runtime. Details: The upstream tool could not verify the local stack binding.",
+    );
+  });
+
+  it("names the localmodels tool's code and reason when the local model service fails to start", () => {
+    const formatted = formatInstallJobFailure({
+      errorCode: "LOCAL_MODELS_RECOVERY_REQUIRED",
+      errorCauseCode: "STACK_APPLY_FAILED",
+      message:
+        "Local model installation or verification did not finish: deployment interrupted: the service may have started. Existing resources were preserved.",
+    });
+    expect(formatted).toBe(
+      "The local model service didn't start or couldn't be verified. Try again, or choose another AI runtime. Details (STACK_APPLY_FAILED): Local model installation or verification did not finish: deployment interrupted: the service may have started. Existing resources were preserved.",
+    );
+    expect(formatted).not.toMatch(/folder permissions|graphics card/);
+
+    expect(
+      formatInstallJobFailure({
+        errorCode: "LOCAL_MODELS_RECOVERY_REQUIRED",
+        errorCauseCode: "STACK_APPLY_FAILED",
+      }),
+    ).toBe(
+      "The local model service didn't start or couldn't be verified. Try again, or choose another AI runtime. Details: STACK_APPLY_FAILED",
+    );
+  });
+
+  it("blames GPU memory only when the localmodels tool reports it", () => {
+    const message =
+      "Local model installation or verification did not finish: requires 6.2 GiB VRAM, 3.1 GiB available. Existing resources were preserved.";
+    expect(
+      formatInstallJobFailure({
+        errorCode: "LOCAL_MODELS_RECOVERY_REQUIRED",
+        errorCauseCode: "INSUFFICIENT_VRAM",
+        message,
+      }),
+    ).toBe(
+      `The local model service didn't start or couldn't be verified. The graphics card doesn't have enough free memory for this local model. Close programs that use the GPU and try again, or choose another AI runtime. Details (INSUFFICIENT_VRAM): ${message}`,
+    );
+    expect(
+      formatInstallJobFailure({
+        errorCode: "LOCAL_MODELS_UNAVAILABLE",
+        errorCauseCode: "INSUFFICIENT_VRAM",
+        message: "requires 6.2 GiB VRAM, 3.1 GiB available.",
+      }),
+    ).toBe(
+      "The graphics card doesn't have enough free memory for this local model. Close programs that use the GPU and try again, or choose another AI runtime. (requires 6.2 GiB VRAM, 3.1 GiB available.)",
     );
   });
 
@@ -3038,6 +3176,11 @@ describe("LocalServerModule", () => {
         "free memory",
       ],
       ["DISK_INSUFFICIENT", "enough free disk space", "free memory"],
+      [
+        "PORT_PROBE_FAILED",
+        "Couldn't check whether the local ports the local model needs are free. Wait a moment and try again.",
+        "free memory",
+      ],
       [
         "GPU_CONFLICT",
         "Choose another AI runtime and try again.",
@@ -4419,7 +4562,7 @@ describe("LocalServerModule install location", () => {
     let currentHomeFree = 5 * GiB;
     const f = fixture({
       checkout: "/src",
-      freeBytes: 20 * GiB,
+      freeBytes: 6 * GiB,
       freeDiskBytes: async () => currentHomeFree,
     });
     await f.host.start();
@@ -4431,7 +4574,7 @@ describe("LocalServerModule install location", () => {
         path: f.home,
         custom: false,
         freeBytes: 5 * GiB,
-        minFreeBytes: 20 * GiB,
+        minFreeBytes: 6 * GiB,
       });
       expect(changed).toHaveBeenCalledTimes(1);
 
@@ -4446,11 +4589,33 @@ describe("LocalServerModule install location", () => {
         path: f.home,
         custom: false,
         freeBytes: 35 * GiB,
-        minFreeBytes: 20 * GiB,
+        minFreeBytes: 6 * GiB,
       });
       expect(changed).toHaveBeenCalledTimes(2);
     } finally {
       off();
+      await f.host.stop("quit");
+    }
+  });
+
+  it("defaults location.minFreeBytes to LOCATION_FREE_BYTES when freeBytes is omitted", async () => {
+    const GiB = 1024 ** 3;
+    expect(LOCATION_FREE_BYTES).toBe(6 * GiB);
+    const f = fixture({
+      checkout: "/src",
+      freeBytes: undefined,
+      freeDiskBytes: async () => 5 * GiB,
+    });
+    await f.host.start();
+    try {
+      await f.module.refreshLocationSpace();
+      expect(f.module.status().location).toEqual({
+        path: f.home,
+        custom: false,
+        freeBytes: 5 * GiB,
+        minFreeBytes: LOCATION_FREE_BYTES,
+      });
+    } finally {
       await f.host.stop("quit");
     }
   });
@@ -4650,7 +4815,7 @@ describe("LocalServerModule install location", () => {
     );
     const f = fixture({
       checkout: "/src",
-      freeBytes: 20 * GiB,
+      freeBytes: 6 * GiB,
       freeDiskBytes: probe,
     });
     await f.host.start();
@@ -4665,7 +4830,7 @@ describe("LocalServerModule install location", () => {
         path: f.home,
         custom: false,
         freeBytes: 14 * GiB,
-        minFreeBytes: 20 * GiB,
+        minFreeBytes: 6 * GiB,
       });
       resolvers[1]!(15 * GiB);
       await second;
@@ -4673,7 +4838,7 @@ describe("LocalServerModule install location", () => {
         path: f.home,
         custom: false,
         freeBytes: 15 * GiB,
-        minFreeBytes: 20 * GiB,
+        minFreeBytes: 6 * GiB,
       });
     } finally {
       await f.host.stop("quit");
@@ -4686,7 +4851,7 @@ describe("LocalServerModule install location", () => {
     const probe = vi.fn(async () => free);
     const f = fixture({
       checkout: "/src",
-      freeBytes: 20 * GiB,
+      freeBytes: 6 * GiB,
       freeDiskBytes: probe,
     });
     writeFileSync(path.join(f.home, "tool-download"), "");
@@ -6067,7 +6232,9 @@ describe("LocalServerModule after a restart", () => {
       includeNode?: boolean;
       source?: ReturnType<typeof sourceArchive>;
       teamhubDigest?: string;
+      windowsBinaries?: boolean;
       runtimeDigest?: string;
+      runtimeLayout?: "directory" | "zst";
       includeTool?: boolean;
       toolUrl?: string;
       toolBytes?: Buffer;
@@ -6077,14 +6244,21 @@ describe("LocalServerModule after a restart", () => {
     },
   ) => {
     const target = options.target ?? `${process.platform}-${process.arch}`;
-    const staged = path.join(root, "Staged.app");
+    const bundlePlatform =
+      options.platform ??
+      (target.startsWith("win32-") ? "win32" : process.platform);
+    const isWinBundle = bundlePlatform === "win32";
+    const staged = path.join(root, isWinBundle ? "Linger" : "Staged.app");
+    const resourcesDir = isWinBundle
+      ? path.join(staged, "resources")
+      : path.join(staged, "Contents", "Resources");
     const installerDir =
       options.installerDir ??
-      path.join(staged, "Contents", "Resources", "app", "dist", "installer");
+      path.join(resourcesDir, "app", "dist", "installer");
     mkdirSync(installerDir, { recursive: true });
     if (options.includeTool !== false || options.nativeSources !== undefined) {
       const distribution: Record<string, unknown> = {
-        platform: options.platform ?? process.platform,
+        platform: bundlePlatform,
         arch: options.arch ?? process.arch,
       };
       if (options.nativeSources !== undefined) {
@@ -6113,15 +6287,17 @@ describe("LocalServerModule after a restart", () => {
     if (options.teamhubDigest) {
       const teamhubDir = path.join(installerDir, "native", `teamhub-${target}`);
       mkdirSync(teamhubDir, { recursive: true });
+      const ext = options.windowsBinaries ? ".exe" : "";
       const binaries = Object.fromEntries(
         ["teamhub", "migrate", "account"].map((command) => {
-          writeFileSync(path.join(teamhubDir, command), command, {
+          const fileName = `${command}${ext}`;
+          writeFileSync(path.join(teamhubDir, fileName), command, {
             mode: 0o755,
           });
           return [
             command,
             {
-              file: command,
+              file: fileName,
               sha256: sha256Hex(command),
               bytes: command.length,
             },
@@ -6141,12 +6317,6 @@ describe("LocalServerModule after a restart", () => {
     }
     const runtimeDir = path.join(installerDir, "native", `runtime-${target}`);
     if (options.runtimeDigest) {
-      mkdirSync(path.join(runtimeDir, "runtime", "web", "dist"), {
-        recursive: true,
-      });
-      mkdirSync(path.join(runtimeDir, "runtime", "node-services", "dist"), {
-        recursive: true,
-      });
       const files: Record<string, string> = {
         "web/static-host.mjs": "console.log('ok');",
         "web/dist/index.html": "<html></html>",
@@ -6155,53 +6325,107 @@ describe("LocalServerModule after a restart", () => {
       };
       const manifestFiles: Record<string, { bytes: number; sha256: string }> =
         {};
-      for (const [rel, body] of Object.entries(files)) {
-        writeFileSync(path.join(runtimeDir, "runtime", rel), body);
-        manifestFiles[rel] = {
-          bytes: Buffer.byteLength(body),
-          sha256: sha256Hex(body),
-        };
-      }
-      const filesJson = JSON.stringify({
-        schema: 1,
-        target,
-        sourceCommit: "a".repeat(40),
-        sourceArchiveSha256: options.runtimeDigest,
-        files: manifestFiles,
-      });
-      writeFileSync(path.join(runtimeDir, "runtime", "files.json"), filesJson);
-      let nodeManifest:
-        | {
-            readonly version: string;
-            readonly file: string;
-            readonly sha256: string;
-          }
-        | undefined;
-      if (options.includeNode) {
-        mkdirSync(path.join(runtimeDir, "node", "bin"), { recursive: true });
-        fixtureNode(path.join(runtimeDir, "node", "bin", "node"));
-        nodeManifest = {
-          version: NODE_RUNTIME_VERSION,
-          file: "node/bin/node",
-          sha256: sha256Hex(readFileSync(process.execPath)),
-        };
-      }
-      writeFileSync(
-        path.join(runtimeDir, "manifest.json"),
-        JSON.stringify({
+      if (options.runtimeLayout === "zst") {
+        const treeRoot = path.join(root, "zst-runtime-tree");
+        const runtimeTree = path.join(treeRoot, "runtime");
+        mkdirSync(path.join(runtimeTree, "web", "dist"), { recursive: true });
+        mkdirSync(path.join(runtimeTree, "node-services", "dist"), {
+          recursive: true,
+        });
+        for (const [rel, body] of Object.entries(files)) {
+          writeFileSync(path.join(runtimeTree, rel), body);
+          manifestFiles[rel] = {
+            bytes: Buffer.byteLength(body),
+            sha256: sha256Hex(body),
+          };
+        }
+        const filesJson = JSON.stringify({
+          schema: 1,
           target,
           sourceCommit: "a".repeat(40),
           sourceArchiveSha256: options.runtimeDigest,
-          layout: "directory",
-          directory: {
-            file: "runtime/files.json",
-            sha256: sha256Hex(filesJson),
-          },
-          ...(nodeManifest ? { node: nodeManifest } : {}),
-        }),
-      );
+          files: manifestFiles,
+        });
+        writeFileSync(path.join(runtimeTree, "files.json"), filesJson);
+        mkdirSync(runtimeDir, { recursive: true });
+        const archiveBytes = zstdCompressSync(
+          execFileSync(tarCommand(), ["-cf", "-", "-C", treeRoot, "runtime"], {
+            env: { ...process.env, COPYFILE_DISABLE: "1" },
+          }),
+        );
+        writeFileSync(path.join(runtimeDir, "runtime.tar.zst"), archiveBytes);
+        writeFileSync(
+          path.join(runtimeDir, "manifest.json"),
+          JSON.stringify({
+            target,
+            sourceCommit: "a".repeat(40),
+            sourceArchiveSha256: options.runtimeDigest,
+            layout: "archive",
+            archive: {
+              file: "runtime.tar.zst",
+              sha256: sha256Hex(archiveBytes),
+              bytes: archiveBytes.length,
+            },
+          }),
+        );
+      } else {
+        mkdirSync(path.join(runtimeDir, "runtime", "web", "dist"), {
+          recursive: true,
+        });
+        mkdirSync(path.join(runtimeDir, "runtime", "node-services", "dist"), {
+          recursive: true,
+        });
+        for (const [rel, body] of Object.entries(files)) {
+          writeFileSync(path.join(runtimeDir, "runtime", rel), body);
+          manifestFiles[rel] = {
+            bytes: Buffer.byteLength(body),
+            sha256: sha256Hex(body),
+          };
+        }
+        const filesJson = JSON.stringify({
+          schema: 1,
+          target,
+          sourceCommit: "a".repeat(40),
+          sourceArchiveSha256: options.runtimeDigest,
+          files: manifestFiles,
+        });
+        writeFileSync(
+          path.join(runtimeDir, "runtime", "files.json"),
+          filesJson,
+        );
+        let nodeManifest:
+          | {
+              readonly version: string;
+              readonly file: string;
+              readonly sha256: string;
+            }
+          | undefined;
+        if (options.includeNode) {
+          mkdirSync(path.join(runtimeDir, "node", "bin"), { recursive: true });
+          fixtureNode(path.join(runtimeDir, "node", "bin", "node"));
+          nodeManifest = {
+            version: NODE_RUNTIME_VERSION,
+            file: "node/bin/node",
+            sha256: sha256Hex(readFileSync(process.execPath)),
+          };
+        }
+        writeFileSync(
+          path.join(runtimeDir, "manifest.json"),
+          JSON.stringify({
+            target,
+            sourceCommit: "a".repeat(40),
+            sourceArchiveSha256: options.runtimeDigest,
+            layout: "directory",
+            directory: {
+              file: "runtime/files.json",
+              sha256: sha256Hex(filesJson),
+            },
+            ...(nodeManifest ? { node: nodeManifest } : {}),
+          }),
+        );
+      }
     }
-    return { staged, installerDir, runtimeDir };
+    return { staged, resourcesDir, installerDir, runtimeDir };
   };
 
   const buildLocalmodelsArchive = (root: string) => {
@@ -6228,7 +6452,7 @@ describe("LocalServerModule after a restart", () => {
     writeFileSync(path.join(pkg, "tool.json"), manifestBody);
     const tgz = path.join(root, "localmodels.tgz");
     execFileSync(
-      process.platform === "win32" ? "tar.exe" : "tar",
+      tarCommand(),
       ["-czf", tgz, "-C", path.join(root, "kit"), "package"],
       { env: { ...process.env, COPYFILE_DISABLE: "1" } },
     );
@@ -6423,7 +6647,10 @@ describe("LocalServerModule after a restart", () => {
       }) as typeof fetch;
 
       // Without a local installation record, nothing is downloaded.
-      const unconfigured = fixture({ fetch: fetcher }, {});
+      const unconfigured = fixture(
+        { platform: process.platform, arch: process.arch, fetch: fetcher },
+        {},
+      );
       await unconfigured.host.start();
       await unconfigured.module.prepareUpdateTool(
         staged,
@@ -6446,17 +6673,21 @@ describe("LocalServerModule after a restart", () => {
           method: "probe",
         }),
       );
-      const f = fixture({ fetch: fetcher }, enrolled, (home) => {
-        mkdirSync(path.join(home, "desktop"), { recursive: true });
-        writeFileSync(
-          path.join(home, "desktop", "local-server.json"),
-          JSON.stringify({
-            home: customHome,
-            repo: "/source",
-            origin: "http://localhost:3000",
-          }),
-        );
-      });
+      const f = fixture(
+        { platform: process.platform, arch: process.arch, fetch: fetcher },
+        enrolled,
+        (home) => {
+          mkdirSync(path.join(home, "desktop"), { recursive: true });
+          writeFileSync(
+            path.join(home, "desktop", "local-server.json"),
+            JSON.stringify({
+              home: customHome,
+              repo: "/source",
+              origin: "http://localhost:3000",
+            }),
+          );
+        },
+      );
       await f.host.start();
       await waitForInstaller(() =>
         expect(f.module.status().phase).toBe("ready"),
@@ -6537,6 +6768,17 @@ describe("LocalServerModule after a restart", () => {
       },
       enrolled,
       (home) => {
+        if (process.platform === "win32") {
+          fixtureNode(
+            path.join(
+              home,
+              "desktop",
+              "node",
+              `v${NODE_RUNTIME_VERSION}`,
+              "node.exe",
+            ),
+          );
+        }
         const repo = path.join(home, "desktop", "source", repoName);
         unpackedSource(repo);
         mkdirSync(path.join(home, "desktop"), { recursive: true });
@@ -7328,21 +7570,29 @@ describe("LocalServerModule after a restart", () => {
       const target = `${process.platform}-${process.arch}`;
       const nextNodeVersion = "99.1.0";
       const nextArchive = sourceArchive(path.join(root, "node-src"), "next");
-      const { staged, runtimeDir } = buildStagedUpdateBundle(root, {
-        target,
-        source: nextArchive,
-        teamhubDigest: nextArchive.sha256,
-        runtimeDigest: nextArchive.sha256,
-        includeTool: false,
-      });
+      const { staged, resourcesDir, runtimeDir } = buildStagedUpdateBundle(
+        root,
+        {
+          target,
+          source: nextArchive,
+          teamhubDigest: nextArchive.sha256,
+          runtimeDigest: nextArchive.sha256,
+          includeTool: false,
+        },
+      );
 
+      const nodeBinaryName = isWindowsHost ? "node.exe" : "node";
+      const expectedSharedBinary = isWindowsHost
+        ? "runtime/bin/node.exe"
+        : "runtime/bin/node";
+      const wrongSharedBinary = isWindowsHost
+        ? "runtime/bin/node"
+        : "runtime/bin/node.exe";
       const stagedNodePath = path.join(
-        staged,
-        "Contents",
-        "Resources",
+        resourcesDir,
         "runtime",
         "bin",
-        "node",
+        nodeBinaryName,
       );
       mkdirSync(path.dirname(stagedNodePath), { recursive: true });
       const nodePayload = "#!/bin/sh\necho node-99\n";
@@ -7357,7 +7607,7 @@ describe("LocalServerModule after a restart", () => {
       manifest.node = {
         version: nextNodeVersion,
         shared: true,
-        binary: "runtime/bin/node",
+        binary: expectedSharedBinary,
         sha256: nodeSha,
       };
       writeFileSync(manifestPath, JSON.stringify(manifest));
@@ -7367,7 +7617,7 @@ describe("LocalServerModule after a restart", () => {
         "current-app",
         "runtime",
         "bin",
-        "node",
+        nodeBinaryName,
       );
       mkdirSync(path.dirname(currentNodePath), { recursive: true });
       writeFileSync(currentNodePath, "#!/bin/sh\necho node-old\n", {
@@ -7385,14 +7635,22 @@ describe("LocalServerModule after a restart", () => {
       await f.module.prepareUpdateTool(staged, new AbortController().signal);
       offChanged();
 
-      const expectedNode = path.join(
-        f.home,
-        "desktop",
-        "node",
-        `v${nextNodeVersion}`,
-        "bin",
-        "node",
-      );
+      const expectedNode = isWindowsHost
+        ? path.join(
+            f.home,
+            "desktop",
+            "node",
+            `v${nextNodeVersion}`,
+            "node.exe",
+          )
+        : path.join(
+            f.home,
+            "desktop",
+            "node",
+            `v${nextNodeVersion}`,
+            "bin",
+            "node",
+          );
       expect(existsSync(expectedNode)).toBe(true);
       expect(readFileSync(expectedNode, "utf8")).toBe(nodePayload);
       expect(changed).not.toHaveBeenCalled();
@@ -7426,7 +7684,7 @@ describe("LocalServerModule after a restart", () => {
           node: {
             version: "../escape",
             shared: true,
-            binary: "runtime/bin/node",
+            binary: expectedSharedBinary,
             sha256: nodeSha,
           },
         },
@@ -7435,7 +7693,7 @@ describe("LocalServerModule after a restart", () => {
           node: {
             version: "99.4.0",
             shared: true,
-            binary: "runtime/bin/node.exe",
+            binary: wrongSharedBinary,
             sha256: nodeSha,
           },
         },
@@ -7444,7 +7702,7 @@ describe("LocalServerModule after a restart", () => {
           node: {
             version: "99.5.0",
             shared: true,
-            binary: "runtime/bin/node",
+            binary: expectedSharedBinary,
             sha256: "",
           },
         },
@@ -7453,7 +7711,7 @@ describe("LocalServerModule after a restart", () => {
           node: {
             version: "99.6.0",
             shared: false,
-            binary: "runtime/bin/node",
+            binary: expectedSharedBinary,
             sha256: nodeSha,
           },
         },
@@ -7463,7 +7721,7 @@ describe("LocalServerModule after a restart", () => {
           node: {
             version: "99.7.0",
             shared: true,
-            binary: "runtime/bin/node",
+            binary: expectedSharedBinary,
             sha256: nodeSha,
           },
         },
@@ -7496,7 +7754,7 @@ describe("LocalServerModule after a restart", () => {
         node: {
           version: "99.2.0",
           shared: true,
-          binary: "runtime/bin/node",
+          binary: expectedSharedBinary,
           sha256: nodeSha,
         },
       };
@@ -7539,21 +7797,22 @@ describe("LocalServerModule after a restart", () => {
         path.join(root, "node-mismatch-src"),
         "next-mismatch",
       );
-      const { staged, runtimeDir } = buildStagedUpdateBundle(root, {
-        target,
-        source: nextArchive,
-        teamhubDigest: nextArchive.sha256,
-        runtimeDigest: nextArchive.sha256,
-        includeTool: false,
-      });
+      const { staged, resourcesDir, runtimeDir } = buildStagedUpdateBundle(
+        root,
+        {
+          target,
+          source: nextArchive,
+          teamhubDigest: nextArchive.sha256,
+          runtimeDigest: nextArchive.sha256,
+          includeTool: false,
+        },
+      );
 
       const stagedNodePath = path.join(
-        staged,
-        "Contents",
-        "Resources",
+        resourcesDir,
         "runtime",
         "bin",
-        "node",
+        isWindowsHost ? "node.exe" : "node",
       );
       mkdirSync(path.dirname(stagedNodePath), { recursive: true });
       writeFileSync(stagedNodePath, "#!/bin/sh\necho tampered-node\n", {
@@ -7568,7 +7827,7 @@ describe("LocalServerModule after a restart", () => {
       manifest.node = {
         version: nextNodeVersion,
         shared: true,
-        binary: "runtime/bin/node",
+        binary: isWindowsHost ? "runtime/bin/node.exe" : "runtime/bin/node",
         sha256: "0".repeat(64),
       };
       writeFileSync(manifestPath, JSON.stringify(manifest));
@@ -7641,6 +7900,230 @@ describe("LocalServerModule after a restart", () => {
       await f.host.stop("quit");
     } finally {
       removeSpy.mockRestore();
+      info.mockRestore();
+    }
+  });
+
+  it("pre-stages Windows source checkout, TeamHub binaries, runtime.tar.zst, shared node.exe, and localmodels kit from resources/app/dist/installer", async () => {
+    const info = vi.spyOn(silentLog, "info");
+    try {
+      const root = tempDirectory();
+      const target = "win32-x64";
+      const nextNodeVersion = "99.8.0";
+      const checkLocalmodelsTool =
+        process.platform === "win32" && process.arch === "x64";
+      const tool = checkLocalmodelsTool
+        ? buildLocalmodelsArchive(root)
+        : undefined;
+      const nextArchive = sourceArchive(path.join(root, "win-next"), "win");
+      const { staged, resourcesDir, runtimeDir } = buildStagedUpdateBundle(
+        root,
+        {
+          target,
+          platform: "win32",
+          arch: "x64",
+          nativeSources: [{ target }],
+          source: nextArchive,
+          teamhubDigest: nextArchive.sha256,
+          windowsBinaries: true,
+          runtimeDigest: nextArchive.sha256,
+          runtimeLayout: "zst",
+          includeTool: checkLocalmodelsTool,
+          ...(tool
+            ? {
+                toolBytes: tool.bytes,
+                toolSha256: tool.sha256,
+                toolManifestSha256: tool.manifestSha256,
+              }
+            : {}),
+        },
+      );
+
+      // Confirm Windows layout places installer assets under resources/app/dist/installer.
+      expect(
+        existsSync(
+          path.join(
+            staged,
+            "resources",
+            "app",
+            "dist",
+            "installer",
+            "distribution.json",
+          ),
+        ),
+      ).toBe(true);
+      expect(existsSync(path.join(staged, "Contents"))).toBe(false);
+
+      const stagedNodePath = path.join(
+        resourcesDir,
+        "runtime",
+        "bin",
+        "node.exe",
+      );
+      mkdirSync(path.dirname(stagedNodePath), { recursive: true });
+      const nodePayload = Buffer.from("MZ-windows-node-99");
+      writeFileSync(stagedNodePath, nodePayload);
+      const nodeSha = sha256Hex(nodePayload);
+
+      const manifestPath = path.join(runtimeDir, "manifest.json");
+      const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<
+        string,
+        unknown
+      >;
+      manifest.node = {
+        version: nextNodeVersion,
+        shared: true,
+        binary: "runtime/bin/node.exe",
+        sha256: nodeSha,
+      };
+      writeFileSync(manifestPath, JSON.stringify(manifest));
+
+      let toolFetches = 0;
+      const fetcher = (async (input: string | URL | Request) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (tool && url === "https://cdn.example/localmodels.tgz") {
+          toolFetches += 1;
+          return new Response(tool.bytes, {
+            headers: { "content-length": String(tool.bytes.length) },
+          });
+        }
+        return new Response(null, { status: 404 });
+      }) as typeof fetch;
+
+      const f = fixture(
+        {
+          platform: "win32",
+          arch: "x64",
+          fetch: fetcher,
+        },
+        enrolled,
+        (home) => {
+          const activeRepo = path.join(home, "desktop", "source", "active");
+          unpackedSource(activeRepo);
+          mkdirSync(path.join(home, "desktop"), { recursive: true });
+          writeFileSync(
+            path.join(home, "desktop", "local-server.json"),
+            JSON.stringify({
+              home,
+              repo: activeRepo,
+              origin: "http://localhost:3000",
+            }),
+          );
+          writeFileSync(
+            path.join(home, "region.json"),
+            JSON.stringify({
+              schema: 1,
+              region: "global",
+              resolved_at: new Date().toISOString(),
+              method: "probe",
+            }),
+          );
+        },
+        installerApi(),
+      );
+      await f.host.start();
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+
+      const beforeStatus = f.module.status();
+      const changed = vi.fn();
+      const offChanged = f.bus.on("local-server.changed", changed);
+      await f.module.prepareUpdateTool(staged, new AbortController().signal);
+      offChanged();
+
+      const preStagedSource = path.join(
+        f.home,
+        "desktop",
+        "source",
+        nextArchive.sha256.slice(0, 16),
+      );
+      expect(
+        existsSync(path.join(preStagedSource, "scripts/source-native.mjs")),
+      ).toBe(true);
+      expect(
+        readFileSync(
+          path.join(preStagedSource, ".simplexai-runtime/prebuilt/teamhub.exe"),
+          "utf8",
+        ),
+      ).toBe("teamhub");
+      expect(
+        readFileSync(
+          path.join(preStagedSource, ".simplexai-runtime/prebuilt/migrate.exe"),
+          "utf8",
+        ),
+      ).toBe("migrate");
+      expect(
+        readFileSync(
+          path.join(preStagedSource, ".simplexai-runtime/prebuilt/account.exe"),
+          "utf8",
+        ),
+      ).toBe("account");
+      expect(
+        existsSync(
+          path.join(
+            preStagedSource,
+            ".simplexai-runtime/offline/verified.json",
+          ),
+        ),
+      ).toBe(true);
+      expect(
+        readFileSync(
+          path.join(
+            preStagedSource,
+            ".simplexai-runtime/offline/web/static-host.mjs",
+          ),
+          "utf8",
+        ),
+      ).toBe("console.log('ok');");
+
+      const expectedNode = path.join(
+        f.home,
+        "desktop",
+        "node",
+        `v${nextNodeVersion}`,
+        "node.exe",
+      );
+      expect(existsSync(expectedNode)).toBe(true);
+      expect(readFileSync(expectedNode)).toEqual(nodePayload);
+
+      if (tool) {
+        expect(toolFetches).toBe(1);
+        const resolvedTool = await ensureLocalmodelsTool(
+          f.home,
+          {},
+          {
+            source: {
+              url: "https://cdn.example/localmodels.tgz",
+              sha256: tool.sha256,
+              bytes: tool.bytes.length,
+              sourceCommit: "a".repeat(40),
+              manifestSha256: tool.manifestSha256,
+            },
+          },
+        );
+        expect(resolvedTool.moduleDir).toBe(
+          path.join(f.home, "tools", "localmodels", tool.sha256, "modules"),
+        );
+        expect(info).toHaveBeenCalledWith(
+          "local_server.update_tool_prepared",
+          expect.objectContaining({ sha256: tool.sha256.slice(0, 12) }),
+        );
+      }
+
+      expect(changed).not.toHaveBeenCalled();
+      expect(f.module.status()).toEqual(beforeStatus);
+      expect(info).toHaveBeenCalledWith(
+        "local_server.update_source_prepared",
+        expect.objectContaining({ source: path.basename(preStagedSource) }),
+      );
+      expect(info).toHaveBeenCalledWith(
+        "local_server.update_node_prepared",
+        expect.objectContaining({ version: nextNodeVersion }),
+      );
+
+      await f.host.stop("quit");
+    } finally {
       info.mockRestore();
     }
   });
@@ -8153,10 +8636,204 @@ describe("signInWithPassword", () => {
   });
 });
 
+describe("signInWithLocalIdentity", () => {
+  it("proves the server, posts a valid session proof, and sets cookies", async () => {
+    const set = vi.fn(async () => {});
+    const fetcher = teamhub();
+    await signInWithLocalIdentity(
+      server(WEB_ORIGIN),
+      set,
+      fetcher as typeof fetch,
+    );
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    const [url, init] = fetcher.mock.calls[1]!;
+    expect(String(url)).toBe(`${TEAMHUB}/v0/local/session`);
+    expect(init?.headers).toMatchObject({ origin: WEB_ORIGIN });
+    const body = JSON.parse(String(init?.body)) as {
+      nonce: string;
+      timestamp: number;
+      proof: string;
+    };
+    expect(body.nonce).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(body.proof).toBe(
+      localSessionProof(KEY, body.nonce, body.timestamp, WEB_ORIGIN).toString(
+        "base64url",
+      ),
+    );
+    expect(set).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "linger_session",
+        value: "v",
+        path: "/",
+        httpOnly: true,
+        sameSite: "lax",
+      }),
+    );
+  });
+
+  it("rejects without posting a session proof when server identity is unverified", async () => {
+    const fetcher = teamhub(() => Response.json({ proof: "A".repeat(43) }));
+    await expect(
+      signInWithLocalIdentity(
+        server(WEB_ORIGIN),
+        async () => {},
+        fetcher as typeof fetch,
+      ),
+    ).rejects.toBeInstanceOf(LocalServerUnverifiedError);
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it("throws SignInRejectedError on 401", async () => {
+    const fetcher = teamhub();
+    fetcher.mockImplementationOnce(async (_input, init) => {
+      const { nonce } = JSON.parse(String(init?.body)) as { nonce: string };
+      return Response.json({
+        proof: localIdentityProof(KEY, nonce, WEB_ORIGIN).toString("base64url"),
+      });
+    });
+    fetcher.mockImplementationOnce(
+      async () => new Response("{}", { status: 401 }),
+    );
+    await expect(
+      signInWithLocalIdentity(
+        server(WEB_ORIGIN),
+        async () => {},
+        fetcher as typeof fetch,
+      ),
+    ).rejects.toEqual(new SignInRejectedError(401));
+  });
+});
+
+// A TeamHub with KEY whose owner signs in with `current`; the password
+// change answers with `change`.
+const passwordTeamhub = (
+  current: string,
+  change: () => Response = () => new Response(null, { status: 204 }),
+) =>
+  vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const body = init?.body ? (JSON.parse(String(init.body)) as never) : {};
+    switch (url.pathname) {
+      case "/v0/local/identity":
+        return Response.json({
+          proof: localIdentityProof(
+            KEY,
+            (body as { nonce: string }).nonce,
+            WEB_ORIGIN,
+          ).toString("base64url"),
+        });
+      case "/v0/auth/login":
+        return (body as { password: string }).password === current
+          ? new Response("{}", {
+              headers: {
+                "set-cookie":
+                  "linger_session=change; Path=/; HttpOnly; SameSite=Lax",
+              },
+            })
+          : new Response("{}", { status: 401 });
+      case "/v0/account/password":
+        return change();
+      default:
+        return new Response(null, { status: 204 });
+    }
+  });
+
+describe("changeOwnerPassword", () => {
+  it("changes it in a session of its own, then logs that session out", async () => {
+    const fetcher = passwordTeamhub("old password 1");
+    await changeOwnerPassword(
+      server(WEB_ORIGIN),
+      "owner@linger.local",
+      "old password 1",
+      "new password 2",
+      fetcher as typeof fetch,
+    );
+    const calls = fetcher.mock.calls.map(([url, init]) => ({
+      url: String(url),
+      headers: init?.headers as Record<string, string>,
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+    }));
+    expect(calls.map((call) => call.url)).toEqual([
+      `${TEAMHUB}/v0/local/identity`,
+      `${TEAMHUB}/v0/auth/login`,
+      `${TEAMHUB}/v0/account/password`,
+      `${TEAMHUB}/v0/auth/logout`,
+    ]);
+    expect(calls[2]).toMatchObject({
+      headers: { cookie: "linger_session=change", origin: WEB_ORIGIN },
+      body: {
+        current_password: "old password 1",
+        new_password: "new password 2",
+      },
+    });
+    expect(calls[3]!.headers).toMatchObject({
+      cookie: "linger_session=change",
+    });
+  });
+
+  it.each([
+    [
+      400,
+      { error: { code: "INVALID_CURRENT_PASSWORD" } },
+      "The saved password no longer works. Log in with your email and password.",
+    ],
+    [
+      400,
+      { error: { code: "INVALID_REQUEST" } },
+      "Use 8–256 characters without control characters.",
+    ],
+    [
+      429,
+      { error: { code: "RATE_LIMITED" } },
+      "Too many password changes. Try again in a few minutes.",
+    ],
+    [500, {}, "Couldn't change the password (500)."],
+  ])(
+    "says what to do when TeamHub answers %i",
+    async (status, body, message) => {
+      const fetcher = passwordTeamhub("old password 1", () =>
+        Response.json(body, { status }),
+      );
+      const failure = changeOwnerPassword(
+        server(WEB_ORIGIN),
+        "owner@linger.local",
+        "old password 1",
+        "new password 2",
+        fetcher as typeof fetch,
+      );
+      await expect(failure).rejects.toEqual(
+        new PasswordChangeError(status, message),
+      );
+      // The session opened for it is still logged out.
+      expect(String(fetcher.mock.calls.at(-1)![0])).toBe(
+        `${TEAMHUB}/v0/auth/logout`,
+      );
+    },
+  );
+
+  it("never sends either password to a server that does not prove itself", async () => {
+    const fetcher = teamhub(() => Response.json({ proof: "A".repeat(43) }));
+    await expect(
+      changeOwnerPassword(
+        server(WEB_ORIGIN),
+        "owner@linger.local",
+        "old password 1",
+        "new password 2",
+        fetcher as typeof fetch,
+      ),
+    ).rejects.toBeInstanceOf(LocalServerUnverifiedError);
+    expect(sentPassword(fetcher, "old password 1")).toBe(false);
+    expect(sentPassword(fetcher, "new password 2")).toBe(false);
+  });
+});
+
 describe("signInFailure", () => {
   it("says what to do by status and error kind, not by message", () => {
     expect(signInFailure(new SignInRejectedError(401))).toBe(
       "The saved password no longer works. Log in with your email and password.",
+    );
+    expect(signInFailure(new SignInRejectedError(401), "local-identity")).toBe(
+      "Could not verify this computer's session with Linger. Log in with your email and password.",
     );
     const refused = new TypeError("fetch failed", {
       cause: Object.assign(new Error("connect"), { code: "ECONNREFUSED" }),
@@ -8300,37 +8977,22 @@ describe("LocalServerModule on Windows", () => {
     Object.assign(new Error("EPERM: operation not permitted, rename"), {
       code: "EPERM",
     });
-  // Windows' Node runtime is node.exe at the top of its folder.
-  const windowsNode = (home: string) =>
-    fixtureNode(
-      path.join(
-        home,
-        "desktop",
-        "node",
-        `v${NODE_RUNTIME_VERSION}`,
-        "node.exe",
-      ),
-    );
 
   it("waits out files held right after unpacking the source", async () => {
     const archive = sourceArchive(tempDirectory());
     const file = path.join(tempDirectory(), "linger.tar.gz");
     writeFileSync(file, archive.bytes);
     const moves: string[] = [];
-    const f = fixture(
-      {
-        platform: "win32",
-        checkPrivateLocation: async () => {},
-        sourceArchive: { file, sha256: archive.sha256 },
-        rename: async (from, to) => {
-          moves.push(path.basename(to));
-          if (moves.length <= 2) throw locked();
-          await rename(from, to);
-        },
+    const f = fixture({
+      platform: "win32",
+      checkPrivateLocation: async () => {},
+      sourceArchive: { file, sha256: archive.sha256 },
+      rename: async (from, to) => {
+        moves.push(path.basename(to));
+        if (moves.length <= 2) throw locked();
+        await rename(from, to);
       },
-      {},
-      windowsNode,
-    );
+    });
     await f.host.start();
     await f.module.begin();
     const hash = archive.sha256.slice(0, 16);
@@ -8374,21 +9036,17 @@ describe("LocalServerModule on Windows", () => {
     const file = path.join(tempDirectory(), "linger.tar.gz");
     writeFileSync(file, archive.bytes);
     let moves = 0;
-    const f = fixture(
-      {
-        platform: "win32",
-        checkPrivateLocation: async () => {},
-        sourceArchive: { file, sha256: archive.sha256 },
-        rename: async () => {
-          moves++;
-          throw Object.assign(new Error("EXDEV: cross-device link"), {
-            code: "EXDEV",
-          });
-        },
+    const f = fixture({
+      platform: "win32",
+      checkPrivateLocation: async () => {},
+      sourceArchive: { file, sha256: archive.sha256 },
+      rename: async () => {
+        moves++;
+        throw Object.assign(new Error("EXDEV: cross-device link"), {
+          code: "EXDEV",
+        });
       },
-      {},
-      windowsNode,
-    );
+    });
     await f.host.start();
     await expect(f.module.begin()).rejects.toThrow("EXDEV: cross-device link");
     expect(moves).toBe(1);
@@ -8455,6 +9113,93 @@ describe("LocalServerModule owner account", () => {
       OWNER.password,
     );
     await f.host.stop("quit");
+  });
+
+  it("uses passwordless local identity sign-in without reading local-account.json", async () => {
+    const signInLocal = vi.fn(async () => {});
+    const f = fixture({ signInLocal }, enrolled, installed());
+    await f.host.start();
+    await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
+    await f.module.signInWithAccount();
+    expect(signInLocal).toHaveBeenCalledWith(server(ORIGIN));
+    expect(f.signIn).not.toHaveBeenCalled();
+    await f.host.stop("quit");
+  });
+
+  it("falls back to password sign-in when /v0/local/session returns 404", async () => {
+    const signInLocal = vi.fn(async () => {
+      throw new SignInRejectedError(404);
+    });
+    const f = fixture({ signInLocal }, enrolled, installed(OWNER));
+    await f.host.start();
+    await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
+    await f.module.signInWithAccount();
+    expect(signInLocal).toHaveBeenCalledWith(server(ORIGIN));
+    expect(f.signIn).toHaveBeenCalledWith(
+      server(ORIGIN),
+      OWNER.email,
+      OWNER.password,
+    );
+    await f.host.stop("quit");
+  });
+
+  it("reports a local-identity failure message when /v0/local/session returns 401", async () => {
+    const signInLocal = vi.fn(async () => {
+      throw new SignInRejectedError(401);
+    });
+    const f = fixture({ signInLocal }, enrolled, installed(OWNER));
+    await f.host.start();
+    await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
+    await expect(f.module.signInWithAccount()).rejects.toThrow(
+      "Could not verify this computer's session with Linger. Log in with your email and password.",
+    );
+    expect(f.signIn).not.toHaveBeenCalled();
+    await f.host.stop("quit");
+  });
+
+  it("prefers passwordless local identity sign-in during setup and falls back on 404", async () => {
+    const api = installerApi([], {
+      state: "succeeded",
+      origin: ORIGIN,
+      runtime: {
+        setupChoice: "pi",
+        environment: { LINGER_PI_PATH: "/managed/pi" },
+      },
+    });
+    const loginSpy = vi.spyOn(InstallerApi.prototype, "login");
+    try {
+      const signInLocal = vi.fn(async () => {});
+      const f = fixture(
+        (home) => ({ ...withCheckout(home), signInLocal }),
+        {},
+        checkout,
+        api,
+      );
+      await f.host.start();
+      await f.module.begin();
+      expect(signInLocal).toHaveBeenCalledWith(server(ORIGIN));
+      expect(loginSpy).not.toHaveBeenCalled();
+      expect(f.signIn).not.toHaveBeenCalled();
+      await f.host.stop("quit");
+
+      const signInLocal404 = vi.fn(async () => {
+        throw new SignInRejectedError(404);
+      });
+      const fallback = fixture(
+        (home) => ({ ...withCheckout(home), signInLocal: signInLocal404 }),
+        {},
+        checkout,
+        api,
+      );
+      await fallback.host.start();
+      await fallback.module.begin();
+      expect(signInLocal404).toHaveBeenCalledWith(server(ORIGIN));
+      expect(loginSpy).toHaveBeenCalledOnce();
+      expect(fallback.signIn).toHaveBeenCalledOnce();
+      await fallback.host.stop("quit");
+    } finally {
+      loginSpy.mockRestore();
+    }
   });
 
   it("does not offer the account while the services are not running", async () => {
@@ -8619,6 +9364,109 @@ describe("LocalServerModule owner account", () => {
       await expect(failure).rejects.toThrow(message);
       await expect(failure).rejects.not.toThrow(OWNER.password);
       expect(f.signIn).not.toHaveBeenCalled();
+    } finally {
+      await f.host.stop("quit");
+    }
+  });
+
+  it("changes the password on the server, then in the account file, and signs in again", async () => {
+    const fetcher = passwordTeamhub(OWNER.password);
+    const f = fixture(
+      { fetch: fetcher as typeof fetch },
+      enrolled,
+      installed(OWNER),
+    );
+    const info = vi.spyOn(silentLog, "info");
+    const warn = vi.spyOn(silentLog, "warn");
+    await f.host.start();
+    try {
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      await f.module.changePassword("my new password 3");
+      const file = path.join(
+        f.home,
+        "instances",
+        LOCAL_INSTANCE,
+        "local-account.json",
+      );
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+        ...OWNER,
+        password: "my new password 3",
+      });
+      if (process.platform !== "win32")
+        expect(statSync(file).mode & 0o777).toBe(0o600);
+      expect(f.signIn).toHaveBeenLastCalledWith(
+        server(ORIGIN),
+        OWNER.email,
+        "my new password 3",
+      );
+      expect(info).toHaveBeenCalledWith("local_server.password_changed");
+      const logged = JSON.stringify([info.mock.calls, warn.mock.calls]);
+      expect(logged).not.toContain(OWNER.password);
+      expect(logged).not.toContain("my new password 3");
+    } finally {
+      info.mockRestore();
+      warn.mockRestore();
+      await f.host.stop("quit");
+    }
+  });
+
+  it("leaves the account file alone when the server refuses the change", async () => {
+    const fetcher = passwordTeamhub(OWNER.password, () =>
+      Response.json(
+        { error: { code: "INVALID_CURRENT_PASSWORD" } },
+        { status: 400 },
+      ),
+    );
+    const f = fixture(
+      { fetch: fetcher as typeof fetch },
+      enrolled,
+      installed(OWNER),
+    );
+    const warn = vi.spyOn(silentLog, "warn");
+    await f.host.start();
+    try {
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      await expect(
+        f.module.changePassword("my new password 3"),
+      ).rejects.toThrow(
+        "The saved password no longer works. Log in with your email and password.",
+      );
+      expect((await f.module.account()).password).toBe(OWNER.password);
+      expect(f.signIn).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith("local_server.password_change_failed", {
+        status: 400,
+      });
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain(OWNER.password);
+      expect(logged).not.toContain("my new password 3");
+    } finally {
+      warn.mockRestore();
+      await f.host.stop("quit");
+    }
+  });
+
+  it("changes nothing while the services are not running", async () => {
+    const fetcher = passwordTeamhub(OWNER.password);
+    const f = fixture({ fetch: fetcher as typeof fetch }, enrolled, (home) => {
+      installed(OWNER)(home);
+      writeFileSync(path.join(home, "resume-fails"), "");
+    });
+    await f.host.start();
+    try {
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("failed"),
+      );
+      await expect(
+        f.module.changePassword("my new password 3"),
+      ).rejects.toThrow(
+        "This window is not showing the Linger on this computer.",
+      );
+      expect(sentPassword(fetcher, OWNER.password)).toBe(false);
+      expect(sentPassword(fetcher, "my new password 3")).toBe(false);
     } finally {
       await f.host.stop("quit");
     }
@@ -8906,9 +9754,10 @@ describe("InstallerApi polling", () => {
         new AbortController().signal,
         () => {},
       ),
-    ).rejects.toThrow(
-      "Couldn't read the installation progress. Try again to reconnect to the running installation.",
-    );
+    ).rejects.toMatchObject({
+      message: "Couldn't reconnect to the installation.",
+      code: "installer_unreachable",
+    });
     expect(fake.created).toHaveLength(1);
   });
 
@@ -8982,7 +9831,7 @@ describe("pollDelayMs", () => {
   });
 });
 
-describe("LocalServerModule background pre-staging, Bifrost pre-fetch, and early prewarm", () => {
+describe("LocalServerModule background pre-staging and early prewarm", () => {
   const readPrefetchEvents = (root: string) => {
     const file = path.join(root, "prefetch-events.jsonl");
     if (!existsSync(file)) return [];
@@ -9213,7 +10062,7 @@ describe("LocalServerModule background pre-staging, Bifrost pre-fetch, and early
     }
   });
 
-  it("aborts in-flight pre-staging and Bifrost pre-fetch on cancelPrestage() and chooseLocation() without leaving .partial directories", async () => {
+  it("aborts in-flight pre-staging on cancelPrestage() without leaving .partial directories", async () => {
     const info = vi.spyOn(silentLog, "info");
     // 1. Abort in-flight pre-stage via cancelPrestage() while rename is paused,
     //    verifying .partial is cleaned up and final directory is not published.
@@ -9264,29 +10113,15 @@ describe("LocalServerModule background pre-staging, Bifrost pre-fetch, and early
       {},
       bus,
     );
-    writeFileSync(path.join(f.root, "prefetch-track"), "");
-    writeFileSync(path.join(f.root, "prefetch-hang"), "");
     await host.start();
     try {
       blocked.inspect();
       await renameReady;
-      // Wait for inspect to finish and spawn the hanging Bifrost pre-fetch.
-      await waitForInstaller(() =>
-        expect(
-          readPrefetchEvents(f.root).some((e) => e.event === "started"),
-        ).toBe(true),
-      );
       blocked.cancelPrestage();
       releaseRename();
       await waitForInstaller(() =>
         expect(info).toHaveBeenCalledWith(
           "local_server.prestage",
-          expect.objectContaining({ status: "aborted" }),
-        ),
-      );
-      await waitForInstaller(() =>
-        expect(info).toHaveBeenCalledWith(
-          "local_server.bifrost_prefetch",
           expect.objectContaining({ status: "aborted" }),
         ),
       );
@@ -9306,60 +10141,21 @@ describe("LocalServerModule background pre-staging, Bifrost pre-fetch, and early
       await host.stop("quit");
     }
 
-    // 2. Switching location via chooseLocation() also cancels Bifrost pre-fetch
-    //    for the old home and leaves the new candidate untouched.
-    const f2 = fixture(withCheckout, {}, checkout);
-    writeFileSync(path.join(f2.root, "prefetch-track"), "");
-    writeFileSync(path.join(f2.root, "prefetch-hang"), "");
-    const picked = path.join(f2.root, "other-home");
-    await f2.host.start();
-    try {
-      f2.module.inspect();
-      await waitForInstaller(() =>
-        expect(
-          readPrefetchEvents(f2.root).some((e) => e.event === "started"),
-        ).toBe(true),
-      );
-      await f2.module.chooseLocation(picked);
-      await waitForInstaller(() =>
-        expect(
-          readPrefetchEvents(f2.root).some(
-            (e) => e.event === "sigterm" || e.event === "stdin_end",
-          ),
-        ).toBe(true),
-      );
-      expect(existsSync(picked)).toBe(false);
-    } finally {
-      info.mockRestore();
-      await f2.host.stop("quit");
-    }
+    info.mockRestore();
   });
 
-  it("fires Bifrost pre-fetch on inspect(), checkByok(), and listByokModels() without blocking, and hands off cleanly before installer_job across platforms", async () => {
-    const info = vi.spyOn(silentLog, "info");
-    // 1. checkByok() and listByokModels() fire pre-fetch without blocking even
-    //    when --prefetch-bifrost hangs, and begin() stops and awaits its exit
-    //    BEFORE starting installer_job so localmodels' archive lock is released.
-    let sawExitedBeforeJobCreate = false;
-    const byokApi = installerApi();
-    const origHandle = byokApi.handle;
-    let fByokRoot = "";
-    byokApi.handle = async (url, init) => {
-      if (url.pathname === "/api/jobs" && init?.method === "POST") {
-        sawExitedBeforeJobCreate = readPrefetchEvents(fByokRoot).some(
-          (e) => e.event === "sigterm" || e.event === "stdin_end",
-        );
-      }
-      return origHandle(url, init);
-    };
-    const fByok = fixture(withCheckout, {}, checkout, byokApi);
-    fByokRoot = fByok.root;
-    writeFileSync(path.join(fByok.root, "prefetch-track"), "");
-    writeFileSync(path.join(fByok.root, "prefetch-hang"), "");
-    writeFileSync(path.join(fByok.root, "prefetch-exit-delay"), "");
-    await fByok.host.start();
+  it("never pre-fetches the model gateway on inspect(), checkByok() or listByokModels(); installs fetch it only when used", async () => {
+    const f = fixture(withCheckout, {}, checkout);
+    writeFileSync(path.join(f.root, "prefetch-track"), "");
+    await f.host.start();
     try {
-      await fByok.module.checkByok({
+      f.module.inspect();
+      await waitForInstaller(() =>
+        expect(f.module.status().localModels?.state).not.toMatch(
+          /^(checking|unchecked)$/,
+        ),
+      );
+      await f.module.checkByok({
         runtime: "codex",
         baseUrl: "https://byok.example",
         path: "/v1",
@@ -9368,125 +10164,18 @@ describe("LocalServerModule background pre-staging, Bifrost pre-fetch, and early
         modelId: "m",
         protocol: "openai-responses",
       });
-      expect(fByok.module.status().byokCheck?.state).toBe("ready");
-      await fByok.module.listByokModels({
+      expect(f.module.status().byokCheck?.state).toBe("ready");
+      await f.module.listByokModels({
         baseUrl: "https://byok.example",
         path: "/v1",
         endpoint: "/responses",
         protocol: "openai-responses",
       });
-      expect(fByok.module.status().byokModels?.state).toBe("ready");
-      await waitForInstaller(() =>
-        expect(
-          readPrefetchEvents(fByok.root).filter((e) => e.event === "started"),
-        ).toHaveLength(1),
-      );
-      expect(readPrefetchEvents(fByok.root)[0]?.args).toContain(
-        "--abort-on-stdin-close",
-      );
-
-      await fByok.module.begin({
-        runtime: "codex",
-        byok: {
-          runtime: "codex",
-          baseUrl: "https://byok.example",
-          path: "/v1",
-          endpoint: "/responses",
-          apiKey: "k",
-          modelId: "m",
-          protocol: "openai-responses",
-        },
-      });
-      expect(sawExitedBeforeJobCreate).toBe(true);
+      expect(f.module.status().byokModels?.state).toBe("ready");
+      await f.module.begin({ runtime: "claude" });
+      expect(readPrefetchEvents(f.root)).toEqual([]);
     } finally {
-      await fByok.host.stop("quit");
-    }
-
-    // 2. Pure subscription install (claude/codex) aborts in-flight Bifrost pre-fetch.
-    const fSub = fixture(withCheckout, {}, checkout);
-    writeFileSync(path.join(fSub.root, "prefetch-track"), "");
-    writeFileSync(path.join(fSub.root, "prefetch-hang"), "");
-    await fSub.host.start();
-    try {
-      fSub.module.inspect();
-      await waitForInstaller(() =>
-        expect(
-          readPrefetchEvents(fSub.root).some((e) => e.event === "started"),
-        ).toBe(true),
-      );
-      await fSub.module.begin({ runtime: "claude" });
-      await waitForInstaller(() =>
-        expect(
-          readPrefetchEvents(fSub.root).some(
-            (e) => e.event === "sigterm" || e.event === "stdin_end",
-          ),
-        ).toBe(true),
-      );
-    } finally {
-      await fSub.host.stop("quit");
-    }
-
-    // 3. On Windows (no SIGTERM sent), closing stdin cleanly terminates the
-    //    pre-fetch child via --abort-on-stdin-close before installer_job starts.
-    let winExitedBeforeJobCreate = false;
-    const winApi = installerApi();
-    const origWinHandle = winApi.handle;
-    let fWinRoot = "";
-    winApi.handle = async (url, init) => {
-      if (url.pathname === "/api/jobs" && init?.method === "POST") {
-        winExitedBeforeJobCreate = readPrefetchEvents(fWinRoot).some(
-          (e) => e.event === "stdin_end",
-        );
-      }
-      return origWinHandle(url, init);
-    };
-    const fWin = fixture(
-      (home) => ({
-        ...withCheckout(home),
-        platform: "win32",
-        arch: "x64",
-        checkPrivateLocation: async () => {},
-      }),
-      {},
-      (home) => {
-        checkout(home);
-        writeFileSync(
-          path.join(path.dirname(home), "installer", "distribution.json"),
-          JSON.stringify({
-            platform: "win32",
-            arch: "x64",
-            nativeSources: [{ target: "win32-x64" }],
-          }),
-        );
-        const nodeDir = path.join(
-          home,
-          "desktop",
-          "node",
-          `v${NODE_RUNTIME_VERSION}`,
-        );
-        fixtureNode(path.join(nodeDir, "node.exe"));
-      },
-      winApi,
-    );
-    fWinRoot = fWin.root;
-    writeFileSync(path.join(fWin.root, "prefetch-track"), "");
-    writeFileSync(path.join(fWin.root, "prefetch-hang"), "");
-    await fWin.host.start();
-    try {
-      fWin.module.inspect();
-      await waitForInstaller(() =>
-        expect(
-          readPrefetchEvents(fWin.root).some((e) => e.event === "started"),
-        ).toBe(true),
-      );
-      await fWin.module.begin({ runtime: "local" });
-      expect(winExitedBeforeJobCreate).toBe(true);
-      expect(
-        readPrefetchEvents(fWin.root).some((e) => e.event === "sigterm"),
-      ).toBe(false);
-    } finally {
-      info.mockRestore();
-      await fWin.host.stop("quit");
+      await f.host.stop("quit");
     }
   });
 
@@ -9808,88 +10497,514 @@ describe("LocalServerModule background pre-staging, Bifrost pre-fetch, and early
       await f.host.stop("quit");
     }
   });
+});
 
-  it("suppresses late Bifrost pre-fetch when setup closes during inspect() and cleans up BYOK pre-fetch started during sign-in", async () => {
-    // (a) Closing setup via cancelPrestage() while inspect() is in flight
-    //     prevents inspect()'s completion from spawning --prefetch-bifrost.
-    const fLate = fixture(withCheckout, {}, (home) => {
-      checkout(home);
-      writeFileSync(path.join(home, "tool-download"), "");
-    });
-    writeFileSync(path.join(fLate.root, "prefetch-track"), "");
-    await fLate.host.start();
-    try {
-      fLate.module.inspect();
-      await waitForInstaller(() =>
-        expect(fLate.module.status().localModels).toEqual({
-          state: "checking",
-          download: { completed: 5, total: 10 },
-        }),
-      );
-      // Setup closes while inspect() is still running.
-      fLate.module.cancelPrestage();
-      writeFileSync(path.join(fLate.home, "tool-ready"), "");
-      await waitForInstaller(() =>
-        expect(fLate.module.status().localModels.state).toBe("checked"),
-      );
-      await delay(80);
-      expect(readPrefetchEvents(fLate.root)).toEqual([]);
-    } finally {
-      writeFileSync(path.join(fLate.home, "tool-ready"), "");
-      await fLate.host.stop("quit");
-    }
+// The installer's headless setup commands, answered from `answers` by their
+// first argument; each call is kept.
+const setupCommands = (
+  answers: Record<string, Record<string, unknown>[]> = {},
+  onCall: (args: readonly string[]) => void = () => undefined,
+) => {
+  const calls: { args: string[] }[] = [];
+  const run: SetupCommandRunner = async (args, options) => {
+    calls.push({ args: [...args] });
+    onCall(args);
+    for (const line of answers[args[0]!] ?? []) options.onLine(line);
+    return {
+      write: () => undefined,
+      stop: () => undefined,
+      done: Promise.resolve(0),
+    };
+  };
+  return { run, calls };
+};
 
-    // (b) Testing BYOK during #awaitSignIn starts --prefetch-bifrost; finishing
-    //     subscription sign-in stops and cleans it up before ready.
-    const signInApi = installerApi([], {
-      state: "waiting_user",
-      errorCode: "RUNTIME_AUTH_REQUIRED",
-      origin: "http://localhost:3000",
+const SIGNED_IN_BOTH = {
+  "--runtime-status": [
+    {
+      runtimes: [
+        { runtime: "codex", installed: true, signedIn: true },
+        { runtime: "claude", installed: true, signedIn: true },
+        { runtime: "pi", installed: false, signedIn: false },
+      ],
+    },
+  ],
+};
+
+describe("LocalServerModule setup sources", () => {
+  it("installs a subscription with Codex by default and links Claude Code", async () => {
+    const commands = setupCommands(SIGNED_IN_BOTH);
+    const api = installerApi([], {
+      state: "succeeded",
       setupChoice: "codex",
+      origin: "http://localhost:3000",
     });
-    signInApi.runtime.login = { state: "idle" };
-    const fSignIn = fixture(
-      (home) => ({
-        ...withCheckout(home),
-        signInPollMs: 20,
-      }),
+    api.runtime.setupChoice = "codex";
+    api.runtime.environment = { LINGER_CODEX_PATH: "/opt/codex/codex" };
+    const f = fixture(
+      (home) => ({ ...withCheckout(home), setupCommand: commands.run }),
       {},
       checkout,
-      signInApi,
+      api,
     );
-    writeFileSync(path.join(fSignIn.root, "prefetch-track"), "");
-    writeFileSync(path.join(fSignIn.root, "prefetch-hang"), "");
-    await fSignIn.host.start();
+    await f.host.start();
+    expect(f.module.status().runtimes).toBeUndefined();
+    await f.module.setupRuntimes().check();
+    expect(f.module.status().runtimes?.map((row) => row.signedIn)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    await f.module.beginSetup({ runtime: "subscription" });
+    expect(f.api.created).toEqual([
+      {
+        instance: LOCAL_INSTANCE,
+        setupChoice: "codex",
+        linkedRuntimes: ["claude"],
+      },
+    ]);
+    // The installer creates the owner with its generated sign-in, as
+    // Quick Install does.
+    expect(
+      commands.calls.map((call) => call.args[0]).filter(Boolean),
+    ).not.toContain("--owner-account");
+    expect(f.module.status().phase).toBe("ready");
+    expect(f.host.ctx.config.get().preferredRuntime).toBe("codex");
+    await f.host.stop("quit");
+  });
+
+  it("refuses a subscription with nothing signed in", async () => {
+    const commands = setupCommands({
+      "--runtime-status": [
+        {
+          runtimes: [
+            { runtime: "codex", installed: false, signedIn: false },
+            { runtime: "claude", installed: true, signedIn: false },
+            { runtime: "pi", installed: true, signedIn: false },
+          ],
+        },
+      ],
+    });
+    const f = fixture(
+      (home) => ({ ...withCheckout(home), setupCommand: commands.run }),
+      {},
+      checkout,
+    );
+    await f.host.start();
+    await f.module.setupRuntimes().check();
+    await expect(
+      f.module.beginSetup({ runtime: "subscription" }),
+    ).rejects.toThrow("Sign in to Claude Code or Codex first.");
+    expect(f.api.created).toEqual([]);
+    await f.host.stop("quit");
+  });
+
+  it("installs BYOK on Pi without downloading a local model", async () => {
+    const commands = setupCommands({
+      "--download-local-model": [{ outcome: { state: "done" } }],
+    });
+    const f = fixture(
+      (home) => ({ ...withCheckout(home), setupCommand: commands.run }),
+      {},
+      (home) => {
+        checkout(home);
+        writeFileSync(path.join(home, "library-model"), "qwen3-8b:Q4_K_M");
+      },
+    );
+    await f.host.start();
+    f.module.inspect();
+    await waitForInstaller(() =>
+      expect(f.module.status().localModels).toMatchObject({
+        state: "checked",
+        model: { name: "qwen3-8b", library: "qwen3-8b:Q4_K_M" },
+      }),
+    );
+    const byok = {
+      baseUrl: "https://byok.example",
+      path: "/v1",
+      endpoint: "/chat/completions",
+      protocol: "openai-chat" as const,
+      modelId: "m",
+      runtime: "pi" as const,
+    };
+    await f.module.beginSetup({ runtime: "pi", byok });
+    expect(
+      commands.calls.filter(
+        (call) => call.args[0] === "--download-local-model",
+      ),
+    ).toEqual([]);
+    expect(f.module.status().backgroundModel).toBeUndefined();
+    expect(f.api.created).toEqual([
+      expect.objectContaining({ setupChoice: "pi", byok }),
+    ]);
+    expect(f.api.created[0]).not.toHaveProperty("localModel");
+    await f.host.stop("quit");
+  });
+
+  const PICKER_MODELS = [
+    {
+      library: "inkling-2-mini:UD-Q4_K_M",
+      name: "Inkling 2 Mini",
+      publisher: "Thinking Machines",
+      quant: "UD-Q4_K_M",
+      family: "other",
+      featured: true,
+      sourceOrg: "thinkingmachines",
+      quality: 54,
+      decodeTokS: 63.2,
+      downloadBytes: 17252349088,
+      memoryBytes: 26164568756,
+      fits: true,
+      recommended: true,
+      role: "smartest",
+    },
+    {
+      library: "inkling-2-mini-iq3xxs:UD-IQ3_XXS",
+      name: "Inkling 2 Mini",
+      quant: "UD-IQ3_XXS",
+      downloadBytes: 12305115264,
+      memoryBytes: 24005334676,
+      fits: true,
+      role: "fastest",
+    },
+    {
+      library: "qwen3.8-flash-next-iq2xs:GSQ-RCO-IQ2_XS",
+      name: "Qwen3.8 Flash Next",
+      quant: "GSQ-RCO-IQ2_XS",
+      family: "qwen",
+      downloadBytes: 68933635968,
+      memoryBytes: 73749164887,
+      fits: false,
+      tooLarge: true,
+      needsMemoryBytes: 69513662903,
+    },
+    // Malformed rows never reach the page.
+    {
+      library: "../escape:x",
+      name: "Bad",
+      quant: "x",
+      downloadBytes: 1,
+      memoryBytes: 1,
+      fits: true,
+    },
+    { library: "ok:Q4", name: "No sizes", quant: "Q4", fits: true },
+  ];
+  const withPicker = (home: string) => {
+    checkout(home);
+    writeFileSync(path.join(home, "library-model"), "inkling-2-mini:UD-Q4_K_M");
+    writeFileSync(
+      path.join(home, "library-models"),
+      JSON.stringify(PICKER_MODELS),
+    );
+  };
+
+  it("keeps a model's publisher organization only when it is a plain slug", () => {
+    const row = {
+      library: "ling-lite:Q4_K_M",
+      name: "Ling Lite",
+      quant: "Q4_K_M",
+      downloadBytes: 1,
+      memoryBytes: 1,
+      fits: true,
+    };
+    expect(
+      setupModelOptions([
+        { ...row, sourceOrg: "inclusionai" },
+        { ...row, sourceOrg: "../model-logo" },
+        { ...row, sourceOrg: "Inclusion AI" },
+        { ...row, sourceOrg: 7 },
+      ]).map((option) => option.sourceOrg),
+    ).toEqual(["inclusionai", undefined, undefined, undefined]);
+  });
+
+  it("lists the kit's models, prices a pick and installs exactly that model", async () => {
+    // A 1 MiB model keeps the install's free-space check off the host disk.
+    const commands = setupCommands({
+      "--check-local-model": [
+        {
+          library: "inkling-2-mini-iq3xxs:UD-IQ3_XXS",
+          fits: true,
+          memoryBytes: 24e9,
+          downloadBytes: 12.3e9,
+          diskBytes: 1024 ** 2,
+          diskFreeBytes: 400e9,
+        },
+      ],
+    });
+    const api = installerApi([], {
+      state: "succeeded",
+      setupChoice: "local-models",
+      origin: "http://localhost:3000",
+    });
+    api.runtime.setupChoice = "local-models";
+    const f = fixture(
+      (home) => ({ ...withCheckout(home), setupCommand: commands.run }),
+      {},
+      withPicker,
+      api,
+    );
+    await f.host.start();
+    f.module.inspect();
+    await waitForInstaller(() =>
+      expect(f.module.status().localModels).toMatchObject({
+        state: "checked",
+        totalMemoryBytes: 68719476736,
+        availableMemoryBytes: 41231686041,
+      }),
+    );
+    const check = f.module.status().localModels;
+    const listed = check.state === "checked" ? check.models : undefined;
+    expect(listed).toEqual(PICKER_MODELS.slice(0, 3));
+    await f.module.checkModel("inkling-2-mini-iq3xxs:UD-IQ3_XXS");
+    expect(commands.calls).toContainEqual({
+      args: ["--check-local-model", "inkling-2-mini-iq3xxs:UD-IQ3_XXS"],
+    });
+    expect(f.module.status().modelCheck).toEqual({
+      library: "inkling-2-mini-iq3xxs:UD-IQ3_XXS",
+      state: "checked",
+      fits: true,
+      memoryBytes: 24e9,
+      downloadBytes: 12.3e9,
+      diskBytes: 1024 ** 2,
+      diskFreeBytes: 400e9,
+    });
+    // Only a model the check listed is priced.
+    await expect(f.module.checkModel("other:Q4")).rejects.toThrow(
+      "Pick a model this computer offers.",
+    );
+    await f.module.beginSetup({
+      runtime: "local",
+      localModel: "inkling-2-mini-iq3xxs:UD-IQ3_XXS",
+    });
+    expect(f.api.created).toEqual([
+      expect.objectContaining({
+        setupChoice: "local-models",
+        localModel: "inkling-2-mini-iq3xxs:UD-IQ3_XXS",
+      }),
+    ]);
+    await f.host.stop("quit");
+  });
+
+  it("holds the install when the disk has no room for the picked model", async () => {
+    const commands = setupCommands({
+      "--check-local-model": [
+        {
+          library: "inkling-2-mini-iq3xxs:UD-IQ3_XXS",
+          fits: true,
+          diskBytes: 9e15,
+        },
+      ],
+    });
+    const api = installerApi([], {
+      state: "succeeded",
+      setupChoice: "local-models",
+      origin: "http://localhost:3000",
+    });
+    const f = fixture(
+      (home) => ({ ...withCheckout(home), setupCommand: commands.run }),
+      {},
+      withPicker,
+      api,
+    );
+    await f.host.start();
+    f.module.inspect();
+    await waitForInstaller(() =>
+      expect(f.module.status().localModels).toMatchObject({
+        state: "checked",
+      }),
+    );
+    await f.module.checkModel("inkling-2-mini-iq3xxs:UD-IQ3_XXS");
+    await expect(
+      f.module.beginSetup({
+        runtime: "local",
+        localModel: "inkling-2-mini-iq3xxs:UD-IQ3_XXS",
+      }),
+    ).rejects.toThrow(/Needs \d+ GB free/);
+    expect(f.api.created).toEqual([]);
+    await f.host.stop("quit");
+  });
+
+  it("reports a pick the kit refuses, and keeps an unlisted model out of the install", async () => {
+    const commands = setupCommands({
+      "--check-local-model": [
+        {
+          library: "inkling-2-mini:UD-Q4_K_M",
+          fits: false,
+          code: "MEMORY_INSUFFICIENT",
+        },
+      ],
+    });
+    const api = installerApi([], {
+      state: "succeeded",
+      setupChoice: "local-models",
+      origin: "http://localhost:3000",
+    });
+    api.runtime.setupChoice = "local-models";
+    const f = fixture(
+      (home) => ({ ...withCheckout(home), setupCommand: commands.run }),
+      {},
+      withPicker,
+      api,
+    );
+    await f.host.start();
+    f.module.inspect();
+    await waitForInstaller(() =>
+      expect(f.module.status().localModels).toMatchObject({
+        state: "checked",
+      }),
+    );
+    await f.module.checkModel("inkling-2-mini:UD-Q4_K_M");
+    expect(f.module.status().modelCheck).toEqual({
+      library: "inkling-2-mini:UD-Q4_K_M",
+      state: "checked",
+      fits: false,
+      code: "MEMORY_INSUFFICIENT",
+    });
+    await f.module.beginSetup({ runtime: "local", localModel: "other:Q4" });
+    expect(f.api.created[0]).not.toHaveProperty("localModel");
+    await f.host.stop("quit");
+  });
+
+  it("leaves the local model's install for another source and keeps downloading it", async () => {
+    const commands = setupCommands({
+      "--download-local-model": [
+        { event: "progress", phase: "download", completed: 4, total: 10 },
+      ],
+    });
+    // The local model's job, still downloading.
+    const api = installerApi(
+      [
+        {
+          id: "job",
+          instance: LOCAL_INSTANCE,
+          setupChoice: "local-models",
+          state: "running",
+          stage: "runtime",
+          createdAt: "2026-11-03T00:00:00Z",
+          stages: [],
+        },
+      ],
+      DONE,
+      undefined,
+      Array.from({ length: 10_000 }, () => ({
+        state: "running",
+        stage: "runtime",
+      })),
+    );
+    const f = fixture(
+      (home) => ({ ...withCheckout(home), setupCommand: commands.run }),
+      {},
+      (home) => {
+        checkout(home);
+        writeFileSync(path.join(home, "library-model"), "qwen3-8b:Q4_K_M");
+      },
+      api,
+    );
+    await f.host.start();
+    f.module.inspect();
+    await waitForInstaller(() =>
+      expect(f.module.status().localModels).toMatchObject({ state: "checked" }),
+    );
+    const install = f.module.beginSetup({ runtime: "local" });
+    await waitForInstaller(() =>
+      expect(f.module.status()).toMatchObject({
+        phase: "installing",
+        step: "services",
+        source: "local",
+      }),
+    );
+    await f.module.leaveLocalModel();
+    await install;
+    expect(f.api.canceled).toEqual(["job"]);
+    expect(f.module.status()).toMatchObject({ phase: "idle" });
+    expect(f.module.status().source).toBeUndefined();
+    expect(f.module.status().backgroundModel).toMatchObject({
+      model: "qwen3-8b:Q4_K_M",
+      completed: 4,
+      total: 10,
+    });
+    await f.host.stop("quit");
+  });
+
+  it("stops in-flight runtime commands and rechecks runtimes when chooseLocation changes the home", async () => {
+    let statusCalls = 0;
+    let stoppedLogin = false;
+    let releaseLogin!: (code: number) => void;
+    const run: SetupCommandRunner = async (args, options) => {
+      if (args[0] === "--runtime-status") {
+        statusCalls += 1;
+        const signedInAtDefault = statusCalls === 1;
+        options.onLine({
+          runtimes: [
+            {
+              runtime: "codex",
+              installed: signedInAtDefault,
+              signedIn: signedInAtDefault,
+            },
+            { runtime: "claude", installed: false, signedIn: false },
+            { runtime: "pi", installed: false, signedIn: false },
+          ],
+        });
+        return {
+          write: () => {},
+          stop: () => {},
+          done: Promise.resolve(0),
+        };
+      }
+      if (args[0] === "--runtime-login") {
+        const done = new Promise<number>((resolve) => {
+          releaseLogin = resolve;
+        });
+        return {
+          write: () => {},
+          stop: () => {
+            stoppedLogin = true;
+            releaseLogin(0);
+          },
+          done,
+        };
+      }
+      return { write: () => {}, stop: () => {}, done: Promise.resolve(0) };
+    };
+
+    const f = fixture(
+      (home) => ({ ...withCheckout(home), setupCommand: run }),
+      {},
+      checkout,
+    );
+    const otherHome = path.join(f.root, "other-home");
+    await f.host.start();
     try {
-      const installing = fSignIn.module.begin({ runtime: "codex" });
-      await waitForInstaller(() =>
-        expect(fSignIn.module.status().signIn?.state).toBe("required"),
+      await f.module.setupRuntimes().check();
+      expect(f.module.status().runtimes).toContainEqual(
+        expect.objectContaining({
+          runtime: "codex",
+          installed: true,
+          signedIn: true,
+        }),
       );
-      await fSignIn.module.checkByok({
-        runtime: "codex",
-        baseUrl: "https://byok.example",
-        path: "/v1",
-        endpoint: "/responses",
-        apiKey: "k",
-        modelId: "m",
-        protocol: "openai-responses",
-      });
+      const signing = f.module.setupRuntimes().signIn("claude");
       await waitForInstaller(() =>
-        expect(
-          readPrefetchEvents(fSignIn.root).some((e) => e.event === "started"),
-        ).toBe(true),
-      );
-      // Complete subscription sign-in without switching to BYOK.
-      signInApi.runtime.login = { state: "ready" };
-      await installing;
-      expect(fSignIn.module.status().phase).toBe("ready");
-      expect(
-        readPrefetchEvents(fSignIn.root).some(
-          (e) => e.event === "sigterm" || e.event === "stdin_end",
+        expect(f.module.status().runtimes).toContainEqual(
+          expect.objectContaining({ runtime: "claude", state: "signing_in" }),
         ),
-      ).toBe(true);
+      );
+
+      await f.module.chooseLocation(otherHome);
+      await signing;
+
+      expect(stoppedLogin).toBe(true);
+      await waitForInstaller(() => expect(statusCalls).toBe(2));
+      expect(f.module.status().runtimes).toContainEqual(
+        expect.objectContaining({
+          runtime: "codex",
+          installed: false,
+          signedIn: false,
+          state: "idle",
+        }),
+      );
     } finally {
-      await fSignIn.host.stop("quit");
+      await f.host.stop("quit");
     }
   });
 });

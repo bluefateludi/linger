@@ -92,10 +92,7 @@ function WikiCollectionContent({ collection }: { collection: WikiCollection }) {
   return (
     <div className="workspace-content mx-auto w-full px-4 py-6 md:px-8">
       <WikiBack />
-      <h1 className="mb-2 text-2xl text-foreground">{t(words.label)}</h1>
-      <p className="mb-6 text-sm text-muted-foreground">
-        {t(words.count, { count: all.length })}
-      </p>
+      <h1 className="mb-6 text-2xl text-foreground">{t(words.label)}</h1>
       {/* Same search field as the Connectors catalog. */}
       <label className="relative mb-6 block">
         <Icon
@@ -121,22 +118,32 @@ function WikiCollectionContent({ collection }: { collection: WikiCollection }) {
           {t(m.documentsUnavailable)}
         </p>
       ) : pages.length ? (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        // One full-width row per page: the name and its description on the
+        // left, the date on the right.
+        <div className="flex flex-col gap-0.5">
           {pages.map((entry) => (
             <WikiEntryLink
-              className="wiki-entity-card"
+              className="wiki-entity-card wiki-entity-row"
               documentPath={documentPath}
               entry={entry}
               key={entry.key}
               tenantId={tenantId}
             >
-              <span className="block text-sm font-medium text-foreground">
-                {entryName(entry)}
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-medium text-foreground">
+                  {entryName(entry)}
+                </span>
+                {description(entry) ? (
+                  <span className="mt-0.5 block truncate text-sm text-muted-foreground">
+                    {description(entry)}
+                  </span>
+                ) : null}
               </span>
-              <span className="mt-1 block text-sm text-muted-foreground">
-                {description(entry) ||
-                  (entry.published ? editedLabel(entry.published, t) : "")}
-              </span>
+              {entry.published ? (
+                <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                  {editedLabel(entry.published)}
+                </span>
+              ) : null}
             </WikiEntryLink>
           ))}
         </div>

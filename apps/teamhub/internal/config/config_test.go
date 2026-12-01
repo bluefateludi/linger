@@ -28,6 +28,7 @@ var teamhubEnvironment = []string{
 	"XAI_API_KEY",
 	"TEAMHUB_VOICE_MEDIA",
 	"TEAMHUB_VOICE_TOOLS_BIN",
+	"LINGER_LOCAL_SPEECH",
 	"LIVEKIT_URL",
 	"LIVEKIT_API_URL",
 	"LIVEKIT_API_KEY",
@@ -196,6 +197,34 @@ func TestLoadVoiceMediaSetting(t *testing.T) {
 		t.Setenv("TEAMHUB_VOICE_MEDIA", value)
 		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "TEAMHUB_VOICE_MEDIA") {
 			t.Fatalf("TEAMHUB_VOICE_MEDIA=%q error = %v", value, err)
+		}
+	}
+}
+
+// Local speech is on by default unless the deployment opts out with
+// LINGER_LOCAL_SPEECH=off.
+func TestLoadLocalSpeechSetting(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		set   bool
+		want  bool
+	}{{"", false, true}, {"on", true, true}, {"off", true, false}, {" on ", true, true}, {" off ", true, false}} {
+		clearTeamHubEnvironment(t)
+		t.Setenv("TEAMHUB_DATABASE_URL", "postgres://environment.example/teamhub")
+		if tc.set {
+			t.Setenv("LINGER_LOCAL_SPEECH", tc.value)
+		}
+		cfg, err := Load()
+		if err != nil || cfg.Voice.LocalSpeechEnabled != tc.want {
+			t.Fatalf("LINGER_LOCAL_SPEECH=%q (set %v): enabled=%v err=%v", tc.value, tc.set, cfg.Voice.LocalSpeechEnabled, err)
+		}
+	}
+	for _, value := range []string{"true", "ON", "1"} {
+		clearTeamHubEnvironment(t)
+		t.Setenv("TEAMHUB_DATABASE_URL", "postgres://environment.example/teamhub")
+		t.Setenv("LINGER_LOCAL_SPEECH", value)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "LINGER_LOCAL_SPEECH") {
+			t.Fatalf("LINGER_LOCAL_SPEECH=%q error = %v", value, err)
 		}
 	}
 }
@@ -464,5 +493,36 @@ func TestForTestStartsFromDefaults(t *testing.T) {
 	if cfg.ArtifactStorageRoot == Default().ArtifactStorageRoot || cfg.DocumentPreviewPublicOrigin != "http://localhost:8080" ||
 		cfg.Jobs.PollInterval >= Default().Jobs.PollInterval {
 		t.Fatalf("ForTest root=%q origin=%q poll=%s", cfg.ArtifactStorageRoot, cfg.DocumentPreviewPublicOrigin, cfg.Jobs.PollInterval)
+	}
+}
+
+func TestLocalInstallationSessionLifetimes(t *testing.T) {
+	remote := Default()
+	if remote.IsLocalInstallation() {
+		t.Fatal("remote config reported IsLocalInstallation() == true")
+	}
+	if remote.EffectiveSessionTTL() != DefaultSessionTTL {
+		t.Fatalf("remote EffectiveSessionTTL() = %s, want %s", remote.EffectiveSessionTTL(), DefaultSessionTTL)
+	}
+	if remote.EffectiveSessionMaxLifetime() != SessionMaxLifetime {
+		t.Fatalf("remote EffectiveSessionMaxLifetime() = %s, want %s", remote.EffectiveSessionMaxLifetime(), SessionMaxLifetime)
+	}
+
+	local := Default()
+	local.LocalIdentityKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	if !local.IsLocalInstallation() {
+		t.Fatal("local config reported IsLocalInstallation() == false")
+	}
+	if local.EffectiveSessionTTL() != LocalSessionTTL {
+		t.Fatalf("local EffectiveSessionTTL() = %s, want %s", local.EffectiveSessionTTL(), LocalSessionTTL)
+	}
+	if local.EffectiveSessionMaxLifetime() != LocalSessionMaxLifetime {
+		t.Fatalf("local EffectiveSessionMaxLifetime() = %s, want %s", local.EffectiveSessionMaxLifetime(), LocalSessionMaxLifetime)
+	}
+
+	customLocal := local
+	customLocal.SessionTTL = 15 * time.Minute
+	if customLocal.EffectiveSessionTTL() != 15*time.Minute {
+		t.Fatalf("custom local EffectiveSessionTTL() = %s, want 15m", customLocal.EffectiveSessionTTL())
 	}
 }

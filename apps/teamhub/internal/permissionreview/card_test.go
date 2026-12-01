@@ -27,6 +27,7 @@ func TestTitleNamesTheActionFromTheCallAndHostEvidence(t *testing.T) {
 		{"several files", Action{Surface: "file_edit", Tool: "apply_patch"},
 			Evidence{Patch: "*** Update File: a.go\n*** Delete File: b.go\n*** Add File: c.go"}, "Edit a.go and 2 more files"},
 		{"edit in workspace", Action{Surface: "file_edit", Tool: "Edit", Input: `{"file_path":"/home/agent/work/example-repo/apps/x.py","old_string":"a","new_string":"b"}`}, Evidence{}, "Edit apps/x.py"},
+		{"edit in sibling prefix workspace", Action{Surface: "file_edit", Tool: "Edit", Input: `{"file_path":"/home/agent/work/example-repo-other/apps/x.py","old_string":"a","new_string":"b"}`}, Evidence{}, "Edit /home/agent/work/example-repo-other/apps/x.py"},
 		{"write outside workspace", Action{Surface: "file_edit", Tool: "Write", Input: `{"file_path":"/etc/hosts","content":"x"}`}, Evidence{}, "Write /etc/hosts"},
 		{"page with site", Action{Surface: "browser", Tool: "mcp__browser__browser_click", Input: `{"ref":"e42","element":"Send"}`},
 			Evidence{Browser: gitlab}, `Click "Merge" · GitLab (gitlab.example.com)`},
@@ -50,6 +51,23 @@ func TestTitleNamesTheActionFromTheCallAndHostEvidence(t *testing.T) {
 	}
 	for _, c := range cases {
 		if got := Title(c.action, c.evidence, workspace); got != c.want {
+			t.Errorf("%s: title=%q want %q", c.name, got, c.want)
+		}
+	}
+
+	const winWorkspace = `C:\Users\alice\work\example-repo`
+	winCases := []struct {
+		name   string
+		action Action
+		want   string
+	}{
+		{"windows edit in workspace", Action{Surface: "file_edit", Tool: "Edit", Input: `{"file_path":"C:\\Users\\alice\\work\\example-repo\\apps\\x.py"}`}, "Edit apps/x.py"},
+		{"windows case-folded drive", Action{Surface: "file_edit", Tool: "Edit", Input: `{"file_path":"c:/Users/alice/work/example-repo/apps/x.py"}`}, "Edit apps/x.py"},
+		{"windows sibling prefix", Action{Surface: "file_edit", Tool: "Edit", Input: `{"file_path":"C:\\Users\\alice\\work\\example-repo-2\\apps\\x.py"}`}, `Edit C:\Users\alice\work\example-repo-2\apps\x.py`},
+		{"windows other drive", Action{Surface: "file_edit", Tool: "Write", Input: `{"file_path":"D:\\etc\\hosts"}`}, `Write D:\etc\hosts`},
+	}
+	for _, c := range winCases {
+		if got := Title(c.action, Evidence{}, winWorkspace); got != c.want {
 			t.Errorf("%s: title=%q want %q", c.name, got, c.want)
 		}
 	}
@@ -101,5 +119,79 @@ func TestCardCarriesTheFullCallAndItsEvidence(t *testing.T) {
 	}
 	if desktop := Card(Action{Surface: "computer", Tool: "mcp__computer__click"}, Evidence{}, "", ""); desktop.Kind != "gui" || desktop.Page != nil {
 		t.Fatalf("desktop card=%+v", desktop)
+	}
+}
+
+func TestComputerAppCardCarriesPerAppMetadata(t *testing.T) {
+	t.Parallel()
+	card := ComputerAppCard(
+		Action{Surface: "computer", Tool: "mcp__computer__get_window_state", Input: `{"pid":42}`},
+		Evidence{Desktop: &DesktopEvidence{BundleID: "com.apple.Safari", App: "Safari", WindowTitle: "Docs"}},
+		"/work",
+		"Nova",
+		"computer_1",
+	)
+	if card.Kind != "gui" || card.Title != "Allow Nova to control Safari" || !strings.Contains(card.Rationale, "Window-only capture") {
+		t.Fatalf("card=%+v", card)
+	}
+	if card.ComputerApp == nil || card.ComputerApp.BundleID != "com.apple.Safari" || card.ComputerApp.AppName != "Safari" ||
+		card.ComputerApp.ComputerID != "computer_1" || !card.ComputerApp.CanRemember {
+		t.Fatalf("computer_app=%+v", card.ComputerApp)
+	}
+
+	noComputer := ComputerAppCard(
+		Action{Surface: "computer", Tool: "mcp__computer__click"},
+		Evidence{Desktop: &DesktopEvidence{BundleID: "com.apple.Notes"}},
+		"",
+		"",
+		"",
+	)
+	if noComputer.Title != "Allow this Agent to control com.apple.Notes" || noComputer.ComputerApp == nil || noComputer.ComputerApp.CanRemember {
+		t.Fatalf("no-computer card=%+v", noComputer)
+	}
+}
+
+func TestComputerAppCardBuildsDedicatedIsolatedAntiBotBrowserCopy(t *testing.T) {
+	t.Parallel()
+	card := ComputerAppCard(
+		Action{Surface: "computer", Tool: "mcp__computer__launch_app", Input: `{"agent_browser":true,"urls":["https://www.example.com/"]}`},
+		Evidence{Desktop: &DesktopEvidence{BundleID: IsolatedAntiBotBrowserBundleID, App: "Linger Anti-Bot Browser"}},
+		"/work",
+		"Nova",
+		"computer_1",
+	)
+	wantTitle := "Allow Nova to use Linger Anti-Bot Browser"
+	wantRationale := "To avoid anti-bot blocks without disrupting your current browser or window switching, Nova will open a dedicated clean browser window with no debugging flags. Sign in once and your session stays saved locally."
+	if card.Kind != "gui" || card.Title != wantTitle || card.Rationale != wantRationale {
+		t.Fatalf("isolated browser card=%+v", card)
+	}
+	if card.ComputerApp == nil || card.ComputerApp.BundleID != IsolatedAntiBotBrowserBundleID || card.ComputerApp.AppName != "Linger Anti-Bot Browser" ||
+		card.ComputerApp.ComputerID != "computer_1" || !card.ComputerApp.CanRemember {
+		t.Fatalf("computer_app=%+v", card.ComputerApp)
+	}
+
+	fallback := ComputerAppCard(
+		Action{Surface: "computer", Tool: "mcp__computer__launch_app"},
+		Evidence{Desktop: &DesktopEvidence{BundleID: strings.ToUpper(IsolatedAntiBotBrowserBundleID)}},
+		"",
+		"",
+		"",
+	)
+	if fallback.Title != "Allow this Agent to use Linger Anti-Bot Browser" ||
+		!strings.Contains(fallback.Rationale, "dedicated clean browser window with no debugging flags") ||
+		fallback.ComputerApp == nil || fallback.ComputerApp.AppName != "Linger Anti-Bot Browser" || fallback.ComputerApp.CanRemember {
+		t.Fatalf("fallback isolated browser card=%+v", fallback)
+	}
+
+	longName := strings.Repeat("A", 260)
+	capped := ComputerAppCard(
+		Action{Surface: "computer", Tool: "mcp__computer__click"},
+		Evidence{Desktop: &DesktopEvidence{BundleID: "com.example.long", App: longName}},
+		"",
+		"Nova",
+		"computer_1",
+	)
+	if capped.ComputerApp == nil || len([]rune(capped.ComputerApp.AppName)) != 200 {
+		t.Fatalf("long app_name was not capped to 200 runes: %+v", capped.ComputerApp)
 	}
 }

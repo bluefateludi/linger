@@ -30,7 +30,6 @@ SELECT document.id,document.tenant_id,document.title,document.format,
        access.can_manage,access.can_write,access.can_comment,
        EXISTS(SELECT 1 FROM document_bodies body WHERE body.document_id=document.id),
        access.content_role,access.access_sources,
-       coalesce(document.link_share_status='active',false),
        EXISTS(SELECT 1 FROM document_context_bindings WHERE document_id=document.id
               AND tenant_id=document.tenant_id AND binding_kind='wiki_page' AND status='active'),
        access.actor_id,clock_timestamp()
@@ -55,7 +54,7 @@ func get(ctx context.Context, tx pgx.Tx, accountID, documentID string) (Document
 		&value.Creator.ID, &value.Creator.Kind, &value.Creator.DisplayName,
 		&versionID, &versionNumber, &versionSHA,
 		&manage, &write, &comment, &draftAvailable,
-		&projection.role, &projection.sourcesJSON, &projection.hasActiveLink, &wikiPage,
+		&projection.role, &projection.sourcesJSON, &wikiPage,
 		&value.currentActorID, &value.readAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -101,19 +100,17 @@ func get(ctx context.Context, tx pgx.Tx, accountID, documentID string) (Document
 }
 
 type documentAccessProjection struct {
-	role          string
-	sourcesJSON   []byte
-	hasActiveLink bool
+	role        string
+	sourcesJSON []byte
 }
 
 func resolveAccessV2(ctx context.Context, tx pgx.Tx, accountID, documentID string) (*AccessEnvelopeV2, error) {
 	var projection documentAccessProjection
-	err := tx.QueryRow(ctx, `SELECT access.content_role,access.access_sources,
-        coalesce(document.link_share_status='active',false)
+	err := tx.QueryRow(ctx, `SELECT access.content_role,access.access_sources
         FROM documents document
         CROSS JOIN LATERAL resolve_human_document_access_v2($1,document.id) access
         WHERE document.id=$2`, accountID, documentID).Scan(
-		&projection.role, &projection.sourcesJSON, &projection.hasActiveLink)
+		&projection.role, &projection.sourcesJSON)
 	if err != nil {
 		return nil, err
 	}
@@ -128,9 +125,6 @@ func hydrateAccessV2(projection documentAccessProjection) (*AccessEnvelopeV2, er
 	access := &AccessEnvelopeV2{
 		SchemaVersion: 2, ContentRole: projection.role, LinkScope: "restricted",
 		AuthorizationMode: "human_native", Sources: sources,
-	}
-	if projection.hasActiveLink {
-		access.LinkScope = "anyone_with_link"
 	}
 	if err := validateAccessV2Projection(access); err != nil {
 		return nil, err
@@ -174,34 +168,16 @@ func oneOf(value string, allowed ...string) bool {
 	return false
 }
 
-func recordRecentOpen(ctx context.Context, tx pgx.Tx, documentID string) error {
-	// The authorized read keeps its Repeatable Read snapshot. A competing open
-	// may already have updated this optional recency value in a newer snapshot;
-	// roll back only that write instead of failing the Document read.
-	recentTx, err := tx.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer recentTx.Rollback(ctx)
-	err = upsertRecentOpen(ctx, recentTx, documentID)
-	if isDocumentSerializationFailure(err) {
-		return recentTx.Rollback(ctx)
-	}
-	if err != nil {
-		return err
-	}
-	return recentTx.Commit(ctx)
-}
-
-// upsertRecentOpen records that the Space's Human opened the Document, so every
-// session of the Human lists it under Recent. Read Committed callers can write
-// directly; the savepoint above is only for a Repeatable Read snapshot that
-// may predate another open.
-func upsertRecentOpen(ctx context.Context, tx pgx.Tx, documentID string) error {
-	_, err := tx.Exec(ctx, `
+// upsertRecentOpen records that the Space's Human opened the active Document,
+// so every session of the Human lists it under Recent. Callers execute it
+// under READ COMMITTED and keep the latest timestamp monotonically so
+// concurrent opens never abort each other or move recency backwards.
+func upsertRecentOpen(ctx context.Context, db execer, documentID string) error {
+	_, err := db.Exec(ctx, `
 		INSERT INTO document_recent_opens(tenant_id,document_id,last_opened_at)
-		SELECT tenant_id,id,clock_timestamp() FROM documents WHERE id=$1
-		ON CONFLICT (document_id) DO UPDATE SET last_opened_at=EXCLUDED.last_opened_at
+		SELECT tenant_id,id,clock_timestamp() FROM documents WHERE id=$1 AND status='active'
+		ON CONFLICT (document_id) DO UPDATE
+		SET last_opened_at=GREATEST(document_recent_opens.last_opened_at,EXCLUDED.last_opened_at)
 	`, documentID)
 	return err
 }

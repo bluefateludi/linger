@@ -1,8 +1,8 @@
 import { defineMessages } from "@/i18n/messages";
 
-/** Settings › Profile and Settings › Security, with the dialogs they open. */
+/** Settings › Account, with the dialogs it opens. */
 export const accountSettingsMessages = defineMessages("accountSettings", {
-  // Profile page
+  // Account page
   loadingAccountProfile: "Loading Account profile",
   loadingAccountProfileStatus: "Loading Account profile...",
 
@@ -21,32 +21,12 @@ export const accountSettingsMessages = defineMessages("accountSettings", {
   imageUnreadable: "Your browser could not read this image.",
   imageTooDetailed: "This image is too detailed. Choose a smaller image.",
 
-  // Bio and organization
-  bio: "Bio",
-  bioPlaceholder: "A short description of how you work.",
-  organization: "Organization",
-  organizationPlaceholder: "Your company or organization",
-  handEditedHint: "Fields you edit won't be overwritten.",
-  accountSaved: "Account saved",
-  saving: "Saving...",
-
-  // Insights
-  insights: "Insights",
-  loadingInsights: "Loading insights...",
-  noInsights: "No insights yet.",
-  deleteInsight: "Delete insight",
-  deleteNamedInsight: "Delete {dimension} insight",
-
   // Add profile sources dialog
-  addProfileSources: "Add profile sources",
   addToProfile: "Add to your profile",
   profileSources: "Profile sources",
   accounts: "Accounts",
   files: "Files",
   anotherAI: "Another AI",
-  privacyAccounts: "Only what you choose is used.",
-  privacyAI: "Only updates your Profile.",
-  privacyFiles: "Files stay in your library.",
   pasteSummaryFirst: "Paste an AI summary first.",
   addFileFirst: "Add a file first.",
   copyUnavailable: "Copy is unavailable.",
@@ -77,7 +57,6 @@ export const accountSettingsMessages = defineMessages("accountSettings", {
   unavailable: "Unavailable",
   connectionNeedsAttention: "Needs attention",
   authorizationInProgress: "Authorization in progress",
-  notConnected: "Not connected",
   continueAppAuthorization: "Continue {app} authorization",
   continue: "Continue",
   openApps: "Open Apps",
@@ -152,8 +131,6 @@ export const accountSettingsMessages = defineMessages("accountSettings", {
 
   // API keys
   apiKeys: "API keys",
-  apiKeysDescription:
-    "Shared by everyone on this server. Stored encrypted and never shown again.",
   providerKey: "{provider} key",
   providerKeySaved: "{provider} key saved",
   keySetByServer: "Set by your server",

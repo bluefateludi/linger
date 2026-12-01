@@ -17,6 +17,11 @@ import {
   tenantLocalModelsQueryKey,
 } from "@/features/local-models/local-models-queries";
 import { tenantModelSourceQueryKey } from "@/features/local-models/model-source-queries";
+import {
+  localSpeechQueryKey,
+  tenantLocalSpeechQueryKey,
+  voiceSettingsQueryKey,
+} from "@/features/voice-settings/voice-settings-queries";
 import { teamHubDocumentsQueryKey } from "@/features/teamhub/document-queries";
 import type { TeamHubEventSignal } from "@/features/teamhub/event-transport";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
@@ -103,9 +108,10 @@ async function applyRoomEvent(
           queryKey: tenantRoomsQueryKey(tenantId),
         })
       : undefined,
-    // A message moves the Tenant's Room activity, not Agent availability; the
-    // Runs it wakes announce their own status.
-    event.event_type === "message.created"
+    // A message or Run status change updates the Tenant's Room activity
+    // immediately so the sidebar stays aligned with active Room Runs.
+    event.event_type === "message.created" ||
+    event.event_type === "agent_run.status_changed"
       ? refreshActiveQueries(queryClient, [
           tenantRoomActivityQueryKey(tenantId),
         ])
@@ -161,6 +167,11 @@ async function applyInvalidation(
         refreshAgentStatus(queryClient, tenantId),
       ]);
       return;
+    case "room-run-status":
+      await refreshActiveQueries(queryClient, [
+        tenantRoomActivityQueryKey(tenantId),
+      ]);
+      return;
     case "agents":
     case "computers": {
       const queries: QueryKey[] = [
@@ -168,7 +179,10 @@ async function applyInvalidation(
         tenantLocalModelsQueryKey(tenantId),
       ];
       if (hint.resource === "computers") {
-        queries.push(tenantModelSourceQueryKey(tenantId));
+        queries.push(
+          tenantModelSourceQueryKey(tenantId),
+          tenantLocalSpeechQueryKey(tenantId),
+        );
       }
       await Promise.all([
         refreshAgentStatus(queryClient, tenantId),
@@ -181,6 +195,12 @@ async function applyInvalidation(
     case "local-models":
       await refreshActiveQueries(queryClient, [
         localModelsQueryKey(tenantId, hint.id),
+      ]);
+      return;
+    case "local-speech":
+      await refreshActiveQueries(queryClient, [
+        localSpeechQueryKey(tenantId, hint.id),
+        voiceSettingsQueryKey(tenantId),
       ]);
       return;
     case "another-me":

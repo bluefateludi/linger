@@ -53,10 +53,12 @@ import { checkTeamhubBinaries } from "./teamhub-binaries.js";
 import { sourceRegion } from "@linger/service-kit";
 import { npmRegistryEnvironment } from "./npm-registry.js";
 import {
+  cachedRegion,
   formatRegionResolution,
   readCachedRegion,
   recordRegionFallback,
   resolveRegion,
+  type Region,
   type RegionResolutionInfo,
 } from "./region.js";
 import { prepareNativeDatabase } from "./native-database.js";
@@ -76,6 +78,7 @@ import {
 import {
   ensureLocalAccount,
   localAccountProvisioned,
+  preProvisionLocalAccount,
   validateLocalCredentials,
 } from "./account.js";
 import {
@@ -96,6 +99,7 @@ import {
   writeGpuSharing,
   validateSetupChoice,
   writeSetupChoice,
+  writeLinkedRuntimes,
 } from "./setup-selection.js";
 import {
   hasPendingLibraryModelsToRestore,
@@ -113,7 +117,7 @@ import { connectComputer, stopComputer } from "./computer.js";
 import { prepareLocalEnrollment } from "./local-enrollment.js";
 import { excerptLine, lineRedactor, redact } from "./redaction.js";
 import { runProcess } from "./process.js";
-import { systemProxyEnvironment } from "./service-proxy.js";
+import { DEFAULT_NO_PROXY, systemProxyEnvironment } from "./service-proxy.js";
 import {
   installAppleDeveloperTools,
   needsAppleDeveloperTools,
@@ -968,7 +972,9 @@ async function startupFailure(instance: Instance, ends: Map<string, number>) {
   }
   return undefined;
 }
-const WAIT_HEALTHY_POLL_MS = [100, 200, 300, 500] as const;
+const WAIT_HEALTHY_POLL_MS = [
+  100, 150, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 500,
+] as const;
 
 async function waitHealthy(
   instance: Instance,
@@ -1284,6 +1290,15 @@ async function runNativeSource(
       const restoredSubscription =
         saved?.mode === "subscription" ? saved : undefined;
       await writeSetupChoice(current, choice);
+      // A setup that names its choice also names every runtime linked
+      // beside it; none leaves only the choice.
+      if (options.setupChoice)
+        await writeLinkedRuntimes(
+          current,
+          (options.linkedRuntimes ?? []).filter(
+            (runtime) => runtime !== choice,
+          ),
+        );
       if (options.shareGpu !== undefined)
         await writeGpuSharing(current, options.shareGpu);
       if (options.runtimeModel)
@@ -1295,6 +1310,11 @@ async function runNativeSource(
       const controller = new AbortController();
       const signal = AbortSignal.any([options.signal, controller.signal]);
       const started: NativeService[] = [];
+      let regionProbeController: AbortController | undefined;
+      const abortRegionProbe = () => {
+        regionProbeController?.abort();
+        regionProbeController = undefined;
+      };
       let backgroundVoice: BackgroundVoiceToolsHandle | undefined;
       let backgroundVoiceSettled = false;
       let releaseLiveKitReservation: (() => Promise<void>) | undefined;
@@ -1435,6 +1455,16 @@ async function runNativeSource(
           logLocalModelsDegraded(localModelsDegraded);
         }
       };
+      const lazyManagedRuntimeEnv = () =>
+        managedRuntimeEnvironment(home, current.root);
+      const reuseOptions = options.resume
+        ? { reuseInstalled: true }
+        : {
+            ...(options.reuseInstalledIfCompatible
+              ? { reuseInstalledIfCompatible: true }
+              : {}),
+            resolveEnv: lazyManagedRuntimeEnv,
+          };
       const runtime = (async () => {
         try {
           if (restoredByok) {
@@ -1444,11 +1474,7 @@ async function runNativeSource(
                 home,
                 signal,
                 onEvent: emit,
-                ...(options.resume
-                  ? { reuseInstalled: true }
-                  : {
-                      env: await managedRuntimeEnvironment(home, current.root),
-                    }),
+                ...reuseOptions,
                 onDescriptor: (descriptor) =>
                   options.onRuntimeDescriptors?.([descriptor]),
               },
@@ -1482,7 +1508,7 @@ async function runNativeSource(
                 home,
                 signal,
                 onEvent: emit,
-                env: await managedRuntimeEnvironment(home, current.root),
+                resolveEnv: lazyManagedRuntimeEnv,
               },
             );
           } else if (restoredSubscription) {
@@ -1497,11 +1523,7 @@ async function runNativeSource(
                 home,
                 signal,
                 onEvent: emit,
-                ...(options.resume
-                  ? { reuseInstalled: true }
-                  : {
-                      env: await managedRuntimeEnvironment(home, current.root),
-                    }),
+                ...reuseOptions,
                 onDescriptor: (descriptor) =>
                   options.onRuntimeDescriptors?.([descriptor]),
               },
@@ -1531,6 +1553,9 @@ async function runNativeSource(
                     shareGpu: options.shareGpu,
                     signal,
                     onEvent: emit,
+                    ...(options.localModel
+                      ? { localModel: options.localModel }
+                      : {}),
                     localModelsApproval: options.localModelsApproval,
                     localModelsReplan: options.localModelsReplan,
                   });
@@ -1599,11 +1624,7 @@ async function runNativeSource(
                 home,
                 signal,
                 onEvent: emit,
-                ...(options.resume
-                  ? { reuseInstalled: true }
-                  : {
-                      env: await managedRuntimeEnvironment(home, current.root),
-                    }),
+                ...reuseOptions,
                 onDescriptor: (descriptor) =>
                   options.onRuntimeDescriptors?.([descriptor]),
               },
@@ -1618,9 +1639,7 @@ async function runNativeSource(
               home,
               signal,
               onEvent: emit,
-              ...(options.resume
-                ? { reuseInstalled: true }
-                : { env: await managedRuntimeEnvironment(home, current.root) }),
+              ...reuseOptions,
               onDescriptor: (descriptor) =>
                 options.onRuntimeDescriptors?.([descriptor]),
             });
@@ -1822,21 +1841,40 @@ async function runNativeSource(
           });
         }
         // node-services downloads its voice model packages from the region's
-        // registry first, and nothing it starts probes again.
+        // registry first, and nothing it starts probes again. On a cold offline
+        // install with no cached region, start the probe in the background so
+        // release, database initialization, and migrations never wait on the
+        // network, then finalize the service region right before services start.
         let regionInfo: RegionResolutionInfo | undefined;
-        const region = await resolveRegion(home, {
+        let regionResolved = false;
+        const immediateRegion = await cachedRegion(home, {
           signal,
           onResolved: (info) => {
             regionInfo = info;
           },
         });
-        emit({
-          kind: "log",
-          stage,
-          message: regionInfo
-            ? `${formatRegionResolution(regionInfo)}\n`
-            : `Download region: ${region}.\n`,
-        });
+        let region: Region;
+        if (immediateRegion) {
+          region = immediateRegion;
+          regionResolved = true;
+          emit({
+            kind: "log",
+            stage,
+            message: regionInfo
+              ? `${formatRegionResolution(regionInfo)}\n`
+              : `Download region: ${region}.\n`,
+          });
+        } else {
+          region = "global";
+          regionProbeController = new AbortController();
+          const regionProbeSignal = AbortSignal.any([
+            signal,
+            regionProbeController.signal,
+          ]);
+          void resolveRegion(home, { signal: regionProbeSignal }).catch(
+            () => undefined,
+          );
+        }
         const baseEnv: NodeJS.ProcessEnv = {
           ...process.env,
           ...tools.env,
@@ -1856,7 +1894,7 @@ async function runNativeSource(
                   .filter(Boolean)
                   .join(path.delimiter),
               }
-            : { TEAMHUB_VOICE_MEDIA: "off" }),
+            : { TEAMHUB_VOICE_MEDIA: "off", LINGER_LOCAL_SPEECH: "off" }),
         });
         let env = buildEnv();
         await timed("Protecting the instance data directories", () =>
@@ -1874,6 +1912,7 @@ async function runNativeSource(
             sink?: { write(chunk: string): void };
             stage?: InstallStage;
             retried?: boolean;
+            signal?: AbortSignal;
           } = {},
         ): Promise<void> => {
           const {
@@ -1882,6 +1921,7 @@ async function runNativeSource(
             sink,
             retried = false,
             stage: commandStage = stage,
+            signal: commandSignal = signal,
           } = commandOptions;
           const startedAt = Date.now();
           const ownedSink = sink
@@ -1912,7 +1952,7 @@ async function runNativeSource(
               {
                 cwd: current.source!.repo,
                 env: { ...env, ...extraEnv },
-                signal,
+                signal: commandSignal,
                 timeoutMs: 30 * 60_000,
                 input,
                 capture: false,
@@ -1929,7 +1969,10 @@ async function runNativeSource(
           if (code === 0) return;
           // Prebuilt binaries cover every native module, but when one has to
           // compile after all a Mac needs Apple's tools; install them and retry.
-          if (!retried && (await needsAppleDeveloperTools(tail, { signal }))) {
+          if (
+            !retried &&
+            (await needsAppleDeveloperTools(tail, { signal: commandSignal }))
+          ) {
             const installing = "Installing Apple developer tools…";
             emit({
               kind: "stage",
@@ -1938,7 +1981,7 @@ async function runNativeSource(
               message: installing,
             });
             await installAppleDeveloperTools({
-              signal,
+              signal: commandSignal,
               onWaiting: (seconds) =>
                 emit({
                   kind: "log",
@@ -2087,8 +2130,12 @@ async function runNativeSource(
         // them. Without one their settings stay as they were, so nothing
         // restarts for it.
         const proxyEnv = systemProxyEnvironment(env);
+        const noProxy = proxyEnv.NO_PROXY ?? proxyEnv.no_proxy;
         const proxied = proxyEnv.HTTPS_PROXY
-          ? { proxy: proxyEnv.HTTPS_PROXY }
+          ? {
+              proxy: proxyEnv.HTTPS_PROXY,
+              ...(noProxy && noProxy !== DEFAULT_NO_PROXY ? { noProxy } : {}),
+            }
           : {};
         const nodeServicesSettings = JSON.stringify({ ...shared, ...proxied });
         // TeamHub also restarts for a new identity key; the digest keeps the
@@ -2167,6 +2214,42 @@ async function runNativeSource(
             (await inspectNativeProcess(current.root, "livekit")).running
           )
             await stopNativeProcess(current.root, "livekit");
+        };
+        const finalizeServiceRegion = async () => {
+          if (regionResolved) return;
+          regionResolved = true;
+          signal.throwIfAborted();
+          let lateInfo: RegionResolutionInfo | undefined;
+          const lateRegion = await cachedRegion(home, {
+            signal,
+            onResolved: (info) => {
+              lateInfo = info;
+            },
+          });
+          baseEnv.SIMPLEX_REGION = lateRegion ?? "global";
+          env = buildEnv();
+          emit({
+            kind: "log",
+            stage: "services",
+            message: lateRegion
+              ? lateInfo
+                ? `${formatRegionResolution(lateInfo)}\n`
+                : `Download region: ${lateRegion}.\n`
+              : "Download region: global (probe pending; continuing offline startup).\n",
+          });
+        };
+        const provisionOwner = async (
+          email: string,
+          password: string,
+          ownerOptions: { signal?: AbortSignal; stage?: InstallStage } = {},
+        ) => {
+          if (!secrets.includes(password)) secrets.push(password);
+          await command("owner", {
+            extraEnv: { OWNER_EMAIL: email },
+            input: `${password}\n`,
+            stage: ownerOptions.stage ?? "account",
+            signal: ownerOptions.signal ?? signal,
+          });
         };
         const startAndAwaitServices = async (
           ends: Awaited<ReturnType<typeof logEnds>>,
@@ -2314,24 +2397,37 @@ async function runNativeSource(
           // untracked in `started` so rollback does not stop previously running
           // services. When TeamHub is not running or not changing,
           // node-services is left alone so it can reconnect.
-          const preStopped =
-            (await nativeConfigurationChanged(serviceOptions("teamhub"))) &&
-            (await inspectNativeProcess(current.root, "node-services")).running;
-          const webPreStop =
-            preStopped &&
-            (await nativeConfigurationChanged(serviceOptions("web"))) &&
-            (await inspectNativeProcess(current.root, "web")).running;
+          let preStopped = false;
+          let webPreStop = false;
+          if (await nativeConfigurationChanged(serviceOptions("teamhub"))) {
+            const [nodeServicesState, webState] = await inspectNativeProcesses(
+              current.root,
+              ["node-services", "web"],
+            );
+            preStopped = Boolean(nodeServicesState?.running);
+            webPreStop =
+              preStopped &&
+              Boolean(webState?.running) &&
+              (await nativeConfigurationChanged(serviceOptions("web")));
+          }
           signal.throwIfAborted();
           if (preStopped) {
             if (webPreStop) {
-              const stopped = await Promise.allSettled([
-                stopNativeProcess(current.root, "node-services"),
-                stopNativeProcess(current.root, "web"),
-              ]);
-              const stopFailed = stopped.find(
-                (result) => result.status === "rejected",
-              );
-              if (stopFailed) throw stopFailed.reason;
+              if (process.platform === "win32") {
+                await stopNativeProcesses(current.root, [
+                  "node-services",
+                  "web",
+                ]);
+              } else {
+                const stopped = await Promise.allSettled([
+                  stopNativeProcess(current.root, "node-services"),
+                  stopNativeProcess(current.root, "web"),
+                ]);
+                const stopFailed = stopped.find(
+                  (result) => result.status === "rejected",
+                );
+                if (stopFailed) throw stopFailed.reason;
+              }
             } else {
               await stopNativeProcess(current.root, "node-services");
             }
@@ -2349,6 +2445,7 @@ async function runNativeSource(
             )
               started.push(name);
           }
+          await finalizeServiceRegion();
           // Settle every start before rollback so a supervisor still being
           // spawned is recorded and can be stopped.
           const results = await Promise.allSettled(
@@ -2358,24 +2455,53 @@ async function runNativeSource(
           );
           const failed = results.find((result) => result.status === "rejected");
           if (failed) throw failed.reason;
-          return timed(
-            "Waiting for native collaboration services",
-            () => waitHealthy(current, signal, emit, ends),
-            { stage: "services" },
+          // Pre-provision the local owner directly in PostgreSQL while
+          // collaboration services become healthy so ensureLocalAccount hits
+          // HTTP 200 on its first login check. Launched strictly after every
+          // service spawn settles so `started` is complete, and drained before
+          // returning or rethrowing so no owner process races with rollback or
+          // ensureLocalAccount.
+          const preProvisionController = new AbortController();
+          const preProvisionSignal = AbortSignal.any([
+            signal,
+            preProvisionController.signal,
+          ]);
+          const preProvision = preProvisionLocalAccount(
+            current,
+            preProvisionSignal,
+            {
+              email: options.email,
+              password: options.password,
+              provisionOwner: (email, password) =>
+                provisionOwner(email, password, {
+                  signal: preProvisionSignal,
+                  stage: "services",
+                }),
+            },
           );
+          preProvision.catch(() => undefined);
+          let probed: ServiceReadiness[];
+          try {
+            probed = await timed(
+              "Waiting for native collaboration services",
+              () => waitHealthy(current, signal, emit, ends),
+              { stage: "services" },
+            );
+          } catch (error) {
+            preProvisionController.abort();
+            await preProvision.catch(() => undefined);
+            throw error;
+          }
+          await preProvision.catch(() => undefined);
+          signal.throwIfAborted();
+          return probed;
         };
         const provisionAccount = () =>
           ensureLocalAccount(current, signal, {
             email: options.email,
             password: options.password,
-            provisionOwner: async (email, password) => {
-              secrets.push(password);
-              await command("owner", {
-                extraEnv: { OWNER_EMAIL: email },
-                input: `${password}\n`,
-                stage: "account",
-              });
-            },
+            provisionOwner: (email, password) =>
+              provisionOwner(email, password, { signal, stage: "account" }),
           });
         const overlapWithRuntime =
           !switchingCheckout &&
@@ -2742,6 +2868,7 @@ async function runNativeSource(
         // The side that failed first is the cause; the other one only
         // stopped because of it.
         const runtimeFailedFirst = runtimeAborted;
+        abortRegionProbe();
         abortBackgroundVoice();
         await releaseLiveKitPort();
         controller.abort();
@@ -2789,6 +2916,7 @@ async function runNativeSource(
         }
         throw error;
       } finally {
+        abortRegionProbe();
         abortBackgroundVoice();
         await releaseLiveKitPort();
         controller.abort();
@@ -2816,7 +2944,11 @@ async function runNativeSource(
       emit({
         kind: "log",
         stage,
-        message: `Native source installation ended in ${stage}: ${error.name}: ${error.message}\n`,
+        message: `Native source installation ended in ${stage}: ${error.name}: ${error.message}${
+          error.cause instanceof Error
+            ? ` (caused by ${error.cause.name}: ${error.cause.message})`
+            : ""
+        }\n`,
       });
     emit({ kind: "stage", stage, state: "failed", message: detail });
     return {

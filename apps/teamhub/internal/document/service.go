@@ -23,7 +23,6 @@ var (
 	ErrNotFound               = errors.New("Document not found")
 	ErrIdempotencyConflict    = errors.New("Document idempotency key reused")
 	ErrVersionConflict        = errors.New("Document current Version changed")
-	ErrCollaboratorConflict   = errors.New("Document collaborator source changed")
 	ErrRuntimeUnavailable     = errors.New("Document Runtime unavailable")
 	ErrRuntimeResultInvalid   = errors.New("Document Runtime result is invalid")
 	ErrRecoveryBudgetExceeded = errors.New("Document recovery bundle exceeds its configured limit")
@@ -190,11 +189,13 @@ func NewWithRuntime(pool *pgxpool.Pool, runtime Runtime, objects artifactstore.O
 	return &Service{pool: pool, runtime: runtime, objects: objects, assetOptions: defaultAssetOptions()}
 }
 
+// Get reads one active Document in a consistent read-only snapshot and records
+// its recent open separately under READ COMMITTED.
 func (s *Service) Get(ctx context.Context, accountID, documentID string) (Document, error) {
 	if accountID == "" || documentID == "" {
 		return Document{}, ErrInvalidInput
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return Document{}, err
 	}
@@ -203,13 +204,13 @@ func (s *Service) Get(ctx context.Context, accountID, documentID string) (Docume
 	if err != nil {
 		return Document{}, err
 	}
-	if value.Status == "active" {
-		if err := recordRecentOpen(ctx, tx, value.ID); err != nil {
-			return Document{}, err
-		}
-	}
 	if err := tx.Commit(ctx); err != nil {
 		return Document{}, err
+	}
+	if value.Status == "active" {
+		if err := upsertRecentOpen(ctx, s.pool, value.ID); err != nil {
+			return Document{}, err
+		}
 	}
 	return value, nil
 }
@@ -241,7 +242,7 @@ func (s *Service) List(ctx context.Context, input ListInput) (Page[Document], er
 		if getErr != nil {
 			return Page[Document]{}, getErr
 		}
-		if input.View != ViewShareable || canManageCollaboratorsForAccess(value.AccessV2) {
+		if input.View != ViewShareable || canBindDocumentForAccess(value.AccessV2) {
 			page.Items = append(page.Items, value)
 		}
 	}

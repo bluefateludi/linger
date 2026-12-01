@@ -22,6 +22,7 @@ import {
 import net from "node:net";
 import path from "node:path";
 import os from "node:os";
+import { requestUrlText } from "@linger/service-kit";
 import { afterEach, expect, test, vi } from "vitest";
 import {
   compileFailureExcerpt,
@@ -174,6 +175,25 @@ vi.mock("./native-process.js", () => {
         ) => void;
       } = {},
     ) => {
+      if (process.platform === "win32") {
+        options.signal?.throwIfAborted();
+        const startedAt = Date.now();
+        const settled = await Promise.allSettled(
+          names.map((name) => stopNativeProcess(root, name)),
+        );
+        for (const [index, result] of settled.entries()) {
+          const name = names[index]!;
+          if (result.status === "rejected") {
+            const error: unknown = result.reason;
+            options.onServiceDone?.(name, Date.now() - startedAt, error);
+            throw error instanceof Error
+              ? error
+              : new Error("stopNativeProcess failed", { cause: error });
+          }
+          options.onServiceDone?.(name, Date.now() - startedAt);
+        }
+        return;
+      }
       for (const name of names) {
         options.signal?.throwIfAborted();
         const startedAt = Date.now();
@@ -629,14 +649,19 @@ test("a cold resume of a saved BYOK source reuses the installed runtime and forw
 });
 
 test("a restart of a saved BYOK source without resume prepares the runtime in full", async () => {
+  vi.mocked(managedRuntimeEnvironment).mockClear();
   const { result } = await restartAfter("codex", {
     mode: "byok",
     runtime: "pi",
   });
   expect(result.code).toBe(0);
   const options = vi.mocked(prepareRuntime).mock.calls[0]?.[1];
-  expect(options?.env).toBeDefined();
+  expect(options?.resolveEnv).toEqual(expect.any(Function));
   expect(options).not.toHaveProperty("reuseInstalled");
+  expect(options).not.toHaveProperty("reuseInstalledIfCompatible");
+  expect(vi.mocked(managedRuntimeEnvironment)).not.toHaveBeenCalled();
+  await options?.resolveEnv?.();
+  expect(vi.mocked(managedRuntimeEnvironment)).toHaveBeenCalledTimes(1);
 });
 
 test("choosing a subscription again replaces a saved BYOK source", async () => {
@@ -2768,15 +2793,15 @@ test("native timings count only Runtime work that outlasts PostgreSQL", async ()
 test("overlapped timings count Runtime only for the wait beyond services and account", async () => {
   const f = await fixture();
   let clock = 0;
-  let ownerRan = false;
+  let accountRan = false;
   let timerMoved!: () => void;
   const runtimeEntered = new Promise<void>((resolve) => {
     timerMoved = resolve;
   });
-  // Only the stage timer reads this clock. After the owner command, its next
-  // read is the move to "runtime" once the account branch has settled.
+  // Only the stage timer reads this clock. After the account login check, its
+  // next read is the move to "runtime" once the account branch has settled.
   const now = () => {
-    if (ownerRan) timerMoved();
+    if (accountRan) timerMoved();
     return clock;
   };
   vi.mocked(prepareRuntime).mockImplementation(async () => {
@@ -2787,14 +2812,21 @@ test("overlapped timings count Runtime only for the wait beyond services and acc
   const run = vi.mocked(runProcess).getMockImplementation()!;
   vi.mocked(runProcess).mockImplementation(async (command, args, options) => {
     if (args.includes("migrate")) clock += 2000;
-    if (args.includes("owner")) {
-      clock += 1000;
-      const result = await run(command, args, options);
-      ownerRan = true;
-      return result;
-    }
     return run(command, args, options);
   });
+  const baseFetch = vi.mocked(globalThis.fetch);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if (requestUrlText(url).endsWith("/v0/auth/login")) {
+        clock += 1000;
+        const response = await baseFetch(url, init);
+        accountRan = true;
+        return response;
+      }
+      return baseFetch(url, init);
+    }),
+  );
   // A fresh setup with no services running takes the overlapped path.
   const result = await installNativeSource(
     {
@@ -3103,6 +3135,8 @@ for (const tools of ["absent", "failed"] as const)
       expect(JSON.parse(options.settings!).voice).toBe("off");
     expect(startNativeLiveKit).not.toHaveBeenCalled();
     expect(env("teamhub").TEAMHUB_VOICE_MEDIA).toBe("off");
+    expect(env("teamhub").LINGER_LOCAL_SPEECH).toBe("off");
+    expect(env("node-services").LINGER_LOCAL_SPEECH).toBe("off");
     expect(env("node-services").SONIOX_API_KEY).toBe("soniox-1");
     expect(events).toContain("Voice stays off");
     if (tools === "failed")
@@ -3121,6 +3155,8 @@ test("voice stays off and the install continues when LiveKit UDP port allocation
     expect(JSON.parse(options.settings!).voice).toBe("off");
   expect(startNativeLiveKit).not.toHaveBeenCalled();
   expect(env("teamhub").TEAMHUB_VOICE_MEDIA).toBe("off");
+  expect(env("teamhub").LINGER_LOCAL_SPEECH).toBe("off");
+  expect(env("node-services").LINGER_LOCAL_SPEECH).toBe("off");
   expect(env("teamhub").LIVEKIT_URL).toBeUndefined();
   expect(events).toContain(
     "Voice stays off: LiveKit could not reserve a local port",
@@ -3167,7 +3203,12 @@ test("voice still stays off on LiveKit port exhaustion even when checkout .env d
     expect(JSON.parse(options.settings!).voice).toBe("off");
   expect(startNativeLiveKit).not.toHaveBeenCalled();
   const teamhub = services.find((options) => options.name === "teamhub")!;
+  const nodeServices = services.find(
+    (options) => options.name === "node-services",
+  )!;
   expect(teamhub.env.TEAMHUB_VOICE_MEDIA).toBe("off");
+  expect(teamhub.env.LINGER_LOCAL_SPEECH).toBe("off");
+  expect(nodeServices.env.LINGER_LOCAL_SPEECH).toBe("off");
   expect(events.join("")).toContain(
     "Voice stays off: LiveKit could not reserve a local port",
   );
@@ -5286,9 +5327,9 @@ test("the system proxy reaches only TeamHub and node-services, and restarts them
         HTTPS_PROXY: "http://127.0.0.1:7890",
         NO_PROXY: "localhost,127.0.0.1,::1",
       });
-      expect(JSON.parse(proxied[name]!.settings!).proxy).toBe(
-        "http://127.0.0.1:7890",
-      );
+      const parsedSettings = JSON.parse(proxied[name]!.settings!);
+      expect(parsedSettings.proxy).toBe("http://127.0.0.1:7890");
+      expect(parsedSettings.noProxy).toBeUndefined();
       expect(proxied[name]!.settings).not.toBe(direct[name]!.settings);
     }
     expect(proxied.web!.env.HTTPS_PROXY).toBeUndefined();
@@ -5296,6 +5337,26 @@ test("the system proxy reaches only TeamHub and node-services, and restarts them
     // The installer's own commands (pnpm, migrations) connect as before.
     for (const [, , options] of vi.mocked(runProcess).mock.calls)
       expect(options?.env?.HTTPS_PROXY).toBeUndefined();
+
+    // Custom login-shell NO_PROXY merges with loopback and updates settings so
+    // TeamHub and node-services restart when bypass rules change.
+    vi.stubEnv("LINGER_SYSTEM_NO_PROXY", "corp.example, .internal");
+    const proxiedWithBypass = await install();
+    for (const name of ["teamhub", "node-services"]) {
+      expect(proxiedWithBypass[name]!.env).toMatchObject({
+        HTTPS_PROXY: "http://127.0.0.1:7890",
+        NO_PROXY: "corp.example,.internal,localhost,127.0.0.1,::1",
+      });
+      expect(JSON.parse(proxiedWithBypass[name]!.settings!)).toMatchObject({
+        proxy: "http://127.0.0.1:7890",
+        noProxy: "corp.example,.internal,localhost,127.0.0.1,::1",
+      });
+      expect(proxiedWithBypass[name]!.settings).not.toBe(
+        proxied[name]!.settings,
+      );
+    }
+    expect(proxiedWithBypass.web!.env.HTTPS_PROXY).toBeUndefined();
+    expect(proxiedWithBypass.web!.settings).toBe(direct.web!.settings);
   } finally {
     vi.unstubAllEnvs();
   }
@@ -6390,4 +6451,526 @@ test("captures an early runtimeRecovery rejection without unhandledRejection and
   } finally {
     process.off("unhandledRejection", onUnhandled);
   }
+});
+
+test("cold offline install does not block on npm region probe and aborts pending probe on completion", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  vi.stubEnv("SIMPLEX_REGION", "");
+  try {
+    const f = await fixture();
+    await rm(regionFile(f.home));
+    await bundledRuntime(f.repo);
+    vi.mocked(prepareNativeDependencies).mockResolvedValue({
+      env: {},
+      postgresBin: "/private/postgres/bin",
+      toolchainRoot: "/private/tools",
+      registries: [],
+    });
+    vi.mocked(prepareRuntime).mockResolvedValue({
+      code: 0,
+      state: "ready",
+      message: "ready",
+    });
+    const probeSignals: AbortSignal[] = [];
+    const baseFetch = vi.mocked(globalThis.fetch);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = requestUrlText(input);
+        if (
+          url.includes("registry.npmjs.org") ||
+          url.includes("cdn.npmmirror.com")
+        ) {
+          const probeSignal = init!.signal!;
+          probeSignals.push(probeSignal);
+          return new Promise<Response>((_resolve, reject) => {
+            const abort = () => reject(probeSignal.reason);
+            if (probeSignal.aborted) abort();
+            else probeSignal.addEventListener("abort", abort, { once: true });
+          });
+        }
+        return baseFetch(input, init);
+      }),
+    );
+
+    const events: InstallerEvent[] = [];
+    const outcome = await installNativeSource({
+      ...f,
+      name: "native-cold-region-pending",
+      setupChoice: "pi",
+      externalComputer: true,
+      signal: new AbortController().signal,
+      onEvent: (event) => events.push(event),
+    });
+
+    expect(outcome.code, outcome.message).toBe(0);
+    expect(
+      vi
+        .mocked(startNativeProcess)
+        .mock.calls.map(([options]) => [
+          options.name,
+          options.env.SIMPLEX_REGION,
+        ]),
+    ).toEqual([
+      ["teamhub", "global"],
+      ["node-services", "global"],
+      ["web", "global"],
+    ]);
+    expect(
+      events.some(
+        (event) =>
+          event.kind === "log" &&
+          event.message ===
+            "Download region: global (probe pending; continuing offline startup).\n",
+      ),
+    ).toBe(true);
+    expect(probeSignals.length).toBeGreaterThan(0);
+    expect(probeSignals.every((probeSignal) => probeSignal.aborted)).toBe(true);
+    expect(unhandled).toEqual([]);
+  } finally {
+    vi.unstubAllEnvs();
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("cold offline install picks up a background region probe result before starting services", async () => {
+  vi.stubEnv("SIMPLEX_REGION", "");
+  try {
+    const f = await fixture();
+    await rm(regionFile(f.home));
+    await bundledRuntime(f.repo);
+    vi.mocked(prepareNativeDependencies).mockResolvedValue({
+      env: {},
+      postgresBin: "/private/postgres/bin",
+      toolchainRoot: "/private/tools",
+      registries: [],
+    });
+    vi.mocked(prepareRuntime).mockResolvedValue({
+      code: 0,
+      state: "ready",
+      message: "ready",
+    });
+    const baseFetch = vi.mocked(globalThis.fetch);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = requestUrlText(input);
+        if (url.includes("cdn.npmmirror.com"))
+          return new Response(new Uint8Array(4096));
+        if (url.includes("registry.npmjs.org"))
+          return new Response(new Uint8Array(16));
+        return baseFetch(input, init);
+      }),
+    );
+    const baseDb = vi.mocked(prepareNativeDatabase).getMockImplementation()!;
+    vi.mocked(prepareNativeDatabase).mockImplementationOnce(async (options) => {
+      // Wait for the background probe to finish and write region.json during DB prep.
+      await vi.waitFor(async () => {
+        const record = JSON.parse(
+          await readFile(regionFile(f.home), "utf8"),
+        ) as { region?: string };
+        expect(record.region).toBe("cn");
+      });
+      return baseDb(options);
+    });
+
+    const events: InstallerEvent[] = [];
+    const outcome = await installNativeSource({
+      ...f,
+      name: "native-cold-region-pickup",
+      setupChoice: "pi",
+      externalComputer: true,
+      signal: new AbortController().signal,
+      onEvent: (event) => events.push(event),
+    });
+
+    expect(outcome.code, outcome.message).toBe(0);
+    expect(
+      vi
+        .mocked(startNativeProcess)
+        .mock.calls.map(([options]) => [
+          options.name,
+          options.env.SIMPLEX_REGION,
+        ]),
+    ).toEqual([
+      ["teamhub", "cn"],
+      ["node-services", "cn"],
+      ["web", "cn"],
+    ]);
+    expect(
+      events.some(
+        (event) =>
+          event.kind === "log" &&
+          event.message.startsWith("Download region: cn (probe,"),
+      ),
+    ).toBe(true);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+test("cold offline install picks up region.json written in parallel while the background probe is pending", async () => {
+  vi.stubEnv("SIMPLEX_REGION", "");
+  try {
+    const f = await fixture();
+    await rm(regionFile(f.home));
+    await bundledRuntime(f.repo);
+    vi.mocked(prepareNativeDependencies).mockResolvedValue({
+      env: {},
+      postgresBin: "/private/postgres/bin",
+      toolchainRoot: "/private/tools",
+      registries: [],
+    });
+    vi.mocked(prepareRuntime).mockResolvedValue({
+      code: 0,
+      state: "ready",
+      message: "ready",
+    });
+    const probeSignals: AbortSignal[] = [];
+    const baseFetch = vi.mocked(globalThis.fetch);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = requestUrlText(input);
+        if (
+          url.includes("registry.npmjs.org") ||
+          url.includes("cdn.npmmirror.com")
+        ) {
+          const probeSignal = init!.signal!;
+          probeSignals.push(probeSignal);
+          return new Promise<Response>((_resolve, reject) => {
+            const abort = () => reject(probeSignal.reason);
+            if (probeSignal.aborted) abort();
+            else probeSignal.addEventListener("abort", abort, { once: true });
+          });
+        }
+        return baseFetch(input, init);
+      }),
+    );
+    const baseDb = vi.mocked(prepareNativeDatabase).getMockImplementation()!;
+    vi.mocked(prepareNativeDatabase).mockImplementationOnce(async (options) => {
+      await mkdir(path.dirname(regionFile(f.home)), { recursive: true });
+      await writeFile(
+        regionFile(f.home),
+        JSON.stringify({
+          schema: REGION_SCHEMA,
+          region: "cn",
+          resolved_at: new Date().toISOString(),
+          method: "probe",
+        }),
+      );
+      return baseDb(options);
+    });
+
+    const events: InstallerEvent[] = [];
+    const outcome = await installNativeSource({
+      ...f,
+      name: "native-cold-region-parallel-cache",
+      setupChoice: "pi",
+      externalComputer: true,
+      signal: new AbortController().signal,
+      onEvent: (event) => events.push(event),
+    });
+
+    expect(outcome.code, outcome.message).toBe(0);
+    expect(
+      vi
+        .mocked(startNativeProcess)
+        .mock.calls.map(([options]) => [
+          options.name,
+          options.env.SIMPLEX_REGION,
+        ]),
+    ).toEqual([
+      ["teamhub", "cn"],
+      ["node-services", "cn"],
+      ["web", "cn"],
+    ]);
+    expect(
+      events.some(
+        (event) =>
+          event.kind === "log" &&
+          event.message.startsWith("Download region: cn (cache,"),
+      ),
+    ).toBe(true);
+    expect(probeSignals.length).toBeGreaterThan(0);
+    expect(probeSignals.every((probeSignal) => probeSignal.aborted)).toBe(true);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+test("pre-provisions the local owner concurrently with waitHealthy so ensureLocalAccount logs in once", async () => {
+  const f = await fixture();
+  vi.mocked(prepareRuntime).mockResolvedValue({
+    code: 0,
+    state: "ready",
+    message: "ready",
+  });
+  let ownerPreProvisioned = false;
+  let loginCalls = 0;
+  const events: InstallerEvent[] = [];
+  const eventsBeforeReady: InstallerEvent[] = [];
+  let servicesReady = false;
+  const baseRun = vi.mocked(runProcess).getMockImplementation()!;
+  vi.mocked(runProcess).mockImplementation(async (command, args, options) => {
+    if (args.includes("owner")) {
+      options?.onOutput?.("Created owner account.\n");
+      const result = await baseRun(command, args, options);
+      ownerPreProvisioned = true;
+      return result;
+    }
+    return baseRun(command, args, options);
+  });
+  const baseFetch = vi.mocked(globalThis.fetch);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = requestUrlText(input);
+      // Keep health checks unready until the concurrent owner pre-provision finishes.
+      if (
+        (url.endsWith("/healthz") || url.endsWith("/readyz")) &&
+        !ownerPreProvisioned
+      ) {
+        return new Response(null, { status: 503 });
+      }
+      if (url.endsWith("/v0/auth/login")) loginCalls += 1;
+      return baseFetch(input, init);
+    }),
+  );
+
+  const outcome = await installNativeSource({
+    ...f,
+    name: "native-concurrent-preprovision",
+    setupChoice: "pi",
+    externalComputer: true,
+    signal: new AbortController().signal,
+    onEvent: (event) => {
+      events.push(event);
+      if (
+        event.kind === "log" &&
+        event.message.startsWith("Native collaboration services ready")
+      ) {
+        servicesReady = true;
+      }
+      if (!servicesReady) eventsBeforeReady.push(event);
+    },
+  });
+
+  expect(outcome.code, outcome.message).toBe(0);
+  expect(ownerPreProvisioned).toBe(true);
+  expect(loginCalls).toBe(1);
+  const ownerCalls = vi
+    .mocked(runProcess)
+    .mock.calls.filter(([, args]) => args.includes("owner"));
+  expect(ownerCalls).toHaveLength(1);
+  // Speculative owner logs during waitHealthy stay on stage "services" and
+  // never advance the job to "account" before services are healthy.
+  expect(eventsBeforeReady).toContainEqual({
+    kind: "log",
+    stage: "services",
+    message: "Created owner account.\n",
+  });
+  expect(eventsBeforeReady.some((event) => event.stage === "account")).toBe(
+    false,
+  );
+});
+
+test("fallback owner logs inside ensureLocalAccount keep stage account after speculative pre-provision fails", async () => {
+  const f = await fixture();
+  vi.mocked(prepareRuntime).mockResolvedValue({
+    code: 0,
+    state: "ready",
+    message: "ready",
+  });
+  let ownerAttempts = 0;
+  const baseRun = vi.mocked(runProcess).getMockImplementation()!;
+  vi.mocked(runProcess).mockImplementation(async (command, args, options) => {
+    if (args.includes("owner")) {
+      ownerAttempts += 1;
+      if (ownerAttempts === 1) {
+        options?.onOutput?.("Transient owner failure.\n");
+        return { code: 1, stdout: "", stderr: "" };
+      }
+      options?.onOutput?.("Created owner in fallback.\n");
+    }
+    return baseRun(command, args, options);
+  });
+
+  const events: InstallerEvent[] = [];
+  const outcome = await installNativeSource({
+    ...f,
+    name: "native-fallback-owner-stage",
+    setupChoice: "pi",
+    externalComputer: true,
+    signal: new AbortController().signal,
+    onEvent: (event) => events.push(event),
+  });
+
+  expect(outcome.code, outcome.message).toBe(0);
+  expect(ownerAttempts).toBe(2);
+  expect(events).toContainEqual({
+    kind: "log",
+    stage: "services",
+    message: "Transient owner failure.\n",
+  });
+  expect(events).toContainEqual({
+    kind: "log",
+    stage: "account",
+    message: "Created owner in fallback.\n",
+  });
+});
+
+test("warm resume skips preProvisionLocalAccount owner command when already provisioned", async () => {
+  const f = await fixture();
+  vi.mocked(prepareRuntime).mockResolvedValue({
+    code: 0,
+    state: "ready",
+    message: "ready",
+  });
+  const first = await installNativeSource({
+    ...f,
+    name: "native-warm-skip-preprovision",
+    setupChoice: "pi",
+    externalComputer: true,
+    signal: new AbortController().signal,
+    onEvent: () => {},
+  });
+  expect(first.code, first.message).toBe(0);
+
+  vi.mocked(runProcess).mockClear();
+  f.running.clear();
+  const second = await installNativeSource({
+    ...f,
+    name: "native-warm-skip-preprovision",
+    resume: true,
+    externalComputer: true,
+    signal: new AbortController().signal,
+    onEvent: () => {},
+  });
+  expect(second.code, second.message).toBe(0);
+  const ownerCalls = vi
+    .mocked(runProcess)
+    .mock.calls.filter(([, args]) => args.includes("owner"));
+  expect(ownerCalls).toHaveLength(0);
+});
+
+test("waitHealthy failure aborts and drains in-flight preProvisionLocalAccount before rollback", async () => {
+  const f = await fixture();
+  vi.mocked(prepareRuntime).mockResolvedValue({
+    code: 0,
+    state: "ready",
+    message: "ready",
+  });
+  let resolveOwnerStarted!: () => void;
+  const ownerStarted = new Promise<void>((resolve) => {
+    resolveOwnerStarted = resolve;
+  });
+  let ownerAborted = false;
+  let ownerDrained = false;
+  const baseRun = vi.mocked(runProcess).getMockImplementation()!;
+  vi.mocked(runProcess).mockImplementation(async (command, args, options) => {
+    if (args.includes("owner")) {
+      resolveOwnerStarted();
+      return new Promise((_resolve, reject) => {
+        const onAbort = () => {
+          ownerAborted = true;
+          setTimeout(() => {
+            ownerDrained = true;
+            reject(options?.signal?.reason ?? new Error("aborted"));
+          }, 25);
+        };
+        if (options?.signal?.aborted) onAbort();
+        else
+          options?.signal?.addEventListener("abort", onAbort, { once: true });
+      });
+    }
+    return baseRun(command, args, options);
+  });
+  // Fail waitHealthy once owner pre-provisioning is in flight by reporting
+  // teamhub exited on the confirmation snapshot.
+  vi.mocked(inspectNativeListeners).mockImplementation(
+    async (_root, listeners) => {
+      await ownerStarted;
+      f.running.delete("teamhub");
+      return listeners.map(({ name }) => ({ running: f.running.has(name) }));
+    },
+  );
+  let stoppedBeforeDrain = false;
+  const baseStop = vi.mocked(stopNativeProcess).getMockImplementation()!;
+  vi.mocked(stopNativeProcess).mockImplementation(async (root, name) => {
+    if (!ownerAborted || !ownerDrained) stoppedBeforeDrain = true;
+    await baseStop(root, name);
+  });
+
+  const outcome = await installNativeSource({
+    ...f,
+    name: "native-preprovision-rollback-drain",
+    setupChoice: "pi",
+    externalComputer: true,
+    signal: new AbortController().signal,
+    onEvent: () => {},
+  });
+
+  expect(outcome).toMatchObject({
+    code: 1,
+    state: "failed",
+    details: { stage: "services" },
+  });
+  expect(ownerAborted).toBe(true);
+  expect(ownerDrained).toBe(true);
+  expect(stoppedBeforeDrain).toBe(false);
+  expect(stopNativeProcess).toHaveBeenCalled();
+});
+
+test("cross-version update passes reuseInstalledIfCompatible and lazy resolveEnv without eager managedRuntimeEnvironment", async () => {
+  const f = await fixture();
+  const name = "native-flow-cross-version-reuse";
+  vi.mocked(prepareRuntime).mockResolvedValue({
+    code: 0,
+    state: "ready",
+    message: "ready",
+  });
+  const initial = await installNativeSource({
+    ...f,
+    name,
+    setupChoice: "codex",
+    externalComputer: true,
+    signal: new AbortController().signal,
+    onEvent: () => {},
+  });
+  expect(initial.code).toBe(0);
+
+  const next = path.join(f.home, "next-cross-version-reuse");
+  await cp(f.repo, next, { recursive: true });
+  vi.mocked(managedRuntimeEnvironment).mockClear();
+  vi.mocked(prepareRuntime).mockClear();
+
+  const updated = await installNativeSource({
+    ...f,
+    repo: next,
+    name,
+    externalComputer: true,
+    reuseInstalledIfCompatible: true,
+    degradeLocalModels: true,
+    signal: new AbortController().signal,
+    onEvent: () => {},
+  });
+
+  expect(updated.code).toBe(0);
+  expect(vi.mocked(managedRuntimeEnvironment)).not.toHaveBeenCalled();
+  expect(vi.mocked(prepareRuntime)).toHaveBeenCalledWith(
+    "codex",
+    expect.objectContaining({
+      reuseInstalledIfCompatible: true,
+      resolveEnv: expect.any(Function),
+    }),
+  );
+  expect(vi.mocked(prepareRuntime).mock.calls[0]![1]).not.toHaveProperty("env");
+  expect(vi.mocked(prepareRuntime).mock.calls[0]![1]).not.toHaveProperty(
+    "reuseInstalled",
+  );
 });

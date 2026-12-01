@@ -56,6 +56,7 @@ fi
 		want     []string
 	}{
 		{name: "one transient failure", failures: "1", exitCode: "2", output: "probe unavailable", want: nil},
+		{name: "two transient failures", failures: "2", exitCode: "2", output: "probe unavailable", want: nil},
 		{name: "sustained probe failure", failures: "9", exitCode: "2", output: "probe unavailable", want: []string{"error", "ready"}},
 		{name: "actual logout", failures: "9", exitCode: "1", output: "Not logged in", want: []string{"authentication_required", "ready"}},
 		{name: "sustained probe failure while busy", failures: "9", exitCode: "2", output: "probe unavailable", busy: true, want: nil},
@@ -316,7 +317,7 @@ attempt=0
 if [ -f "$ATTEMPT_FILE" ]; then read attempt < "$ATTEMPT_FILE"; fi
 attempt=$((attempt + 1))
 echo "$attempt" > "$ATTEMPT_FILE"
-if [ "$attempt" -le 2 ]; then exit 2; fi
+if [ "$attempt" -le 3 ]; then exit 2; fi
 read initialize
 echo '{"id":1,"result":{"userAgent":"test"}}'
 read initialized
@@ -327,11 +328,15 @@ echo '{"id":2,"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}
 		t.Fatal(err)
 	}
 	primeTestExecutable(t, codex, "ATTEMPT_FILE="+filepath.Join(root, "prime-attempt"))
-	initial := DiscoveryResult{Diagnostics: []RuntimeDiagnostic{{Type: "codex", Status: "ready", Protocol: "app-server", Version: "0.100.0", ExecutablePath: codex}}}
+	initial := DiscoveryResult{Diagnostics: []RuntimeDiagnostic{{
+		Type: "codex", Status: "ready", Protocol: "app-server", Version: "0.100.0", ExecutablePath: codex,
+		Models: []RuntimeModel{{ID: "gpt-5", Label: "GPT-5", AllowedReasoningEffort: []string{}}},
+	}}}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	fullRefreshes := 0
 	var states []string
+	var modelCounts []int
 	err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
 		Initial: initial, RefreshInterval: 10 * time.Millisecond, FullRefreshEveryTicks: 4,
 		FullRefreshAllowed: func() bool { return false },
@@ -339,6 +344,7 @@ echo '{"id":2,"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}
 		Discover:           func(context.Context, DiscoveryOptions) (DiscoveryResult, error) { fullRefreshes++; return initial, nil },
 		OnChanged: func(result DiscoveryResult) error {
 			states = append(states, result.Diagnostics[0].Status)
+			modelCounts = append(modelCounts, len(result.Diagnostics[0].Models))
 			if result.Diagnostics[0].Status == "ready" {
 				cancel()
 			}
@@ -351,11 +357,14 @@ echo '{"id":2,"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}
 	if !reflect.DeepEqual(states, []string{"error", "ready"}) {
 		t.Fatalf("states=%v", states)
 	}
+	if !reflect.DeepEqual(modelCounts, []int{1, 1}) {
+		t.Fatalf("modelCounts=%v, want [1 1] (cached models kept across error and recovery)", modelCounts)
+	}
 	if fullRefreshes != 0 {
 		t.Fatalf("full refresh during operation: %d", fullRefreshes)
 	}
 	data, err := os.ReadFile(attemptFile)
-	if err != nil || string(data) != "3\n" {
+	if err != nil || string(data) != "4\n" {
 		t.Fatalf("attempts=%q err=%v", data, err)
 	}
 }
@@ -720,7 +729,7 @@ func TestRetainRulesFollowThePublishedStatus(t *testing.T) {
 			if got := busy.Diagnostics[0].Status; got != tc.want {
 				t.Fatalf("inconclusive probe: status %s, want %s", got, tc.want)
 			}
-			transient := retainReadyRuntimesDuringTransientFailures(result(tc.current), result(tc.published), result(failed), map[string]int{})
+			transient := retainReadyRuntimesDuringTransientFailures(result(tc.current), result(tc.published), result(failed), map[string]int{}, false)
 			if got := transient.Diagnostics[0].Status; got != tc.want {
 				t.Fatalf("first transient failure: status %s, want %s", got, tc.want)
 			}
@@ -1319,6 +1328,173 @@ func TestChangedInstallationsRespectsManagedPaths(t *testing.T) {
 	}
 }
 
+func TestChangedInstallationsDetectsFallbackAppearingBehindIncompatibleShim(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses POSIX scripts and symlinks")
+	}
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	shimDir := filepath.Join(root, "shims")
+	fallbackDir := filepath.Join(root, "fallback")
+	for _, dir := range []string{home, fallbackDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeMiseShimPi(t, filepath.Join(shimDir, "pi"), filepath.Join(root, "mise", "bin", "mise"))
+
+	options := DiscoveryOptions{
+		Runtimes:    []string{"pi"},
+		Environment: map[string]string{"PATH": shimDir + string(os.PathListSeparator) + fallbackDir, "HOME": home},
+		Timeout:     5 * time.Second,
+	}
+	initial, err := Discover(t.Context(), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(initial.Diagnostics) != 1 || initial.Diagnostics[0].Status != "incompatible" {
+		t.Fatalf("initial diagnostic = %+v, want incompatible", initial.Diagnostics)
+	}
+	if changed := changedInstallations(t.Context(), initial.Diagnostics, options, nil); len(changed) != 0 {
+		t.Fatalf("changed = %v before fallback candidate exists", changed)
+	}
+
+	writeFakePiScript(t, filepath.Join(fallbackDir, "pi"), "1.5.2")
+	if changed := changedInstallations(t.Context(), initial.Diagnostics, options, nil); !reflect.DeepEqual(changed, []string{"pi"}) {
+		t.Fatalf("changed = %v after fallback pi appears behind shim, want [pi]", changed)
+	}
+}
+
+// A usable selection is watched only through its own executable; changes to
+// candidates behind it never start a rediscovery. Without one, any candidate
+// may become the first usable one.
+func TestRuntimeWatchIgnoresCandidatesBehindTheSelectedOne(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses POSIX scripts and symlinks")
+	}
+	rewrite := func(t *testing.T, target string) {
+		t.Helper()
+		writeFakePiScript(t, target, "1.5.20")
+	}
+	changed := func(t *testing.T, diagnostics []RuntimeDiagnostic, options DiscoveryOptions) []string {
+		t.Helper()
+		return changedInstallations(t.Context(), diagnostics, options, nil)
+	}
+	unchanged := func(t *testing.T, diagnostics []RuntimeDiagnostic, options DiscoveryOptions, after string) {
+		t.Helper()
+		if got := changed(t, diagnostics, options); len(got) != 0 {
+			t.Fatalf("changed = %v after %s", got, after)
+		}
+		if runtimeExecutablesChanged(diagnostics) {
+			t.Fatalf("selected executable reported changed after %s", after)
+		}
+	}
+
+	t.Run("first candidate selected", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		pathDir := filepath.Join(root, "path-bin")
+		pathPi := filepath.Join(pathDir, "pi")
+		writeFakePiScript(t, pathPi, "1.5.2")
+		managedPi := filepath.Join(root, "managed", "pi")
+		bundledPi := filepath.Join(root, "bundled", "pi")
+		writeFakePiScript(t, bundledPi, "1.5.2")
+		options := DiscoveryOptions{
+			Runtimes:     []string{"pi"},
+			ManagedPaths: map[string]string{"pi": managedPi},
+			BundledPaths: map[string]string{"pi": bundledPi},
+			Environment:  map[string]string{"PATH": pathDir, "HOME": home},
+			Timeout:      5 * time.Second,
+		}
+		initial, err := Discover(t.Context(), options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := initial.Diagnostics[0]; d.Status != "ready" || d.EntryPath != pathPi || len(d.candidatePaths) != 2 {
+			t.Fatalf("initial diagnostic = %+v, want ready PATH pi with two candidates", d)
+		}
+		rewrite(t, bundledPi)
+		unchanged(t, initial.Diagnostics, options, "a lower-priority candidate changed")
+		writeFakePiScript(t, managedPi, "1.6.0")
+		unchanged(t, initial.Diagnostics, options, "a lower-priority candidate appeared")
+		if err := os.Remove(pathPi); err != nil {
+			t.Fatal(err)
+		}
+		if !runtimeExecutablesChanged(initial.Diagnostics) {
+			t.Fatal("removing the selected executable was not noticed")
+		}
+	})
+
+	t.Run("fallback behind an incompatible shim selected", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		shimDir := filepath.Join(root, "shims")
+		writeMiseShimPi(t, filepath.Join(shimDir, "pi"), filepath.Join(root, "mise", "bin", "mise"))
+		fallbackDir := filepath.Join(root, "fallback")
+		fallbackPi := filepath.Join(fallbackDir, "pi")
+		writeFakePiScript(t, fallbackPi, "1.5.2")
+		bundledPi := filepath.Join(root, "bundled", "pi")
+		writeFakePiScript(t, bundledPi, "1.5.2")
+		options := DiscoveryOptions{
+			Runtimes:     []string{"pi"},
+			BundledPaths: map[string]string{"pi": bundledPi},
+			Environment:  map[string]string{"PATH": shimDir + string(os.PathListSeparator) + fallbackDir, "HOME": home},
+			Timeout:      5 * time.Second,
+		}
+		initial, err := Discover(t.Context(), options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := initial.Diagnostics[0]; d.Status != "ready" || d.EntryPath != fallbackPi || len(d.candidatePaths) != 3 {
+			t.Fatalf("initial diagnostic = %+v, want ready fallback pi with three candidates", d)
+		}
+		rewrite(t, bundledPi)
+		unchanged(t, initial.Diagnostics, options, "a candidate behind the fallback changed")
+		if err := os.Remove(fallbackPi); err != nil {
+			t.Fatal(err)
+		}
+		if !runtimeExecutablesChanged(initial.Diagnostics) {
+			t.Fatal("removing the selected fallback was not noticed")
+		}
+	})
+
+	t.Run("no usable candidate", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		shimDir := filepath.Join(root, "shims")
+		writeMiseShimPi(t, filepath.Join(shimDir, "pi"), filepath.Join(root, "mise", "bin", "mise"))
+		oldBundled := filepath.Join(root, "bundled", "pi")
+		writeFakePiScript(t, oldBundled, "0.5.0")
+		options := DiscoveryOptions{
+			Runtimes:     []string{"pi"},
+			BundledPaths: map[string]string{"pi": oldBundled},
+			Environment:  map[string]string{"PATH": shimDir, "HOME": home},
+			Timeout:      5 * time.Second,
+		}
+		initial, err := Discover(t.Context(), options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := initial.Diagnostics[0]; d.Status != "incompatible" {
+			t.Fatalf("initial diagnostic = %+v, want incompatible", d)
+		}
+		// Any candidate, however low its priority, may become the usable one.
+		writeFakePiScript(t, oldBundled, "1.5.2")
+		if got := changed(t, initial.Diagnostics, options); !reflect.DeepEqual(got, []string{"pi"}) {
+			t.Fatalf("changed = %v after the last candidate changed, want [pi]", got)
+		}
+	})
+}
+
 func TestRuntimeMonitorBackfillsDeferredRuntimesImmediately(t *testing.T) {
 	if got, want := AllRuntimeTypes(), []string{"codex", "claude", "pi", "antigravity"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("AllRuntimeTypes() = %v, want %v", got, want)
@@ -1485,7 +1661,7 @@ func TestRuntimeMonitorDebouncesTransientNotInstalledForReadyRuntime(t *testing.
 		Error:  &DiagnosticError{Code: "RUNTIME_NOT_INSTALLED", Message: "Runtime executable not found"},
 	}}}
 
-	t.Run("single transient not_installed retains ready", func(t *testing.T) {
+	t.Run("single or double transient not_installed retains ready", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		calls := 0
@@ -1494,14 +1670,14 @@ func TestRuntimeMonitorDebouncesTransientNotInstalledForReadyRuntime(t *testing.
 			Initial: ready, RefreshInterval: 5 * time.Millisecond, FullRefreshEveryTicks: 1,
 			Discover: func(context.Context, DiscoveryOptions) (DiscoveryResult, error) {
 				calls++
-				if calls == 1 {
+				if calls == 1 || calls == 2 {
 					return notInstalled, nil
 				}
-				if calls == 2 {
+				if calls == 3 {
 					return ready, nil
 				}
-				// A second single transient miss after recovery must also be debounced.
-				if calls == 3 {
+				// A second burst of misses below threshold after recovery must also be debounced.
+				if calls == 4 || calls == 5 {
 					return notInstalled, nil
 				}
 				cancel()
@@ -1516,11 +1692,11 @@ func TestRuntimeMonitorDebouncesTransientNotInstalledForReadyRuntime(t *testing.
 			t.Fatalf("monitor exited with %v", err)
 		}
 		if len(statuses) != 0 {
-			t.Fatalf("published statuses = %v, want none on single transient not_installed", statuses)
+			t.Fatalf("published statuses = %v, want none below transient failure threshold", statuses)
 		}
 	})
 
-	t.Run("two consecutive not_installed probes publish not_installed", func(t *testing.T) {
+	t.Run("consecutive not_installed probes at threshold publish not_installed", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		calls := 0
@@ -1547,4 +1723,312 @@ func TestRuntimeMonitorDebouncesTransientNotInstalledForReadyRuntime(t *testing.
 			t.Fatalf("published statuses = %v, want [not_installed]", statuses)
 		}
 	})
+}
+
+func TestRuntimeMonitorAntigravityEmptyCatalogFlappingAndHysteresis(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	tempBase := filepath.Join(root, "state", "operation-tmp")
+	modeFile := filepath.Join(root, "agy-mode")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	setMode := func(mode string) {
+		t.Helper()
+		if err := os.WriteFile(modeFile, []byte(mode+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := map[string]string{
+		"HOME":                     home,
+		"PATH":                     filepath.Dir(executable),
+		testAgyProtocolHelperEnv:   filepath.Join(root, "meta.json"),
+		testAgyProtocolModeFileEnv: modeFile,
+	}
+	options := DiscoveryOptions{
+		ConfiguredPaths: map[string]string{"antigravity": executable},
+		Runtimes:        []string{"antigravity"},
+		TempBase:        tempBase,
+		Environment:     env,
+		Timeout:         5 * time.Second,
+	}
+
+	setMode("ready")
+	initial, err := Discover(t.Context(), options)
+	if err != nil || len(initial.Diagnostics) != 1 || initial.Diagnostics[0].Status != "ready" || len(initial.Diagnostics[0].Models) != 1 {
+		t.Fatalf("initial discovery = %+v err=%v", initial, err)
+	}
+
+	t.Run("transient empty catalog flapping retains ready and cached models", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		var ticks atomic.Int32
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial: initial, Discovery: options, RefreshInterval: 10 * time.Millisecond, FullRefreshEveryTicks: 4,
+			RefreshAllowed: func() bool {
+				switch ticks.Add(1) {
+				case 1, 2:
+					setMode("empty-catalog")
+				case 3:
+					setMode("ready")
+				case 4:
+					// Full discovery tick also sees a transient empty catalog.
+					setMode("empty-catalog")
+				case 5:
+					setMode("ready")
+				default:
+					cancel()
+					return false
+				}
+				return true
+			},
+			OnChanged: func(next DiscoveryResult) error {
+				t.Fatalf("unexpected OnChanged during transient empty-catalog flapping: %+v", next.Diagnostics)
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+	})
+
+	t.Run("sustained empty catalog while busy retains ready", func(t *testing.T) {
+		setMode("empty-catalog")
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		var ticks atomic.Int32
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial: initial, Discovery: options, RefreshInterval: 10 * time.Millisecond, FullRefreshEveryTicks: 100,
+			FullRefreshAllowed: func() bool { return false },
+			RuntimeBusy:        func() bool { return true },
+			RefreshAllowed: func() bool {
+				if ticks.Add(1) > 4 {
+					cancel()
+					return false
+				}
+				return true
+			},
+			OnChanged: func(next DiscoveryResult) error {
+				t.Fatalf("unexpected OnChanged while runtime busy: %+v", next.Diagnostics)
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+	})
+
+	t.Run("sustained empty catalog downgrades to error with cached models and recovers", func(t *testing.T) {
+		setMode("empty-catalog")
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		var ticks atomic.Int32
+		type snapshot struct {
+			status string
+			models int
+		}
+		var published []snapshot
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial: initial, Discovery: options, RefreshInterval: 10 * time.Millisecond, FullRefreshEveryTicks: 4,
+			FullRefreshAllowed: func() bool { return false },
+			RefreshAllowed: func() bool {
+				if ticks.Add(1) >= 4 {
+					setMode("ready")
+				}
+				return true
+			},
+			OnChanged: func(next DiscoveryResult) error {
+				d := next.Diagnostics[0]
+				if d.Status == "ready" && len(d.Models) == 0 {
+					t.Fatalf("published ready with 0 models: %+v", d)
+				}
+				published = append(published, snapshot{status: d.Status, models: len(d.Models)})
+				if len(published) == 2 {
+					cancel()
+				}
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+		want := []snapshot{{status: "error", models: 1}, {status: "ready", models: 1}}
+		if !reflect.DeepEqual(published, want) {
+			t.Fatalf("published transitions = %+v, want %+v", published, want)
+		}
+	})
+}
+
+func TestRuntimeMonitorUnifiedFailureCounterAndCachedModelsAcrossRefreshes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX script")
+	}
+	root := t.TempDir()
+	codex := filepath.Join(root, "codex")
+	modeFile := filepath.Join(root, "codex-mode")
+	script := `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "codex-cli 0.172.0"; exit 0; fi
+mode="ready"
+if [ -f "$MODE_FILE" ]; then read mode < "$MODE_FILE"; fi
+read initialize
+echo '{"id":1,"result":{"userAgent":"test"}}'
+if read initialized && read request; then
+  case "$request" in
+    *'"method":"model/list"'*)
+      echo '{"id":2,"result":{"data":[{"id":"gpt-5","isDefault":true},{"id":"gpt-5-mini"}],"nextCursor":null}}'
+      exit 0 ;;
+  esac
+  if [ "$mode" = "error" ]; then exit 2; fi
+  echo '{"id":2,"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}'
+fi
+`
+	if err := os.WriteFile(codex, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	primeTestExecutable(t, codex, "MODE_FILE="+modeFile)
+	setMode := func(mode string) {
+		t.Helper()
+		if err := os.WriteFile(modeFile, []byte(mode+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setMode("ready")
+	options := DiscoveryOptions{
+		ConfiguredPaths: map[string]string{"codex": codex},
+		Runtimes:        []string{"codex"},
+		Environment:     map[string]string{"HOME": root, "PATH": root, "MODE_FILE": modeFile},
+		Timeout:         5 * time.Second,
+	}
+	initial, err := Discover(t.Context(), options)
+	if err != nil || initial.Diagnostics[0].Status != "ready" || len(initial.Diagnostics[0].Models) != 2 {
+		t.Fatalf("initial discovery = %+v err=%v", initial, err)
+	}
+
+	t.Run("healthy auth refresh clears full-refresh failure count", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		var ticks atomic.Int32
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial: initial, Discovery: options, RefreshInterval: 10 * time.Millisecond, FullRefreshEveryTicks: 2,
+			RefreshAllowed: func() bool {
+				switch ticks.Add(1) {
+				case 1: // auth tick: healthy
+					setMode("ready")
+				case 2: // full tick: failure #1 (retained)
+					setMode("error")
+				case 3: // auth tick: healthy -> must reset unified counter
+					setMode("ready")
+				case 4: // full tick: failure #1 again (would be #2 if counters were separate)
+					setMode("error")
+				case 5: // auth tick: healthy -> must reset unified counter
+					setMode("ready")
+				case 6: // full tick: failure #1 again (would hit threshold 3 and trigger OnChanged if counters were separate)
+					setMode("error")
+				case 7: // auth tick: healthy
+					setMode("ready")
+				default:
+					cancel()
+					return false
+				}
+				return true
+			},
+			OnChanged: func(next DiscoveryResult) error {
+				t.Fatalf("unexpected OnChanged after healthy auth refresh reset failure counter: %+v", next.Diagnostics)
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+	})
+
+	t.Run("full refresh timeout preserves cached models and auth recovery restores them", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		var ticks atomic.Int32
+		var fullAllowed atomic.Bool
+		fullAllowed.Store(true)
+		type snapshot struct {
+			status string
+			models int
+		}
+		var published []snapshot
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial: initial, Discovery: options, RefreshInterval: 10 * time.Millisecond, FullRefreshEveryTicks: 2,
+			FullRefreshAllowed: func() bool { return fullAllowed.Load() },
+			RefreshAllowed: func() bool {
+				switch ticks.Add(1) {
+				case 1: // auth failure #1 -> retained
+					setMode("error")
+				case 2: // full failure #2 -> retained
+					setMode("error")
+				case 3: // auth failure #3 -> publishes error with models=2
+					setMode("error")
+				case 4: // full failure while already in error -> must keep models=2 (no models=0 churn)
+					setMode("error")
+				case 5: // auth tick while in error (skipped since tick%2!=0)
+					fullAllowed.Store(false)
+					setMode("ready")
+				case 6: // auth retryFailed tick -> recovers to ready with models=2 intact
+					fullAllowed.Store(false)
+					setMode("ready")
+				default:
+					cancel()
+					return false
+				}
+				return true
+			},
+			OnChanged: func(next DiscoveryResult) error {
+				d := next.Diagnostics[0]
+				published = append(published, snapshot{status: d.Status, models: len(d.Models)})
+				if len(published) == 2 {
+					cancel()
+				}
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+		want := []snapshot{{status: "error", models: 2}, {status: "ready", models: 2}}
+		if !reflect.DeepEqual(published, want) {
+			t.Fatalf("published transitions = %+v, want %+v", published, want)
+		}
+	})
+}
+
+func TestRuntimeMonitorDebouncesTransientEmptyReadyCatalog(t *testing.T) {
+	ready := DiscoveryResult{Diagnostics: []RuntimeDiagnostic{{
+		Type: "antigravity", Status: "ready", Protocol: "acp", ExecutablePath: "/bin/agy",
+		Models: []RuntimeModel{{ID: "gemini-pro", Label: "Gemini Pro", AllowedReasoningEffort: []string{}}},
+	}}}
+	emptyReady := DiscoveryResult{Diagnostics: []RuntimeDiagnostic{{
+		Type: "antigravity", Status: "ready", Protocol: "acp", ExecutablePath: "/bin/agy",
+		Models: []RuntimeModel{},
+	}}}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	calls := 0
+	err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+		Initial: ready, RefreshInterval: 5 * time.Millisecond, FullRefreshEveryTicks: 1,
+		Discover: func(context.Context, DiscoveryOptions) (DiscoveryResult, error) {
+			calls++
+			if calls <= 2 {
+				return emptyReady, nil
+			}
+			cancel()
+			return ready, nil
+		},
+		OnChanged: func(next DiscoveryResult) error {
+			t.Fatalf("unexpected OnChanged on transient empty ready catalog: %+v", next.Diagnostics)
+			return nil
+		},
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("monitor exited with %v", err)
+	}
 }

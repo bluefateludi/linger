@@ -52,7 +52,7 @@ type RuntimeMonitorOptions struct {
 	BackfillRuntimes []string
 }
 
-const transientRuntimeFailureThreshold = 2
+const transientRuntimeFailureThreshold = 3
 
 // MonitorRuntimeDiagnostics periodically refreshes Runtime authentication and
 // full discovery state until ctx ends or OnChanged/OnError aborts.
@@ -91,7 +91,6 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 	prevManaged := maps.Clone(activeDiscovery.ManagedPaths)
 	prevBundled := maps.Clone(activeDiscovery.BundledPaths)
 	transientFailures := make(map[string]int)
-	authenticationFailures := make(map[string]int)
 	termCache := options.TerminalEnvironment
 	if termCache == nil && options.Discover == nil {
 		termCache = NewTerminalEnvironmentCache()
@@ -172,12 +171,7 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 				prevPaths = maps.Clone(activeDiscovery.ConfiguredPaths)
 				prevManaged = maps.Clone(activeDiscovery.ManagedPaths)
 				prevBundled = maps.Clone(activeDiscovery.BundledPaths)
-				for _, diagnostic := range next.Diagnostics {
-					if diagnostic.Status == "ready" {
-						delete(authenticationFailures, diagnostic.Type)
-					}
-				}
-				next = retainReadyRuntimesDuringTransientFailures(current, published, next, transientFailures)
+				next = retainReadyRuntimesDuringTransientFailures(current, published, next, transientFailures, envChanged)
 			}
 		} else {
 			next, err = refreshRuntimeAuthentication(ctx, current, activeDiscovery, tick%options.FullRefreshEveryTicks == 0)
@@ -185,7 +179,7 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 				if options.RuntimeBusy != nil && options.RuntimeBusy() {
 					next = retainReadyRuntimesDuringInconclusiveProbes(current, published, next)
 				}
-				next = retainReadyRuntimesDuringTransientFailures(current, published, next, authenticationFailures)
+				next = retainReadyRuntimesDuringTransientFailures(current, published, next, transientFailures, envChanged)
 			}
 			// No Operation runs on a Runtime that is not installed or too old,
 			// so its rediscovery waits neither for the full cadence nor for
@@ -240,13 +234,15 @@ func publishedReady(current, published DiscoveryResult, runtimeType string) bool
 	return false
 }
 
-func retainReadyRuntimesDuringTransientFailures(current, published, next DiscoveryResult, failures map[string]int) DiscoveryResult {
+func retainReadyRuntimesDuringTransientFailures(current, published, next DiscoveryResult, failures map[string]int, envChanged bool) DiscoveryResult {
 	diagnostics := append([]RuntimeDiagnostic(nil), next.Diagnostics...)
 	for index := range diagnostics {
 		previous := findRuntimeDiagnostic(current.Diagnostics, diagnostics[index].Type)
 		if previous == nil {
+			delete(failures, diagnostics[index].Type)
 			continue
 		}
+		sameExecutable := !runtimeExecutableChanged(*previous) && previous.ExecutablePath == diagnostics[index].ExecutablePath
 		transient := false
 		if publishedReady(current, published, diagnostics[index].Type) {
 			switch diagnostics[index].Status {
@@ -255,9 +251,13 @@ func retainReadyRuntimesDuringTransientFailures(current, published, next Discove
 				// consecutive misses before publishing not_installed.
 				transient = true
 			case "incompatible", "error":
-				transient = !runtimeExecutableChanged(*previous) &&
-					previous.ExecutablePath == diagnostics[index].ExecutablePath &&
-					(diagnostics[index].Type != "codex" || diagnostics[index].ModelCatalogError == "")
+				transient = sameExecutable && (diagnostics[index].Type != "codex" || diagnostics[index].ModelCatalogError == "")
+			case "ready":
+				// Never let a transient empty catalog refresh wipe a previously
+				// populated ready model list while environment and executable
+				// are unchanged.
+				transient = !envChanged && sameExecutable && previous.Status == "ready" &&
+					len(previous.Models) > 0 && len(diagnostics[index].Models) == 0
 			}
 		}
 		if transient {
@@ -266,8 +266,17 @@ func retainReadyRuntimesDuringTransientFailures(current, published, next Discove
 				diagnostics[index] = *previous
 				continue
 			}
+			delete(failures, diagnostics[index].Type)
 		} else {
 			delete(failures, diagnostics[index].Type)
+		}
+		// Keep the last known model list when a non-catalog error (such as an
+		// auth probe timeout during full discovery) fails for the same
+		// executable, so cached models are not wiped to zero and auth-only
+		// recovery restores the full catalog.
+		if !envChanged && sameExecutable && diagnostics[index].Status == "error" &&
+			diagnostics[index].ModelCatalogError == "" && len(diagnostics[index].Models) == 0 && len(previous.Models) > 0 {
+			diagnostics[index].Models = slices.Clone(previous.Models)
 		}
 	}
 	return DiscoveryResult{Diagnostics: diagnostics, Installations: InstallationsFromDiagnostics(diagnostics)}
@@ -394,9 +403,27 @@ func carryOrResolveModelLinks(ctx context.Context, kind string, environment map[
 	}
 }
 
+func hasResolvedModelLinks(models []RuntimeModel) bool {
+	if len(models) == 0 {
+		return false
+	}
+	for _, model := range models {
+		if model.Link == "" {
+			return false
+		}
+	}
+	return true
+}
+
 func refreshAuthenticationProbe(ctx context.Context, diagnostic RuntimeDiagnostic, environment map[string]string, options DiscoveryOptions) runtimeProbeOutcome {
 	budget := boundedAuthTimeout(options.Timeout)
-	probeOpts := probeOptions{runtimeHomeRoot: options.RuntimeHomeRoot, tempBase: options.TempBase}
+	probeOpts := probeOptions{
+		runtimeHomeRoot: options.RuntimeHomeRoot,
+		tempBase:        options.TempBase,
+		skipAntigravityContextWindows: diagnostic.Type == "antigravity" &&
+			diagnostic.Status == "ready" &&
+			hasResolvedModelLinks(diagnostic.Models),
+	}
 	if diagnostic.Type != "codex" {
 		return probeRuntimeAuthentication(ctx, diagnostic.Type, diagnostic.ExecutablePath, environment, budget, probeOpts)
 	}
@@ -442,18 +469,14 @@ func changedInstallations(ctx context.Context, diagnostics []RuntimeDiagnostic, 
 		}
 		diagnosticEnv := maps.Clone(environment)
 		diagnosticEnv["PATH"] = searchPath
-		entry, err := resolveExecutableEntry(ctx, diagnostic.Type, runtimeDefinitions[definition].Command,
+		candidates := resolveExecutableCandidates(ctx, diagnostic.Type, runtimeDefinitions[definition].Command,
 			DiscoveryOptions{
 				ConfiguredPaths: options.ConfiguredPaths,
 				ManagedPaths:    options.ManagedPaths,
 				BundledPaths:    options.BundledPaths,
 				Environment:     diagnosticEnv,
 			})
-		canonical := ""
-		if err == nil {
-			canonical, err = canonicalExecutable(entry)
-		}
-		if err != nil {
+		if len(candidates) == 0 {
 			// A removed executable turns a Runtime that was too old into one
 			// that is not installed.
 			if diagnostic.Status == "incompatible" {
@@ -461,19 +484,52 @@ func changedInstallations(ctx context.Context, diagnostics []RuntimeDiagnostic, 
 			}
 			continue
 		}
-		if diagnostic.Status == "not_installed" || canonical != diagnostic.ExecutablePath {
+		if diagnostic.Status == "not_installed" {
+			changed = append(changed, diagnostic.Type)
+			continue
+		}
+		if len(diagnostic.candidatePaths) > 0 {
+			if candidateSetChanged(candidates, diagnostic.candidatePaths, diagnostic.candidateInfos) {
+				changed = append(changed, diagnostic.Type)
+			}
+			continue
+		}
+		canonical := candidates[0].canonical
+		if canonical != diagnostic.ExecutablePath {
 			changed = append(changed, diagnostic.Type)
 			continue
 		}
 		// An upgrade in place (npm replaces the package, an installer rewrites
 		// the binary) keeps the path but not the file.
 		info, err := os.Stat(canonical)
-		if previous := diagnostic.executable; err == nil && previous != nil &&
-			(!os.SameFile(info, previous) || !info.ModTime().Equal(previous.ModTime()) || info.Size() != previous.Size()) {
+		if previous := diagnostic.executable; err == nil && previous != nil && fileInfoChanged(info, previous) {
 			changed = append(changed, diagnostic.Type)
 		}
 	}
 	return changed
+}
+
+func candidateSetChanged(candidates []executableCandidate, previousPaths []string, previousInfos []os.FileInfo) bool {
+	if len(candidates) != len(previousPaths) {
+		return true
+	}
+	for i, candidate := range candidates {
+		if candidate.canonical != previousPaths[i] {
+			return true
+		}
+		info, err := os.Stat(candidate.canonical)
+		if err != nil {
+			return true
+		}
+		if i < len(previousInfos) && previousInfos[i] != nil && fileInfoChanged(info, previousInfos[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+func fileInfoChanged(current, previous os.FileInfo) bool {
+	return !os.SameFile(current, previous) || !current.ModTime().Equal(previous.ModTime()) || current.Size() != previous.Size()
 }
 
 // withRuntimeDiagnostics replaces the diagnostics of types with those found.

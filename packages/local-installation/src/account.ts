@@ -56,6 +56,24 @@ export async function readLocalLogin(
     );
   }
 }
+// The sign-in a new installation's owner gets; an installation that has an
+// account keeps it.
+export const DEFAULT_OWNER_EMAIL = "admin@gmail.com";
+// Replaces the owner's password in local-account.json once TeamHub took it,
+// so the desktop keeps signing in. The file must pass the same checks as a
+// read; the email stays and the new file is owner-only, written beside the
+// old one and renamed over it.
+export async function writeLocalLoginPassword(
+  instance: Pick<Instance, "root">,
+  password: string,
+): Promise<void> {
+  validateLocalCredentials({ password });
+  const { email, file } = await readLocalLogin(instance);
+  await atomicPrivate(
+    file,
+    JSON.stringify({ email, password, provisioned: true }, null, 2) + "\n",
+  );
+}
 // How the desktop app checks that the server it sends the owner password to
 // is this instance's TeamHub: TeamHub's own loopback address and the key
 // only TeamHub's process and this file's owner hold (see TeamHub's /v0/local/identity).
@@ -137,6 +155,18 @@ export const localIdentityProof = (
   createHmac("sha256", key)
     .update(`linger-local-identity\n${nonce}\n${origin}`)
     .digest();
+
+// What the desktop app proves to TeamHub to mint a local owner session (internal/localidentity).
+export function localSessionProof(
+  key: Uint8Array,
+  nonce: string,
+  timestamp: number,
+  origin: string,
+): Buffer {
+  return createHmac("sha256", key)
+    .update(`linger-local-session\n${nonce}\n${timestamp}\n${origin}`)
+    .digest();
+}
 
 // The server did not prove it holds the key; says what failed, never with what.
 export class LocalIdentityError extends Error {
@@ -225,18 +255,10 @@ async function proveOrigin(instance: Instance, signal: AbortSignal) {
   }
 }
 
-// Called under the instance lock. TeamHub owns deployment-owner creation;
-// its idempotent command never resets an existing account password.
-export async function ensureLocalAccount(
-  instance: Instance,
-  signal: AbortSignal,
-  options: {
-    email?: string;
-    password?: string;
-    // Resolves only when this email owns the deployment; never resets a password.
-    provisionOwner: (email: string, password: string) => Promise<void>;
-  },
-): Promise<{ email: string; file: string; password: string }> {
+async function loadOrInitLocalAccount(
+  instance: Pick<Instance, "root">,
+  options: { email?: string; password?: string },
+): Promise<{ file: string; account: LocalAccount }> {
   const file = path.join(instance.root, "local-account.json");
   let account: LocalAccount;
   try {
@@ -273,13 +295,62 @@ export async function ensureLocalAccount(
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     validateLocalCredentials(options);
     account = {
-      email: options.email ?? "owner@linger.local",
+      email: options.email ?? DEFAULT_OWNER_EMAIL,
       password: options.password ?? randomBytes(24).toString("base64url"),
       provisioned: false,
     };
     // Persist before creation, allowing a retry after a committed owner transaction.
     await atomicPrivate(file, JSON.stringify(account, null, 2) + "\n");
   }
+  return { file, account };
+}
+
+/**
+ * Best-effort local owner pre-provisioning before HTTP readiness completes.
+ * Loads or creates `local-account.json` and runs the local owner command when
+ * the account is not yet marked provisioned; never sends credentials over HTTP,
+ * never skips origin verification, and never sets `provisioned: true`.
+ */
+export async function preProvisionLocalAccount(
+  instance: Instance,
+  signal: AbortSignal,
+  options: {
+    email?: string;
+    password?: string;
+    provisionOwner: (email: string, password: string) => Promise<void>;
+  },
+): Promise<void> {
+  signal.throwIfAborted();
+  let loaded: { file: string; account: LocalAccount };
+  try {
+    loaded = await loadOrInitLocalAccount(instance, options);
+  } catch {
+    signal.throwIfAborted();
+    return;
+  }
+  signal.throwIfAborted();
+  if (loaded.account.provisioned) return;
+  try {
+    await options.provisionOwner(loaded.account.email, loaded.account.password);
+  } catch (error) {
+    if (signal.aborted) throw error;
+  }
+  signal.throwIfAborted();
+}
+
+// Called under the instance lock. TeamHub owns deployment-owner creation;
+// its idempotent command never resets an existing account password.
+export async function ensureLocalAccount(
+  instance: Instance,
+  signal: AbortSignal,
+  options: {
+    email?: string;
+    password?: string;
+    // Resolves only when this email owns the deployment; never resets a password.
+    provisionOwner: (email: string, password: string) => Promise<void>;
+  },
+): Promise<{ email: string; file: string; password: string }> {
+  const { file, account } = await loadOrInitLocalAccount(instance, options);
   const email = account.email;
   signal.throwIfAborted();
   await proveOrigin(instance, signal);

@@ -189,6 +189,9 @@ type AgentLocalRun struct {
 	StatusRoomID               pgtype.Text        `json:"status_room_id"`
 	ClaimProfileRevision       pgtype.Int8        `json:"claim_profile_revision"`
 	TurnIds                    []string           `json:"turn_ids"`
+	VisibilityKind             pgtype.Text        `json:"visibility_kind"`
+	QueueAhead                 pgtype.Int4        `json:"queue_ahead"`
+	VisibilityTitle            pgtype.Text        `json:"visibility_title"`
 }
 
 type AgentLocalRunInput struct {
@@ -788,6 +791,7 @@ type ExternalConnectionAgentGrant struct {
 	CreatedAt               pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt               pgtype.Timestamptz `json:"updated_at"`
 	RevokedAt               pgtype.Timestamptz `json:"revoked_at"`
+	WritePolicy             string             `json:"write_policy"`
 }
 
 type ExternalConnectionUpstream struct {
@@ -844,6 +848,20 @@ type LocalComputer struct {
 	OwnerActorID          string             `json:"owner_actor_id"`
 }
 
+type LocalComputerAppGrant struct {
+	ID           string             `json:"id"`
+	TenantID     string             `json:"tenant_id"`
+	ComputerID   string             `json:"computer_id"`
+	OwnerActorID string             `json:"owner_actor_id"`
+	AgentActorID string             `json:"agent_actor_id"`
+	BundleID     string             `json:"bundle_id"`
+	AppName      string             `json:"app_name"`
+	Status       string             `json:"status"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	RevokedAt    pgtype.Timestamptz `json:"revoked_at"`
+}
+
 type LocalComputerEnrollment struct {
 	EnrollmentID           string             `json:"enrollment_id"`
 	TenantID               string             `json:"tenant_id"`
@@ -864,6 +882,13 @@ type LocalComputerModelSnapshot struct {
 	ComputerID string             `json:"computer_id"`
 	Snapshot   []byte             `json:"snapshot"`
 	Host       []byte             `json:"host"`
+	ObservedAt pgtype.Timestamptz `json:"observed_at"`
+	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
+}
+
+type LocalComputerSpeechSnapshot struct {
+	ComputerID string             `json:"computer_id"`
+	Snapshot   []byte             `json:"snapshot"`
 	ObservedAt pgtype.Timestamptz `json:"observed_at"`
 	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
 }
@@ -1951,6 +1976,20 @@ type VoiceSession struct {
 	LiveAgentActorID           pgtype.Text        `json:"live_agent_actor_id"`
 	LiveLeaseUntil             pgtype.Timestamptz `json:"live_lease_until"`
 	NextMediaEpoch             int32              `json:"next_media_epoch"`
+	SpeechConfig               []byte             `json:"speech_config"`
+}
+
+type VoiceSetting struct {
+	AccountID             string             `json:"account_id"`
+	TenantID              string             `json:"tenant_id"`
+	SpeechProvider        string             `json:"speech_provider"`
+	LocalComputerID       pgtype.Text        `json:"local_computer_id"`
+	LocalModelID          pgtype.Text        `json:"local_model_id"`
+	Language              string             `json:"language"`
+	SilenceTimeoutSeconds int32              `json:"silence_timeout_seconds"`
+	UseGpu                bool               `json:"use_gpu"`
+	KeepLoadedSeconds     int32              `json:"keep_loaded_seconds"`
+	UpdatedAt             pgtype.Timestamptz `json:"updated_at"`
 }
 
 type VoiceTranscriptSegment struct {

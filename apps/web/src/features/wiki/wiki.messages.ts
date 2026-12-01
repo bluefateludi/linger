@@ -18,7 +18,6 @@ export const wikiMessages = defineMessages("wiki", {
   noTopics: "No topics yet.",
   noPeople: "No people yet.",
   noCompanies: "No companies yet.",
-  edited: "Edited {date}",
 
   // Collections and the directory beside an opened page.
   timeline: "Timeline",
@@ -28,10 +27,6 @@ export const wikiMessages = defineMessages("wiki", {
   companies: "Companies",
   loadingTimeline: "Loading timeline…",
   collectionUnavailable: "Wiki collection unavailable.",
-  projectCount: { one: "{count} project", other: "{count} projects" },
-  topicCount: { one: "{count} topic", other: "{count} topics" },
-  peopleCount: { one: "{count} person", other: "{count} people" },
-  companyCount: { one: "{count} company", other: "{count} companies" },
   searchProjects: "Search projects",
   searchTopics: "Search topics",
   searchPeople: "Search people",
@@ -80,7 +75,6 @@ export const wikiMessages = defineMessages("wiki", {
   openWeekly: "Open Weekly for {day}",
   noDailyReport: "No daily report for this day.",
   noWeeklyReport: "No weekly report for this week.",
-  highlights: "Highlights",
   next: "Next",
 
   // The Profile tab.
@@ -118,16 +112,19 @@ export const wikiMessages = defineMessages("wiki", {
   connectedAccount: "Connected account",
   addSource: "Add source",
 
-  // A refresh that is writing pages, or failed.
+  // A refresh that is writing pages, or paused after a failure.
   writingWiki: "Another Me is writing your Wiki",
-  updateFailed: "Wiki update failed",
-  updateFailedComputerOffline:
-    "Wiki update failed — Your Computer was offline.",
-  updateFailedSignIn: "Wiki update failed — Runtime sign-in required.",
-  updateFailedIncompatible:
-    "Wiki update failed — Runtime incompatible, or its model isn't available to your account. Update your local CLI or Linger, or check its model setting.",
-  updateFailedRuntimeUnavailable:
-    "Wiki update failed — Local Runtime is unavailable.",
+  updatePaused: "Wiki couldn't update right now.",
+  updatePausedComputerOffline:
+    "Wiki hasn't updated because your Computer was offline. Open Linger on your Computer to resume.",
+  updatePausedSignIn:
+    "Wiki update paused — sign in to your local Runtime to resume.",
+  updatePausedIncompatible:
+    "Wiki update paused — update your local Runtime or check its model setting.",
+  updatePausedRuntimeUnavailable:
+    "Wiki update paused — your local Runtime isn't ready right now.",
+  openComputerSettings: "Open Settings › Computers",
+  dismissUpdateNotice: "Dismiss Wiki update notice",
 
   // A page the running refresh has written but not published.
   notWrittenYet: "This page is not written yet.",

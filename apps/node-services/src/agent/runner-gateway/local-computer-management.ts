@@ -7,6 +7,12 @@ import type {
   LocalModelActionCommand,
 } from "./runner-local-models.js";
 import type {
+  LocalAsrTranscribeCommand,
+  LocalAsrTranscribeResult,
+  LocalSpeechActionAck,
+  LocalSpeechActionCommand,
+} from "./runner-local-speech.js";
+import type {
   BrowserConnectionStatus,
   ByokConfigInput,
   ByokModelList,
@@ -98,6 +104,24 @@ export const FIRST_ANTIGRAVITY_HISTORY_COMPUTER_VERSION = "0.67.0";
 
 // The first release that decodes Antigravity as a `model_invoke` Runtime.
 export const FIRST_ANTIGRAVITY_MODEL_INVOKE_COMPUTER_VERSION = "0.67.0";
+
+// The first release that understands the `local_voice_asr` welcome feature and
+// handles `runner.local_speech`, `execute:local_speech_action`, and
+// `execute:local_asr_transcribe`.
+export const FIRST_LOCAL_VOICE_ASR_COMPUTER_VERSION = "0.68.0";
+// The first release that decodes `wake_local_model` on `execute`
+// `model_invoke`. An older Computer rejects the unknown field and closes the
+// connection, so the field is omitted for it.
+export const FIRST_MODEL_INVOKE_WAKE_LOCAL_MODEL_COMPUTER_VERSION = "0.69.0";
+
+// The first release that decodes `force` on `execute` `local_models` (for
+// load). An older Computer rejects the unknown field and closes the
+// connection, so force-load actions are refused before sending.
+export const FIRST_LOCAL_MODELS_FORCE_LOAD_COMPUTER_VERSION = "0.70.0";
+
+// The first release that accepts start_pairing and cancel_pairing browser
+// connection commands and emits optional pairing fields on status.
+export const FIRST_BROWSER_PAIRING_COMPUTER_VERSION = "0.71.0";
 
 const COMPUTER_RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
@@ -212,6 +236,14 @@ export interface LocalComputerManagement {
     command: LocalModelActionCommand,
   ): Promise<LocalModelActionAck>;
 
+  actOnLocalSpeech?(
+    command: LocalSpeechActionCommand,
+  ): Promise<LocalSpeechActionAck>;
+
+  transcribeLocalAsr?(
+    command: LocalAsrTranscribeCommand,
+  ): Promise<LocalAsrTranscribeResult>;
+
   modelSource?(command: LocalModelSourceCommand): Promise<{
     readonly status?: ModelSourceStatus;
     readonly testResult?: ByokTestResult;
@@ -248,7 +280,13 @@ export interface LocalBrowserConnectionCommand {
   readonly tenantId: string;
   readonly ownerActorId: string;
   readonly computerId: string;
-  readonly action: "status" | "configure" | "disconnect";
+  readonly action:
+    | "status"
+    | "configure"
+    | "disconnect"
+    | "skip"
+    | "start_pairing"
+    | "cancel_pairing";
   readonly profile?: string;
   readonly extensionToken?: string;
   readonly signal?: AbortSignal;

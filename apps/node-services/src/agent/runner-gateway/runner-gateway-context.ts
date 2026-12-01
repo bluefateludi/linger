@@ -11,6 +11,7 @@ import type {
   DebugHistoryInspectionRequest,
   DebugHistoryInspectionResult,
   LocalModelsSnapshot,
+  LocalSpeechSnapshot,
   RunnerCapability,
   RunnerHello,
 } from "@linger/wire-contracts/runner-gateway/types";
@@ -47,6 +48,7 @@ import type { RunnerOperations } from "./runner-operations.js";
 import { operationMCPPrepareIdentity } from "./runner-operations.js";
 import type { RunnerComputerTools } from "./runner-computer-tools.js";
 import type { RunnerLocalModels } from "./runner-local-models.js";
+import type { RunnerLocalSpeech } from "./runner-local-speech.js";
 import type { ModelQueue } from "./model-queue.js";
 import type { RunnerModelInvocation } from "./runner-model-invocation.js";
 import type { RunnerSessionCompaction } from "./runner-session-compaction.js";
@@ -199,6 +201,11 @@ export interface RunnerGatewayOptions {
   readonly localComputerReconnectWaitMs?: number;
   /** Issues the CLI credentials pushed to Computers. Required for Local Runs. */
   readonly agentCliCredentialIssuer?: AgentCliCredentialIssuer;
+  /**
+   * Welcomes Computers that understand it with `local_voice_asr`. Without it
+   * a Computer reports no speech status and refuses every speech command.
+   */
+  readonly localSpeech?: boolean;
 }
 
 export interface LocalAgentRunnerOptions {
@@ -241,6 +248,10 @@ export interface ConnectedRunner {
   localModelsRevision: number;
   /** The latest runner.local_models snapshot reported on this connection. */
   localModelsSnapshot?: LocalModelsSnapshot;
+  /** The last runner.local_speech revision; 0 until the connection sends one. */
+  localSpeechRevision: number;
+  /** The latest runner.local_speech snapshot reported on this connection. */
+  localSpeechSnapshot?: LocalSpeechSnapshot;
 }
 
 export interface AgentRunnerStateWaiter {
@@ -320,6 +331,11 @@ export interface RetiredOperationPreparation {
   readonly commandId: string;
   readonly identity: ReturnType<typeof operationMCPPrepareIdentity>;
 }
+export interface DeploymentPromptFeatures {
+  connectedApps: boolean;
+  permissionReview: boolean;
+}
+
 export interface RunnerGatewayContext {
   readonly options: RunnerGatewayOptions;
   readonly heartbeatIntervalMs: number;
@@ -335,6 +351,7 @@ export interface RunnerGatewayContext {
   readonly agentCliCredentialIssuer: AgentCliCredentialIssuer | undefined;
   readonly computerRegistry: LocalComputerRegistry | undefined;
   readonly computerDaemonIdentityVerifier: ComputerDaemonIdentityVerifier;
+  deploymentFeatures: DeploymentPromptFeatures;
 }
 export interface RunnerGatewayControllers {
   readonly connections: () => RunnerConnections;
@@ -349,6 +366,7 @@ export interface RunnerGatewayControllers {
   readonly queue: () => ModelQueue;
   readonly computerTools: () => RunnerComputerTools;
   readonly localModels: () => RunnerLocalModels;
+  readonly localSpeech: () => RunnerLocalSpeech;
   readonly contextViewContent: () => ContextViewContent | undefined;
 }
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 5_000;
@@ -397,6 +415,10 @@ export function createRunnerGatewayContext(
     agentCliCredentialIssuer,
     computerRegistry,
     computerDaemonIdentityVerifier: options.computerDaemonIdentityVerifier,
+    deploymentFeatures: {
+      connectedApps: true,
+      permissionReview: false,
+    },
   };
 }
 export function validateRunnerGatewayContext(

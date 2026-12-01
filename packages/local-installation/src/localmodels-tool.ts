@@ -4,13 +4,15 @@ import { existsSync } from "node:fs";
 import { lstat, readdir, readFile, rm, chmod } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { Transform } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { sleep } from "@linger/service-kit";
-import { x as extract } from "tar";
+import { x as extract, type ReadEntry } from "tar";
 import {
+  cachedRegion,
   downloadInRegion,
   formatRegionDownloadEvent,
-  resolveRegion,
+  regionFile,
 } from "./region.js";
 import {
   atomicPrivate,
@@ -26,7 +28,7 @@ import {
   validatePublishedServiceSource,
   type PublishedServiceSource,
 } from "./published-source.js";
-import type { InstallerEvent } from "./events.js";
+import type { InstallerEvent, ProgressSubject } from "./events.js";
 import { renameRetrying } from "./fs-retry.js";
 import {
   ensureStableBundledPi,
@@ -38,6 +40,7 @@ import { runBounded, sha256File } from "./verified-stamps.js";
 export type LocalmodelsToolSource = PublishedServiceSource & {
   sourceCommit: string;
   manifestSha256: string;
+  runtimeBaselines?: Partial<Record<"codex" | "claude" | "pi", string>>;
 };
 interface ToolManifest {
   schemaVersion: number;
@@ -51,6 +54,9 @@ interface ToolManifest {
 type Options = ProcessOptions & {
   onEvent?: (event: InstallerEvent) => void;
   bundledPi?: BundledPi | null;
+  // Names what a `harness apply` download installs (codex, claude or pi),
+  // carried on its byte progress.
+  progressName?: string;
 };
 export function validateToolSource(value: unknown): LocalmodelsToolSource {
   const source = validatePublishedServiceSource(value);
@@ -62,10 +68,29 @@ export function validateToolSource(value: unknown): LocalmodelsToolSource {
     throw new Error(
       "Upstream tool distribution metadata requires a pinned commit and manifest checksum.",
     );
+  const rawBaselines = extra.runtimeBaselines;
+  let runtimeBaselines:
+    | Partial<Record<"codex" | "claude" | "pi", string>>
+    | undefined;
+  if (
+    rawBaselines &&
+    typeof rawBaselines === "object" &&
+    !Array.isArray(rawBaselines)
+  ) {
+    const parsed: Partial<Record<"codex" | "claude" | "pi", string>> = {};
+    for (const key of ["codex", "claude", "pi"] as const) {
+      const candidate = (rawBaselines as Record<string, unknown>)[key];
+      if (typeof candidate === "string" && candidate.trim()) {
+        parsed[key] = candidate.trim();
+      }
+    }
+    if (Object.keys(parsed).length > 0) runtimeBaselines = parsed;
+  }
   return {
     ...source,
     sourceCommit: extra.sourceCommit,
     manifestSha256: extra.manifestSha256,
+    ...(runtimeBaselines ? { runtimeBaselines } : {}),
   };
 }
 function safeRelative(name: string): boolean {
@@ -166,10 +191,16 @@ export const LOCALMODELS_KIT_VERIFICATION_FAILED =
   "LOCALMODELS_KIT_VERIFICATION_FAILED";
 // Assets hashed at once.
 const CONCURRENCY = 32;
+interface StreamedToolFileHash {
+  readonly sha256: string;
+  readonly bytes: number;
+}
+
 async function verify(
   directory: string,
   source: LocalmodelsToolSource,
   known: Stamps = {},
+  precomputedHashes?: ReadonlyMap<string, StreamedToolFileHash>,
 ) {
   const checkedDirs = new Map<string, Promise<void>>();
   const { file: manifestFile, info: manifestInfo } = await regular(
@@ -209,9 +240,15 @@ async function verify(
     const stamp: [number, number] = [info.size, info.mtimeMs];
     const seen = known[name];
     if (!seen || seen[0] !== stamp[0] || seen[1] !== stamp[1]) {
-      hashed += 1;
-      if ((await sha256File(file)) !== expected)
-        throw new Error("Upstream tool payload checksum mismatch.");
+      const precomputed = precomputedHashes?.get(name);
+      if (precomputed && precomputed.bytes === info.size) {
+        if (precomputed.sha256 !== expected)
+          throw new Error("Upstream tool payload checksum mismatch.");
+      } else {
+        hashed += 1;
+        if ((await sha256File(file)) !== expected)
+          throw new Error("Upstream tool payload checksum mismatch.");
+      }
     }
     stamps[name] = stamp;
   });
@@ -231,7 +268,10 @@ const location = (tool: Awaited<ReturnType<typeof verify>>) => ({
   moduleDir: tool.moduleDir,
   sourceCommit: tool.sourceCommit,
 });
-async function unpack(archive: string, directory: string) {
+async function unpack(
+  archive: string,
+  directory: string,
+): Promise<Map<string, StreamedToolFileHash>> {
   let size = 0;
   // tar calls the filter from a stream event, so an error thrown there would
   // escape as an uncaught exception and leave extract() pending forever.
@@ -242,6 +282,7 @@ async function unpack(archive: string, directory: string) {
     refused ??= new Error(message);
     return false;
   };
+  const streamedHashes = new Map<string, StreamedToolFileHash>();
   await extract({
     file: archive,
     cwd: directory,
@@ -269,8 +310,26 @@ async function unpack(archive: string, directory: string) {
         );
       return true;
     },
+    transform: (entry: ReadEntry) => {
+      const relative = entry.path.replace(/\\/g, "/").replace(/^\.\//, "");
+      const hash = createHash("sha256");
+      let bytes = 0;
+      const tx = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          bytes += chunk.length;
+          hash.update(chunk);
+          callback(null, chunk);
+        },
+        flush(callback) {
+          streamedHashes.set(relative, { sha256: hash.digest("hex"), bytes });
+          callback();
+        },
+      });
+      return tx as unknown as ReadEntry;
+    },
   });
   if (refused) throw refused;
+  return streamedHashes;
 }
 /**
  * Verified kits are sealed read-only: upstream children that run the kit's
@@ -514,7 +573,12 @@ async function prepareLocalmodelsTool(
                     state: "running",
                     message:
                       "Downloading the model and Harness installation tool…",
-                    progress: { completed, total, unit: "bytes" },
+                    progress: {
+                      completed,
+                      total,
+                      unit: "bytes",
+                      subject: "kit",
+                    },
                   }),
               },
               dependencies.fetcher,
@@ -522,11 +586,17 @@ async function prepareLocalmodelsTool(
           }
           signal.throwIfAborted();
           const unpackStartedAt = Date.now();
-          await unpack(archive, stage);
+          const unpackedHashes = await unpack(archive, stage);
           // The kit is an npm tarball: its files sit under package/.
           const kit = path.join(stage, "package");
+          const kitHashes = new Map<string, StreamedToolFileHash>();
+          for (const [relative, entry] of unpackedHashes) {
+            if (relative.startsWith("package/")) {
+              kitHashes.set(relative.slice("package/".length), entry);
+            }
+          }
           const verifyStartedAt = Date.now();
-          const tool = await verify(kit, source);
+          const tool = await verify(kit, source, undefined, kitHashes);
           const verifiedAt = Date.now();
           if (process.platform !== "win32") await chmod(tool.python, 0o700);
           // The kit manifest is private state; publisher bytes stay unchanged for digest checks.
@@ -714,6 +784,8 @@ const STRIPPED_LOCALMODELS_ENVIRONMENT = new Set([
   "LOCALMODELS_TOOLS_DIR",
   "LOCALMODELS_BIFROST_DIR",
   "LOCALMODELS_BIFROST_ADDR",
+  "SIMPLEX_REGION",
+  "SIMPLEX_REGION_FILE",
 ]);
 
 const resolvingBifrostAddr = new Map<string, Promise<string>>();
@@ -1206,6 +1278,11 @@ const PREFETCH_BIFROST_PYTHON = `
 import json, os, platform, sys
 from pathlib import Path
 from localmodels import gateway_bifrost, harness, hosts
+try:
+    from localmodels.harness_core import fetch_artifact
+except ImportError:
+    # Kits before 0.1.0.dev63 keep the fetch helper private in harness.
+    fetch_artifact = harness._fetch
 
 tools_dir = Path(os.path.expanduser(hosts.tools_dir()))
 lock = harness.load_lock()
@@ -1231,7 +1308,7 @@ already_cached = (
     or (archive.is_file() and harness.digest(str(archive)) == artifact["sha256"])
 )
 if not already_cached:
-    harness._fetch(tools_dir, artifact, lambda _line: None)
+    fetch_artifact(tools_dir, artifact, lambda _line: None)
 print(json.dumps({
     "ok": True,
     "cached": already_cached,
@@ -1345,10 +1422,14 @@ async function localmodelsEnvironment(
   const state = localmodelsStateDirectory(home);
   await privateDirectory(state);
   const isolation = await localmodelsIsolation(home, args, control);
+  const resolvedRegion = await cachedRegion(home, { signal: options.signal });
   const env: NodeJS.ProcessEnv = {
     ...stripInheritedEnvironment({ ...process.env, ...options.env }),
-    // localmodels downloads from the same region and does not probe again.
-    SIMPLEX_REGION: await resolveRegion(home, { signal: options.signal }),
+    // Reuse a forced or cached region without blocking offline startup on a
+    // network probe; localmodels probes lazily and shares region.json via
+    // SIMPLEX_REGION_FILE when it actually downloads.
+    SIMPLEX_REGION: resolvedRegion ?? "auto",
+    SIMPLEX_REGION_FILE: regionFile(home),
     PYTHONPATH: tool.moduleDir,
     LOCALMODELS_STATE: state,
     ...isolation,
@@ -1399,6 +1480,12 @@ async function runLocalmodelsCommand(
       : sourceApply
         ? "Downloading the model gateway"
         : "Downloading the selected Harness";
+  const subject: ProgressSubject =
+    args[0] === "gateway" || sourceApply ? "gateway" : "harness";
+  const named =
+    subject === "harness" && options.progressName
+      ? { name: options.progressName }
+      : {};
   type LocalmodelsPhase = "download" | "extract" | "verify" | "install";
   const phaseMs: Partial<Record<LocalmodelsPhase, number>> = {};
   let activePhase: LocalmodelsPhase | undefined;
@@ -1511,8 +1598,10 @@ async function runLocalmodelsCommand(
               completed: value.completed,
               total: value.total as number,
               unit: "bytes",
+              subject,
+              ...named,
             }
-          : { completed: value.completed, unit: "bytes" },
+          : { completed: value.completed, unit: "bytes", subject, ...named },
       });
     }
   };

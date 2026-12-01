@@ -778,6 +778,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/agent-runtime/local-computers/local-speech": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Store the latest local speech snapshot a Computer reported.
+     * @description Agent Service forwards every runner.local_speech snapshot. TeamHub replaces the Computer's stored snapshot, keeps it while the Computer is offline, and publishes a local-speech invalidation hint with the Computer ID.
+     */
+    post: operations["recordAgentRuntimeLocalSpeech"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/agents/{agentId}/identity": {
     parameters: {
       query?: never;
@@ -1447,6 +1467,10 @@ export interface components {
     VoiceRuntimeProviderKeys: {
       soniox_api_key?: string;
       xai_api_key?: string;
+      /** @description True when local speech transcription is enabled for at least one enrolled Computer or via deployment override, so node-services starts ASR and recorder workers without a Soniox key. */
+      local_asr_enabled?: boolean;
+      /** @description Optional direct OpenAI-compatible speech transcription base URL for headless deployments without an enrolled Computer. */
+      local_asr_url?: string;
     };
     VoiceObservationReceipt: {
       event_id: components["schemas"]["VoiceId"];
@@ -1765,6 +1789,7 @@ export interface components {
       /** @description The window a desktop action targets and the elements its element tokens name in the Agent's latest read of that window. */
       desktop?: {
         app?: string;
+        bundle_id?: string;
         window_title?: string;
         targets?: {
           token: string;
@@ -1801,6 +1826,11 @@ export interface components {
        * @enum {string}
        */
       decision: "allow" | "needs_approval" | "deny" | "unavailable";
+      /**
+       * @description Scope of an allow decision for per-app desktop approvals. Absent or once allows only this call.
+       * @enum {string}
+       */
+      approval_scope?: "once" | "task" | "always";
       /** @description Text shown to the Runtime model when the call does not run. Empty for allow. */
       message: string;
       /** @description The approval card, for needs_approval. */
@@ -2363,6 +2393,16 @@ export interface components {
       type: "status.changed";
       /** @enum {string} */
       status: "queued" | "working" | "thinking" | "waiting_background";
+      /**
+       * @description Optional structured stage for queued status (for example loading_local_model while a standby local model loads before the Runtime starts). Clients branch on stage, never title prose.
+       * @enum {string}
+       */
+      stage?: "loading_local_model";
+      /**
+       * Format: int32
+       * @description Optional count of active or queued runs ahead when status is queued.
+       */
+      queue_ahead?: number;
       /** @description Optional public queue label for queued, or the full provider-visible reasoning summary title for thinking. Omit for working and waiting_background; raw reasoning is never allowed. */
       title?: string;
     };
@@ -2543,6 +2583,10 @@ export interface components {
     ConnectAgentRuntimeLocalComputerResult: {
       computer: components["schemas"]["AgentRuntimeLocalComputer"];
       placements: components["schemas"]["AgentRuntimeRunnerPlacement"][];
+      /** @description Whether TeamHub currently has a connected-app provider configured. */
+      connected_apps?: boolean;
+      /** @description Whether TeamHub currently has a Runtime permission judge enabled. */
+      permission_review?: boolean;
     };
     TouchAgentRuntimeLocalComputerRequest: {
       computer_id: components["schemas"]["Id"];
@@ -2609,6 +2653,10 @@ export interface components {
       ram_total_bytes: number;
       /** Format: int64 */
       disk_free_bytes: number;
+      /** @description Absolute directory on the Computer where local model weight files are stored (<base_dir>/models). Sent only when service_features declares local_models_storage; omitted for non-owners in the public view. */
+      models_dir?: string;
+      /** @description Whether models_dir currently exists on disk on the Computer. Sent only when service_features declares local_models_storage; omitted for non-owners in the public view. */
+      models_dir_exists?: boolean;
       gpus: components["schemas"]["LocalModelGpu"][];
     };
     /** @description A place a model can live: gpu:<index>, system (RAM beside GPUs), or unified (RAM of a host without discrete GPUs). */
@@ -2752,6 +2800,19 @@ export interface components {
       cause?: "GATEWAY_HOME_NOT_PRIVATE";
       /** @description The folder the cause names, on the Computer. The public view carries it only for the Computer's owner. */
       path?: string;
+      /** @description With LOAD_NO_ROOM. */
+      pool?: components["schemas"]["LocalModelPoolId"];
+      /** Format: int64 */
+      need_bytes?: number;
+      /** Format: int64 */
+      free_bytes?: number;
+      /**
+       * Format: int64
+       * @description Minimum additional free memory needed to load even at the lowest posture rung.
+       */
+      shortfall_bytes?: number;
+      /** @description True when the owner may override admission with Load Anyway (--force). */
+      can_force?: boolean;
     };
     LocalModelNote: {
       /** @enum {string} */
@@ -2794,6 +2855,71 @@ export interface components {
      * @enum {string}
      */
     LocalModelEngine: "llama.cpp" | "polystrata" | "strata";
+    /** @description One local weight or companion file belonging to a model on disk. Omitted for non-owners in the public view. */
+    LocalModelStorageFile: {
+      /** @description Absolute native OS path to the file on the Computer. */
+      path: string;
+      /** @enum {string} */
+      role: "weights" | "mmproj" | "other";
+      /**
+       * Format: int64
+       * @description Actual bytes currently on disk (or partial download bytes); 0 when missing.
+       */
+      size_bytes: number;
+      /** @description Whether the final file currently exists on disk. */
+      present: boolean;
+      /** @description Whether another downloaded model or deployment shares this file. */
+      shared: boolean;
+    };
+    /** @description On-disk storage location and files for a model on the Computer. Present only for non-absent models when reported by localmodels and service_features declares local_models_storage; omitted for non-owners in the public view. */
+    LocalModelStorage: {
+      /** @description Absolute native OS directory containing primary_path. */
+      dir: string;
+      /** @description Absolute native OS path to the primary weight file for this model. */
+      primary_path: string;
+      /** @description True when dir holds only this model's files rather than a shared flat folder. */
+      dedicated_dir: boolean;
+      /**
+       * Format: int64
+       * @description Total actual bytes currently on disk across files.
+       */
+      disk_bytes: number;
+      /** @description True when every required file in files currently exists on disk. */
+      files_present: boolean;
+      files: components["schemas"]["LocalModelStorageFile"][];
+    };
+    /**
+     * @description Symmetric KV-cache quantization of a model posture; omitted when asymmetric or unknown.
+     * @enum {string}
+     */
+    LocalModelKvQuant: "f16" | "q8_0" | "q4_0";
+    /** @description Context length, concurrent slots, and optional KV-cache quantization for a loaded or requested model posture. */
+    LocalModelPosture: {
+      /** Format: int64 */
+      context_tokens: number;
+      slots: number;
+      kv_cache_quant?: components["schemas"]["LocalModelKvQuant"];
+    };
+    /**
+     * @description Why a loaded model stepped down from its requested posture or overrode normal memory headroom.
+     * @enum {string}
+     */
+    LocalModelDegradationReason:
+      | "reduced_slots"
+      | "reduced_context"
+      | "above_soft_budget"
+      | "oom_retry"
+      | "forced_overcommit";
+    /** @description Present when loaded under tight memory without failing. */
+    LocalModelPressureWarning: {
+      /** @enum {string} */
+      level: "soft" | "high";
+      pool?: components["schemas"]["LocalModelPoolId"];
+      /** Format: int64 */
+      free_bytes?: number;
+      /** Format: int64 */
+      budget_bytes?: number;
+    };
     /** @description One validated chat model of the catalog on this platform and its state on this Computer. Sizes are bytes; readers format them. */
     LocalModel: {
       id: components["schemas"]["LocalModelId"];
@@ -2857,6 +2983,23 @@ export interface components {
        * @description Additional host system RAM used alongside GPU VRAM for hybrid offload engines (such as PolyStrata); absent when all weights stay in the model's primary pool.
        */
       host_ram_bytes?: number;
+      /** @description On-disk storage location and files for this model; owner-only in the public view. */
+      storage?: components["schemas"]["LocalModelStorage"];
+      /**
+       * Format: int64
+       * @description Estimated footprint at the lowest elastic posture rung (floor context and 1 slot).
+       */
+      minimum_memory_bytes?: number;
+      /** @description True when loaded on a lower-memory posture rung than requested or after an OOM retry. */
+      degraded?: boolean;
+      requested_posture?: components["schemas"]["LocalModelPosture"];
+      effective_posture?: components["schemas"]["LocalModelPosture"];
+      degradation_reason?: components["schemas"]["LocalModelDegradationReason"];
+      memory_pressure_warning?: components["schemas"]["LocalModelPressureWarning"];
+      /** @description Number of automatic OOM step-down retries taken before this load succeeded; omitted when 0. */
+      oom_retries?: number;
+      /** @description True when loaded via --force overriding normal memory headroom checks; omitted when false. */
+      forced?: boolean;
     };
     /** @description Present only when localmodels debug mode (tiny or simulate) is active on the Computer. config_path is shown only to the Computer owner. */
     LocalModelsDebugInfo: {
@@ -2885,6 +3028,137 @@ export interface components {
     RecordLocalModelsRequest: {
       computer_id: components["schemas"]["Id"];
       snapshot: components["schemas"]["LocalModelsSnapshot"];
+    };
+    /** @enum {string} */
+    LocalSpeechUnavailableCode:
+      | "TOOL_NOT_INSTALLED"
+      | "SPEECH_UNSUPPORTED"
+      | "TOOL_FAILED";
+    LocalSpeechUnavailableReason: {
+      code: components["schemas"]["LocalSpeechUnavailableCode"];
+      detail?: string;
+    };
+    /** @description Stable localmodels speech catalog id, such as sensevoice-small or whisper-large-v3-turbo. */
+    LocalSpeechModelId: string;
+    /** @description Speech recognition language: auto (default) or an ISO-639-1 / BCP-47 language tag such as zh, en, ja, ko, or yue. */
+    LocalSpeechLanguage: string;
+    LocalSpeechConfig: {
+      model_id?: components["schemas"]["LocalSpeechModelId"];
+      use_gpu: boolean;
+      /** @description -1 never unloads while the sidecar runs; 0 unloads immediately after transcription; positive values set idle TTL seconds (default 900). */
+      keep_loaded_seconds: number;
+      language: components["schemas"]["LocalSpeechLanguage"];
+    };
+    /** @enum {string} */
+    LocalSpeechRuntimeState:
+      | "stopped"
+      | "standby"
+      | "loading"
+      | "loaded"
+      | "error";
+    /** @enum {string} */
+    LocalSpeechEngine: "sherpa-onnx" | "whisper.cpp";
+    /** @enum {string} */
+    LocalSpeechRequestedDevice: "gpu" | "cpu";
+    /** @enum {string} */
+    LocalSpeechEffectiveDevice:
+      | "cuda"
+      | "metal"
+      | "vulkan"
+      | "directml"
+      | "cpu";
+    /** @enum {string} */
+    LocalSpeechFallbackReason:
+      | "insufficient_vram"
+      | "insufficient_unified_memory"
+      | "memory_pressure_warn"
+      | "memory_pressure_critical"
+      | "driver_update_required"
+      | "vulkan_unavailable"
+      | "gpu_engine_unavailable"
+      | "gpu_unsupported_platform"
+      | "cpu_optimal_for_int8"
+      | "gpu_init_failed"
+      | "runtime_oom_fallback"
+      | "yielded_to_llm"
+      | "no_supported_gpu";
+    LocalSpeechRuntime: {
+      running: boolean;
+      state: components["schemas"]["LocalSpeechRuntimeState"];
+      active_model?: components["schemas"]["LocalSpeechModelId"];
+      engine?: components["schemas"]["LocalSpeechEngine"];
+      requested_device: components["schemas"]["LocalSpeechRequestedDevice"];
+      effective_device?: components["schemas"]["LocalSpeechEffectiveDevice"];
+      fallback_reason?: components["schemas"]["LocalSpeechFallbackReason"];
+      fallback_detail?: string | null;
+      /** Format: int64 */
+      vram_used_bytes: number;
+      /** Format: int64 */
+      ram_used_bytes: number;
+      keep_loaded_seconds: number;
+      idle_remaining_seconds?: number | null;
+      active_sessions: number;
+    };
+    /** @enum {string} */
+    LocalSpeechQualityRating: "fast-cjk" | "high-multilingual";
+    /** @enum {string} */
+    LocalSpeechModelState:
+      | "absent"
+      | "downloading"
+      | "idle"
+      | "loading"
+      | "loaded"
+      | "failed";
+    LocalSpeechDownloadProgress: {
+      /** @enum {string} */
+      step: "download" | "verify";
+      /** Format: int64 */
+      done_bytes: number;
+      /** Format: int64 */
+      total_bytes: number;
+      /** Format: int64 */
+      bytes_per_second: number;
+      source?: string;
+      connections?: number;
+    };
+    LocalSpeechModelError: {
+      code: string;
+      message: string;
+    };
+    LocalSpeechModel: {
+      id: components["schemas"]["LocalSpeechModelId"];
+      name: string;
+      engine: components["schemas"]["LocalSpeechEngine"];
+      languages: string[];
+      language_count: number;
+      quality_rating: components["schemas"]["LocalSpeechQualityRating"];
+      license: string;
+      license_url: string;
+      commercial_notice?: string | null;
+      /** Format: int64 */
+      disk_size_bytes: number;
+      /** Format: int64 */
+      vram_estimate_bytes: number;
+      /** Format: int64 */
+      ram_estimate_bytes: number;
+      gpu_supported: boolean;
+      state: components["schemas"]["LocalSpeechModelState"];
+      active: boolean;
+      download?: components["schemas"]["LocalSpeechDownloadProgress"];
+      error?: components["schemas"]["LocalSpeechModelError"];
+    };
+    LocalSpeechSnapshot: {
+      available: boolean;
+      reason?: components["schemas"]["LocalSpeechUnavailableReason"];
+      observed_at: components["schemas"]["Timestamp"];
+      tool_version?: string;
+      config?: components["schemas"]["LocalSpeechConfig"];
+      runtime?: components["schemas"]["LocalSpeechRuntime"];
+      models: components["schemas"]["LocalSpeechModel"][];
+    };
+    RecordLocalSpeechRequest: {
+      computer_id: components["schemas"]["Id"];
+      snapshot: components["schemas"]["LocalSpeechSnapshot"];
     };
     /**
      * @description Persisted Agent runtime type.
@@ -4907,6 +5181,32 @@ export interface operations {
     requestBody: {
       content: {
         "application/json": components["schemas"]["RecordLocalModelsRequest"];
+      };
+    };
+    responses: {
+      /** @description Stored. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      500: components["responses"]["InternalError"];
+    };
+  };
+  recordAgentRuntimeLocalSpeech: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["RecordLocalSpeechRequest"];
       };
     };
     responses: {

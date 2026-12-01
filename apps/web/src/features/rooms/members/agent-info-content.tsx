@@ -1,6 +1,4 @@
 /* eslint-disable jsx-a11y/no-autofocus -- The name input is mounted only after an explicit edit action. */
-import { PencilEdit02Icon } from "@hugeicons/core-free-icons";
-import { useQuery } from "@tanstack/react-query";
 import {
   lazy,
   Suspense,
@@ -11,20 +9,20 @@ import {
   type ReactNode,
 } from "react";
 
-import { Icon } from "@/components/ui/icon";
+import {
+  inlineNameButtonClassName,
+  inlineNameInputClassName,
+} from "@/components/ui/inline-name";
 import { AgentConnectors } from "@/features/apps/agent-connectors";
-import { Hint } from "@/features/local-computer/computer-hint";
-import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 import type {
   TeamHubActor,
-  TeamHubTenantAgent,
   TeamHubTenantAgentAvailabilitySnapshot,
 } from "@/features/teamhub/teamhub-types";
 
-import { tenantAgentsQueryOptions } from "../room-queries";
 import { ActorAvatar } from "./actor-avatar";
+import { AvatarEditButton } from "./avatar-edit-button";
 import { agentInfoMessages } from "./agent-info.messages";
 import { AgentStatus } from "./agent-status";
 
@@ -53,9 +51,7 @@ export function AgentInfoContent({
   details,
   detailsActions,
   dialogs,
-  description,
   onEditIdentity,
-  registration,
   roomId,
   runtimeDetails,
   tenantId,
@@ -73,17 +69,11 @@ export function AgentInfoContent({
   detailsActions?: ReactNode;
   dialogs?: ReactNode;
   runtimeDetails?: ReactNode;
-  description?: string;
   onEditIdentity?: () => void;
-  registration?: TeamHubTenantAgent;
   /** Routines are listed per Room, so the Routines tab needs the open Room. */
   roomId?: string;
 }) {
   const t = useT();
-  const { client } = useTeamHubRuntime();
-  const { data: agents } = useQuery(tenantAgentsQueryOptions(client, tenantId));
-  const liveRegistration =
-    agents?.items.find((item) => item.actor.id === actor.id) ?? registration;
   const [tab, setTab] = useState<AgentInfoTab>("basic");
   const tabId = useId();
   return (
@@ -96,9 +86,6 @@ export function AgentInfoContent({
         nameBusy={nameBusy}
         nameError={nameError}
         onSaveName={onSaveName}
-        description={
-          liveRegistration?.agent_type === "anotherme" ? undefined : description
-        }
         onEdit={onEditIdentity}
       />
       <div className="shrink-0 px-4 pb-4">
@@ -223,10 +210,8 @@ function AgentInfoIdentity({
   nameBusy,
   nameError,
   onSaveName,
-  description,
   onEdit,
 }: {
-  description?: string;
   actor: TeamHubActor;
   availability?: TeamHubTenantAgentAvailabilitySnapshot["availability"];
   canEdit: boolean;
@@ -289,27 +274,12 @@ function AgentInfoIdentity({
   return (
     <div className="mx-auto flex w-full max-w-[780px] flex-col items-center px-5 pb-4 pt-5 text-center">
       {canEdit ? (
-        <Hint placement="bottom" text={t(agentInfoMessages.editAvatar)}>
-          <button
-            aria-label={t(agentInfoMessages.editAvatar)}
-            className="group relative rounded-[20%] outline-none focus-visible:ring-2 focus-visible:ring-app-focus"
-            onClick={onEdit}
-            type="button"
-          >
-            {/* Pointed at or focused, the avatar dims and a pencil shows at
-                its centre; otherwise the face stays unmarked. */}
-            <span className="block transition-[filter] duration-150 group-hover:brightness-[.55] group-focus-visible:brightness-[.55]">
-              {avatar}
-            </span>
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 flex items-center justify-center text-primary-foreground opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
-              data-avatar-edit-badge
-            >
-              <Icon icon={PencilEdit02Icon} size={18} />
-            </span>
-          </button>
-        </Hint>
+        <AvatarEditButton
+          label={t(agentInfoMessages.editAvatar)}
+          onClick={onEdit}
+        >
+          {avatar}
+        </AvatarEditButton>
       ) : (
         avatar
       )}
@@ -318,7 +288,7 @@ function AgentInfoIdentity({
           aria-label={t(agentInfoMessages.agentName)}
           ref={nameInput}
           autoFocus
-          className="mt-2.5 max-w-full rounded-md bg-card px-2 text-center text-[15px] font-semibold leading-5 text-foreground shadow-outline outline-none focus-visible:ring-2 focus-visible:ring-app-focus"
+          className={`mt-2.5 text-center text-[15px] font-semibold leading-5 text-foreground ${inlineNameInputClassName}`}
           disabled={nameBusy}
           maxLength={120}
           onBlur={() => void saveName()}
@@ -343,8 +313,9 @@ function AgentInfoIdentity({
             aria-label={t(agentInfoMessages.editName, {
               name: actor.display_name,
             })}
-            className="max-w-full break-words rounded-md px-2 py-0.5 hover:bg-sidebar-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus disabled:opacity-50"
+            className={inlineNameButtonClassName}
             disabled={nameBusy}
+            title={actor.display_name}
             onClick={() => {
               setDraft(actor.display_name);
               setEditing(true);
@@ -355,18 +326,16 @@ function AgentInfoIdentity({
           </button>
         </h2>
       ) : (
-        <h2 className="mt-2.5 break-words text-[15px] font-semibold leading-5 text-foreground">
+        <h2
+          className="mt-2.5 max-w-full truncate px-2 text-[15px] font-semibold leading-5 text-foreground"
+          title={actor.display_name}
+        >
           {actor.display_name}
         </h2>
       )}
       {editing && nameError ? (
         <p className="mt-1 text-xs text-app-danger" role="alert">
           {nameError}
-        </p>
-      ) : null}
-      {description ? (
-        <p className="mt-1 line-clamp-2 max-w-[22rem] text-xs leading-[18px] text-muted-foreground">
-          {description}
         </p>
       ) : null}
       {availability ? (

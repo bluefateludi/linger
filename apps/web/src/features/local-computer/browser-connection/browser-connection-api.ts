@@ -6,6 +6,9 @@ import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 const browserConnectionPath =
   "/v0/tenants/{tenantId}/local-computers/{computerId}/browser-connection";
 
+const browserConnectionPairingPath =
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/browser-connection/pairing";
+
 export function browserConnectionQueryKey(
   tenantId: string,
   computerId: string,
@@ -18,8 +21,7 @@ export function browserConnectionQueryKey(
   ] as const;
 }
 
-// The cached value is the status only. The token never enters a query key,
-// query data, or mutation variables.
+// The cached value is the status only.
 export function browserConnectionQueryOptions(
   client: TeamHubClient,
   tenantId: string,
@@ -39,21 +41,6 @@ export function browserConnectionQueryOptions(
   });
 }
 
-/** Sends the pasted extension text once; TeamHub normalizes and never stores it. */
-export function configureBrowserConnection(
-  client: TeamHubClient,
-  tenantId: string,
-  computerId: string,
-  pastedToken: string,
-) {
-  return teamHubData(
-    client.api.PUT(browserConnectionPath, {
-      params: { path: { tenantId, computerId } },
-      body: { extension_token: pastedToken },
-    }),
-  );
-}
-
 export function disconnectBrowserConnection(
   client: TeamHubClient,
   tenantId: string,
@@ -61,6 +48,32 @@ export function disconnectBrowserConnection(
 ) {
   return teamHubData(
     client.api.DELETE(browserConnectionPath, {
+      params: { path: { tenantId, computerId } },
+    }),
+  );
+}
+
+export function startBrowserPairing(
+  client: TeamHubClient,
+  tenantId: string,
+  computerId: string,
+  profile?: string,
+) {
+  return teamHubData(
+    client.api.POST(browserConnectionPairingPath, {
+      params: { path: { tenantId, computerId } },
+      body: profile ? { profile } : {},
+    }),
+  );
+}
+
+export function cancelBrowserPairing(
+  client: TeamHubClient,
+  tenantId: string,
+  computerId: string,
+) {
+  return teamHubData(
+    client.api.DELETE(browserConnectionPairingPath, {
       params: { path: { tenantId, computerId } },
     }),
   );

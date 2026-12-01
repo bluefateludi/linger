@@ -1,4 +1,8 @@
-import { Cancel01Icon } from "@hugeicons/core-free-icons";
+import {
+  Cancel01Icon,
+  Clock01Icon,
+  SparklesIcon,
+} from "@hugeicons/core-free-icons";
 import {
   formatMessageTime,
   isRoomNotice,
@@ -19,8 +23,8 @@ import {
 } from "../members/agent-avatar-status-context";
 import {
   isRunInterruption,
+  runtimeFailureLineReason,
   runtimeFailureMessage,
-  runtimeFailureReason,
 } from "../runtime-status/runtime-failure-message";
 import type { RuntimeExecutionFailure } from "../runtime-status/runtime-presentation-events";
 import { Fragment, type ReactNode, useMemo, useRef, useState } from "react";
@@ -57,6 +61,7 @@ import {
 } from "@/features/rooms/runtime-status/runtime-presentation-events";
 
 import { AgentRunResendButton, AgentRunStopButton } from "./room-run-controls";
+import { ChatTimelineNotice } from "./chat-notice-bar";
 import {
   useAgentStatusLine,
   type AgentStatusLineContent,
@@ -65,7 +70,9 @@ import {
 } from "./agent-status-line";
 import {
   VoiceLiveDraftRow,
+  VoiceLiveReplyRow,
   type VoiceLiveDraft,
+  type VoiceLiveReply,
 } from "./voice-mode/voice-live-draft";
 import type { RoomCardDecision } from "../cards/room-message-card-contract";
 import type { DocumentCardMetadata } from "../files/document-card-metadata";
@@ -93,14 +100,22 @@ const EMPTY_RUNTIME_EVENTS: Readonly<
 > = {};
 
 const EMPTY_STATIC_AGENT_ACTOR_IDS: ReadonlySet<string> = new Set();
+const EMPTY_VOICE_LIVE_REPLIES: readonly VoiceLiveReply[] = [];
 
 type LinkedSourceMessage =
   | { kind: "error"; retry: () => void }
   | { kind: "loading" }
   | { kind: "ready"; message: TeamHubMessage };
 
+export type MessageTimelineBottomClearance =
+  | "default"
+  | "pill"
+  | "dock_with_pill";
+
 interface MessageTimelineProps {
   actorDisplayNames?: Readonly<Record<string, string>>;
+  agentRuntimeUpdatedAtByActorId?: Readonly<Record<string, string>>;
+  bottomClearance?: MessageTimelineBottomClearance;
   canLoadOlder: boolean;
   currentActorId?: string;
   documentTitles?: Readonly<Record<string, string>>;
@@ -111,8 +126,15 @@ interface MessageTimelineProps {
   messages: TeamHubMessage[];
   /** Messages are about to appear, so an empty Room is not a fresh start. */
   messagesArriving?: boolean;
+  redeliverRoomRun?: (runId: string) => Promise<TeamHubRoomRunRedeliverResult>;
   runStatuses?: readonly TeamHubRunStatus[];
+  scopeKey?: readonly string[];
+  /** Committed live reply IDs that already streamed in place via VoiceLiveReplyRow. */
+  settledLiveReplyMessageIds?: ReadonlySet<string>;
+  terminalNotice?: string;
   voiceLiveDraft?: VoiceLiveDraft;
+  voiceLiveReplies?: readonly VoiceLiveReply[];
+  waitingDecisionSince?: ReadonlyMap<string, string>;
   memberActorIds?: ReadonlySet<string>;
   mentionableActorIds?: ReadonlySet<string>;
   onCancel: (clientId: string) => Promise<void> | void;
@@ -157,6 +179,8 @@ interface MessageTimelineProps {
 
 export function MessageTimeline({
   actorDisplayNames = EMPTY_LABELS,
+  agentRuntimeUpdatedAtByActorId = EMPTY_AGENT_RUNTIME_UPDATED_AT,
+  bottomClearance = "default",
   canLoadOlder,
   currentActorId,
   documentTitles = EMPTY_LABELS,
@@ -166,8 +190,14 @@ export function MessageTimeline({
   messageFilePreview = "enabled",
   messages,
   messagesArriving = false,
+  redeliverRoomRun,
   runStatuses = EMPTY_RUN_STATUSES,
+  scopeKey = EMPTY_SCOPE_KEY,
+  settledLiveReplyMessageIds = EMPTY_STATIC_AGENT_ACTOR_IDS,
+  terminalNotice,
   voiceLiveDraft,
+  voiceLiveReplies = EMPTY_VOICE_LIVE_REPLIES,
+  waitingDecisionSince,
   memberActorIds = EMPTY_STATIC_AGENT_ACTOR_IDS,
   mentionableActorIds = EMPTY_STATIC_AGENT_ACTOR_IDS,
   onCancel,
@@ -224,8 +254,46 @@ export function MessageTimeline({
       }),
     [runStatuses, runtimePresentationEventsByRunStatusId, t],
   );
+  const bottomPaddingClass =
+    bottomClearance === "dock_with_pill"
+      ? "pb-20"
+      : bottomClearance === "pill"
+        ? "pb-12"
+        : "pb-8";
+  const terminalRunNotices = useMemo(
+    () =>
+      timelineTerminalRunStatuses(
+        runStatuses,
+        runtimePresentationEventsByRunStatusId,
+        runtimeViewCache.current,
+        t,
+        agentRuntimeUpdatedAtByActorId,
+        waitingDecisionSince,
+      ),
+    [
+      agentRuntimeUpdatedAtByActorId,
+      runStatuses,
+      runtimePresentationEventsByRunStatusId,
+      t,
+      waitingDecisionSince,
+    ],
+  );
   const hasTimelineContent = Boolean(
-    candidateMessages.length || pendingMessages.length || voiceLiveDraft,
+    candidateMessages.length ||
+    pendingMessages.length ||
+    voiceLiveDraft ||
+    voiceLiveReplies.length ||
+    terminalRunNotices.length ||
+    terminalNotice,
+  );
+  // Replies that already finished generating belong to turns already in
+  // candidateMessages/pendingMessages (above any next-turn voiceLiveDraft);
+  // actively generating replies follow the current voiceLiveDraft.
+  const settledPendingLiveReplies = voiceLiveReplies.filter(
+    (reply) => !reply.pending,
+  );
+  const streamingLiveReplies = voiceLiveReplies.filter(
+    (reply) => reply.pending,
   );
   const avatarContext = useMemo(
     () => ({
@@ -264,7 +332,10 @@ export function MessageTimeline({
           </div>
         ) : null}
         <MessageRow
-          entering={message.created_at > openedAtNewest}
+          entering={
+            message.created_at > openedAtNewest &&
+            !settledLiveReplyMessageIds.has(message.id)
+          }
           showAuthor={
             startsConversation ||
             previous?.author.id !== message.author.id ||
@@ -333,7 +404,12 @@ export function MessageTimeline({
         />
       ) : null}
       <div
-        className={`room-readable px-0 ${hasTimelineContent || canLoadOlder ? "pt-3 pb-8" : "my-auto py-5"}`}
+        className={cn(
+          "room-readable px-0",
+          hasTimelineContent || canLoadOlder
+            ? `pt-3 ${bottomPaddingClass}`
+            : "my-auto py-5",
+        )}
       >
         {/* Earlier Messages load as the reader scrolls near the top. */}
         {loadingOlder ? <LoadingOlderMessages /> : null}
@@ -383,11 +459,64 @@ export function MessageTimeline({
                 </Fragment>
               );
             })}
+            {settledPendingLiveReplies.map((reply, index) => {
+              const previous = candidateMessages.at(-1);
+              const startsGroup =
+                index === 0
+                  ? pendingMessages.length > 0 ||
+                    previous?.author.id !== reply.actor.id ||
+                    isRoomNotice(previous)
+                  : settledPendingLiveReplies[index - 1]!.actor.id !==
+                    reply.actor.id;
+              return (
+                <VoiceLiveReplyRow
+                  key={reply.id}
+                  reply={reply}
+                  startsGroup={startsGroup}
+                />
+              );
+            })}
             {voiceLiveDraft ? (
               <VoiceLiveDraftRow
                 draft={voiceLiveDraft}
-                startsGroup={pendingMessages.length === 0 && startsOwnGroup}
+                startsGroup={
+                  settledPendingLiveReplies.length > 0 ||
+                  (pendingMessages.length === 0 && startsOwnGroup)
+                }
               />
+            ) : null}
+            {streamingLiveReplies.map((reply, index) => {
+              const previous = candidateMessages.at(-1);
+              const startsGroup =
+                index === 0
+                  ? Boolean(voiceLiveDraft) ||
+                    pendingMessages.length > 0 ||
+                    (settledPendingLiveReplies.length === 0
+                      ? previous?.author.id !== reply.actor.id ||
+                        isRoomNotice(previous)
+                      : settledPendingLiveReplies.at(-1)!.actor.id !==
+                        reply.actor.id)
+                  : streamingLiveReplies[index - 1]!.actor.id !==
+                    reply.actor.id;
+              return (
+                <VoiceLiveReplyRow
+                  key={reply.id}
+                  reply={reply}
+                  startsGroup={startsGroup}
+                />
+              );
+            })}
+            <TerminalRunNoticeRows
+              onOpenAgentActivity={onOpenAgentActivity}
+              redeliverRoomRun={redeliverRoomRun}
+              rows={terminalRunNotices}
+              scopeKey={scopeKey}
+              t={t}
+            />
+            {terminalNotice ? (
+              <ChatTimelineNotice role="status">
+                {terminalNotice}
+              </ChatTimelineNotice>
             ) : null}
           </div>
         ) : messagesArriving ? null : (
@@ -542,33 +671,43 @@ function resolveAgentRunStatusHistory({
   presentation,
   t,
 }: {
-  runStatus: Pick<TeamHubRunStatus, "status">;
+  runStatus: Pick<
+    TeamHubRunStatus,
+    | "queue_ahead"
+    | "replied"
+    | "status"
+    | "visibility_kind"
+    | "visibility_title"
+  >;
   presentation?: RuntimeChatPresentation;
   t: Translate;
 }): readonly AgentRuntimeStatusSegment[] {
   if (presentation) {
-    const history = presentation.items
-      .filter((item) => item.type === "status")
-      .map((item, index) =>
-        resolveAgentRuntimeStatusSegment({
-          activities: item.activities,
-          first: index === 0,
-          key: item.key,
-          marks: item.marks,
-          outputs: item.outputs,
-          plan: item.plan,
-          status: item.status,
-          t,
-          terminalOutcome: item.terminalOutcome,
-          failure: item.failure,
-          title: item.title,
-          unconfirmedInputIds: item.unconfirmedInputIds,
-        }),
-      );
+    const statusItems = presentation.items.filter(
+      (item) => item.type === "status",
+    );
+    const history = statusItems.map((item, index) =>
+      resolveAgentRuntimeStatusSegment({
+        activities: item.activities,
+        first: index === 0,
+        key: item.key,
+        marks: item.marks,
+        outputs: item.outputs,
+        plan: item.plan,
+        runStatus: index === statusItems.length - 1 ? runStatus : undefined,
+        stage: item.stage,
+        status: item.status,
+        t,
+        terminalOutcome: item.terminalOutcome,
+        failure: item.failure,
+        title: item.title,
+        unconfirmedInputIds: item.unconfirmedInputIds,
+      }),
+    );
     if (history.length > 0) return history;
     if (!presentation.currentStatus) {
       return runStatus.status === "active"
-        ? [fallbackAgentRuntimeStatusSegment(t)]
+        ? [fallbackAgentRuntimeStatusSegment(runStatus, t)]
         : runStatus.status === "aborted"
           ? [stoppedAgentRuntimeStatusSegment(t)]
           : [];
@@ -577,6 +716,8 @@ function resolveAgentRunStatusHistory({
       resolveAgentRuntimeStatusSegment({
         first: true,
         key: "snapshot",
+        runStatus,
+        stage: presentation.currentStage,
         status: presentation.currentStatus,
         t,
         title: presentation.currentTitle,
@@ -585,18 +726,27 @@ function resolveAgentRunStatusHistory({
   }
 
   return runStatus.status === "active"
-    ? [fallbackAgentRuntimeStatusSegment(t)]
+    ? [fallbackAgentRuntimeStatusSegment(runStatus, t)]
     : runStatus.status === "aborted"
       ? [stoppedAgentRuntimeStatusSegment(t)]
       : [];
 }
 
 function fallbackAgentRuntimeStatusSegment(
+  runStatus: Pick<
+    TeamHubRunStatus,
+    | "queue_ahead"
+    | "replied"
+    | "status"
+    | "visibility_kind"
+    | "visibility_title"
+  >,
   t: Translate,
 ): AgentRuntimeStatusSegment {
   return resolveAgentRuntimeStatusSegment({
     first: true,
     key: "snapshot",
+    runStatus,
     status: "working",
     t,
   });
@@ -616,6 +766,61 @@ function stoppedAgentRuntimeStatusSegment(
   };
 }
 
+function visibilityLineContent(
+  runStatus: Pick<
+    TeamHubRunStatus,
+    "queue_ahead" | "visibility_kind" | "visibility_title"
+  >,
+  t: Translate,
+): AgentStatusLineContent | undefined {
+  const kind: string | undefined = runStatus.visibility_kind;
+  if (!kind || kind === "foreground") return undefined;
+  if (kind === "starting") {
+    return {
+      tone: "wait",
+      ...(runStatus.queue_ahead && runStatus.queue_ahead > 0
+        ? { queueAhead: runStatus.queue_ahead }
+        : {}),
+    };
+  }
+  if (kind === "background_callback") {
+    const title = runStatus.visibility_title?.trim();
+    return {
+      tone: "muted",
+      indicator: "dot",
+      text: title
+        ? t(m.backgroundCallbackWithTitle, { title })
+        : t(m.backgroundCallback),
+    };
+  }
+  if (kind === "background_check") {
+    return {
+      tone: "muted",
+      indicator: "dot",
+      text: t(m.backgroundCheck),
+    };
+  }
+  if (kind === "background_proactive") {
+    return {
+      tone: "muted",
+      indicator: "sparkle",
+      text: t(m.backgroundProactive),
+    };
+  }
+  if (kind === "background_routine") {
+    return {
+      tone: "muted",
+      indicator: "clock",
+      text: t(m.backgroundRoutine),
+    };
+  }
+  return {
+    tone: "muted",
+    indicator: "sparkle",
+    text: t(m.backgroundGeneric),
+  };
+}
+
 function resolveAgentRuntimeStatusSegment({
   activities = [],
   first = false,
@@ -623,6 +828,8 @@ function resolveAgentRuntimeStatusSegment({
   marks = [],
   outputs = [],
   plan,
+  runStatus,
+  stage,
   status,
   t,
   terminalOutcome,
@@ -638,6 +845,15 @@ function resolveAgentRuntimeStatusSegment({
   marks?: readonly RuntimeStatusMark[];
   outputs?: readonly RuntimeOutputPresentation[];
   plan?: RuntimePlanPresentation;
+  runStatus?: Pick<
+    TeamHubRunStatus,
+    | "queue_ahead"
+    | "replied"
+    | "status"
+    | "visibility_kind"
+    | "visibility_title"
+  >;
+  stage?: "loading_local_model";
   status: "queued" | "working" | "thinking" | "waiting_background";
   t: Translate;
   terminalOutcome?: "canceled" | "completed" | "failed";
@@ -693,14 +909,14 @@ function resolveAgentRuntimeStatusSegment({
     lineRunning.find((activity) => activity.kind === "recovery") ??
     lineRunning.find((activity) => activity.kind === "interaction");
   const failureReason =
-    state === "Failed" ? runtimeFailureReason(t, failure) : undefined;
+    state === "Failed" ? runtimeFailureLineReason(t, failure) : undefined;
   // An interrupted Run says why it stopped, and that a follow-up may be lost.
   const stoppedText = unconfirmed
     ? t(m.stoppedFollowUpUnconfirmed, {
         reason: runtimeFailureMessage(t, failure),
       })
     : runtimeFailureMessage(t, failure);
-  const line: AgentStatusLineContent =
+  const baseLine: AgentStatusLineContent =
     state === "Failed"
       ? {
           tone: "danger",
@@ -718,27 +934,55 @@ function resolveAgentRuntimeStatusSegment({
                 text: activityStatusLine(t, stateActivity.kind).steps[0]!,
                 runningActivityId: stateActivity.activityId,
               }
-            : status === "queued"
-              ? { tone: "wait" }
-              : status === "waiting_background"
+            : status === "queued" && stage === "loading_local_model"
+              ? { tone: "live", text: t(m.loadingLocalModel) }
+              : status === "queued"
                 ? {
-                    tone: "live",
-                    text: t(m.stateWaitingBackground),
+                    tone: "wait",
+                    ...(runStatus?.queue_ahead && runStatus.queue_ahead > 0
+                      ? { queueAhead: runStatus.queue_ahead }
+                      : {}),
                   }
-                : outputs.length > 0 && lineRunning.length === 0
-                  ? { tone: "live", text: t(m.stateWorking) }
-                  : queue.length > 0
-                    ? queue.at(-1)!.content
-                    : status === "thinking"
-                      ? {
-                          tone: "live",
-                          text: title?.trim() || t(m.stateThinking),
-                        }
-                      : first && activities.length === 0
-                        ? { tone: "wait" }
-                        : { tone: "live", text: t(m.stateWorking) };
+                : status === "waiting_background"
+                  ? {
+                      tone: "live",
+                      text: t(m.stateWaitingBackground),
+                    }
+                  : outputs.length > 0 && lineRunning.length === 0
+                    ? { tone: "live", text: t(m.stateWorking) }
+                    : queue.length > 0
+                      ? queue.at(-1)!.content
+                      : status === "thinking"
+                        ? {
+                            tone: "live",
+                            text: title?.trim() || t(m.stateThinking),
+                          }
+                        : first && activities.length === 0
+                          ? { tone: "wait" }
+                          : { tone: "live", text: t(m.stateWorking) };
+  const visibilityLine =
+    runStatus && runStatus.status === "active" && !runStatus.replied
+      ? visibilityLineContent(runStatus, t)
+      : undefined;
+  const applyVisibilityOverride =
+    visibilityLine !== undefined &&
+    !terminalOutcome &&
+    state !== "Failed" &&
+    state !== "Stopped" &&
+    state !== "Needs attention" &&
+    state !== "Recovering" &&
+    state !== "Waiting for your input" &&
+    (runStatus?.visibility_kind !== "starting" ||
+      (status !== "thinking" &&
+        activities.length === 0 &&
+        !(status === "queued" && stage === "loading_local_model")));
+  const line = applyVisibilityOverride ? visibilityLine : baseLine;
   const lineQueue =
-    queue.length > 0 && line === queue.at(-1)!.content ? queue : undefined;
+    !applyVisibilityOverride &&
+    queue.length > 0 &&
+    line === queue.at(-1)!.content
+      ? queue
+      : undefined;
   return {
     activities,
     key,
@@ -879,10 +1123,165 @@ export interface AgentStreamingTypingAgent {
 const EMPTY_SCOPE_KEY: readonly string[] = [];
 const EMPTY_AGENT_RUNTIME_UPDATED_AT: Readonly<Record<string, string>> = {};
 
+export function hasAgentStreamingStatusDockEntries({
+  agentRuntimeUpdatedAtByActorId = EMPTY_AGENT_RUNTIME_UPDATED_AT,
+  runStatuses = EMPTY_RUN_STATUSES,
+  runtimePresentationEventsByRunStatusId = EMPTY_RUNTIME_EVENTS,
+  t,
+  typingAgent,
+  waitingDecisionSince,
+}: {
+  agentRuntimeUpdatedAtByActorId?: Readonly<Record<string, string>>;
+  runStatuses?: readonly TeamHubRunStatus[];
+  runtimePresentationEventsByRunStatusId?: Readonly<
+    Record<string, readonly TeamHubRuntimePresentationEventRecord[]>
+  >;
+  t: Translate;
+  typingAgent?: AgentStreamingTypingAgent;
+  waitingDecisionSince?: ReadonlyMap<string, string>;
+}): boolean {
+  if (typingAgent) return true;
+  return (
+    dockRuntimeStatuses(
+      runStatuses,
+      runtimePresentationEventsByRunStatusId,
+      undefined,
+      t,
+      agentRuntimeUpdatedAtByActorId,
+      waitingDecisionSince,
+    ).length > 0
+  );
+}
+
+export function AgentTerminalRunNotices({
+  agentRuntimeUpdatedAtByActorId = EMPTY_AGENT_RUNTIME_UPDATED_AT,
+  onOpenAgentActivity,
+  redeliverRoomRun,
+  runStatuses = EMPTY_RUN_STATUSES,
+  runtimePresentationEventsByRunStatusId = EMPTY_RUNTIME_EVENTS,
+  scopeKey = EMPTY_SCOPE_KEY,
+  waitingDecisionSince,
+}: {
+  agentRuntimeUpdatedAtByActorId?: Readonly<Record<string, string>>;
+  onOpenAgentActivity?: (
+    actorId: string,
+    runStatusId?: string,
+    runId?: string,
+  ) => void;
+  redeliverRoomRun?: (runId: string) => Promise<TeamHubRoomRunRedeliverResult>;
+  runStatuses?: readonly TeamHubRunStatus[];
+  runtimePresentationEventsByRunStatusId?: Readonly<
+    Record<string, readonly TeamHubRuntimePresentationEventRecord[]>
+  >;
+  scopeKey?: readonly string[];
+  waitingDecisionSince?: ReadonlyMap<string, string>;
+}) {
+  const t = useT();
+  const runtimeViewCache = useRef<RuntimeTimelineViewCache>(new Map());
+  const rows = useMemo(
+    () =>
+      timelineTerminalRunStatuses(
+        runStatuses,
+        runtimePresentationEventsByRunStatusId,
+        runtimeViewCache.current,
+        t,
+        agentRuntimeUpdatedAtByActorId,
+        waitingDecisionSince,
+      ),
+    [
+      agentRuntimeUpdatedAtByActorId,
+      runStatuses,
+      runtimePresentationEventsByRunStatusId,
+      t,
+      waitingDecisionSince,
+    ],
+  );
+  return (
+    <TerminalRunNoticeRows
+      onOpenAgentActivity={onOpenAgentActivity}
+      redeliverRoomRun={redeliverRoomRun}
+      rows={rows}
+      scopeKey={scopeKey}
+      t={t}
+    />
+  );
+}
+
+function TerminalRunNoticeRows({
+  onOpenAgentActivity,
+  redeliverRoomRun,
+  rows,
+  scopeKey,
+  t,
+}: {
+  onOpenAgentActivity?: (
+    actorId: string,
+    runStatusId?: string,
+    runId?: string,
+  ) => void;
+  redeliverRoomRun?: (runId: string) => Promise<TeamHubRoomRunRedeliverResult>;
+  rows: readonly AgentRunStatusView[];
+  scopeKey: readonly string[];
+  t: Translate;
+}) {
+  if (rows.length === 0) return null;
+  return (
+    <>
+      {rows.map((row) => {
+        const line = row.line;
+        const isDanger = line.tone === "danger";
+        const text = statusLineText(line, t);
+        const runId = row.runStatus.run_id;
+        return (
+          <ChatTimelineNotice
+            action={
+              row.unconfirmedFollowUps && runId && redeliverRoomRun ? (
+                <AgentRunResendButton
+                  controlKey={row.runStatus.agent.id}
+                  name={row.runStatus.agent.display_name}
+                  redeliver={() => redeliverRoomRun(runId)}
+                  runId={runId}
+                  scopeKey={scopeKey}
+                />
+              ) : undefined
+            }
+            key={row.runStatus.id}
+            onClick={
+              onOpenAgentActivity
+                ? () =>
+                    onOpenAgentActivity(
+                      row.runStatus.agent.id,
+                      row.runStatus.id,
+                      row.runStatus.run_id,
+                    )
+                : undefined
+            }
+            role={isDanger ? "alert" : "status"}
+            title={t(m.labeled, {
+              label: row.runStatus.agent.display_name,
+              value: text,
+            })}
+            tone={isDanger ? "danger" : "warning"}
+          >
+            {t(m.labeled, {
+              label: row.runStatus.agent.display_name,
+              value: text,
+            })}
+            {isDanger ? (
+              <span className="ml-1.5 underline decoration-app-border-strong underline-offset-2">
+                {t(m.details)}
+              </span>
+            ) : null}
+          </ChatTimelineNotice>
+        );
+      })}
+    </>
+  );
+}
+
 export function AgentStreamingStatusDock({
   agentRuntimeUpdatedAtByActorId = EMPTY_AGENT_RUNTIME_UPDATED_AT,
   cancelRoomRun,
-  redeliverRoomRun,
   runStatuses = EMPTY_RUN_STATUSES,
   onViewActivity,
   runtimePresentationEventsByRunStatusId = EMPTY_RUNTIME_EVENTS,
@@ -923,9 +1322,6 @@ export function AgentStreamingStatusDock({
 }) {
   const t = useT();
   const runtimeViewCache = useRef<RuntimeTimelineViewCache>(new Map());
-  const [dismissedRunStatusIds, setDismissedRunStatusIds] = useState<
-    readonly string[]
-  >([]);
   const runtimeStatuses = useMemo(
     () =>
       dockRuntimeStatuses(
@@ -934,14 +1330,14 @@ export function AgentStreamingStatusDock({
         runtimeViewCache.current,
         t,
         agentRuntimeUpdatedAtByActorId,
-        dismissedRunStatusIds,
+        waitingDecisionSince,
       ),
     [
       agentRuntimeUpdatedAtByActorId,
-      dismissedRunStatusIds,
       runStatuses,
       runtimePresentationEventsByRunStatusId,
       t,
+      waitingDecisionSince,
     ],
   );
   const entries = useMemo<AgentStreamingDockEntry[]>(() => {
@@ -987,13 +1383,7 @@ export function AgentStreamingStatusDock({
     <AgentStreamingStatusDockBody
       cancelRoomRun={cancelRoomRun}
       entries={entries}
-      onDismiss={(runStatusId) =>
-        setDismissedRunStatusIds((prev) =>
-          prev.includes(runStatusId) ? prev : [...prev, runStatusId],
-        )
-      }
       onViewActivity={onViewActivity}
-      redeliverRoomRun={redeliverRoomRun}
       scopeKey={scopeKey}
       t={t}
       waitingDecisionSince={waitingDecisionSince}
@@ -1004,9 +1394,7 @@ export function AgentStreamingStatusDock({
 function AgentStreamingStatusDockBody({
   cancelRoomRun,
   entries,
-  onDismiss,
   onViewActivity,
-  redeliverRoomRun,
   scopeKey,
   t,
   waitingDecisionSince,
@@ -1016,7 +1404,6 @@ function AgentStreamingStatusDockBody({
     requestId: string,
   ) => Promise<TeamHubRoomRunCancelResult>;
   entries: readonly AgentStreamingDockEntry[];
-  onDismiss: (runStatusId: string) => void;
   onViewActivity?: (
     runStatusId: string,
     agent: {
@@ -1026,7 +1413,6 @@ function AgentStreamingStatusDockBody({
     },
     runId?: string,
   ) => void;
-  redeliverRoomRun?: (runId: string) => Promise<TeamHubRoomRunRedeliverResult>;
   scopeKey: readonly string[];
   t: Translate;
   waitingDecisionSince?: ReadonlyMap<string, string>;
@@ -1068,93 +1454,79 @@ function AgentStreamingStatusDockBody({
     : undefined;
 
   return (
-    // The status floats over the timeline's bottom padding instead of taking
-    // layout height, so its arrival never pushes the last Message up.
-    <div className="relative h-0">
-      <div
-        className="room-readable absolute inset-x-0 bottom-1 bg-app-surface"
-        data-testid="agent-streaming-status-dock"
-        onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget))
-            setHovered(false);
-        }}
-        onFocus={() => setHovered(true)}
-        onPointerEnter={() => setHovered(true)}
-        onPointerLeave={() => setHovered(false)}
-      >
-        <div className="flex min-h-7 max-w-full items-center gap-1">
-          <button
-            aria-label={openActivityLabel}
-            className="flex min-h-7 min-w-0 flex-1 items-center gap-2 rounded-md px-1 text-left text-xs text-app-muted transition-colors hover:bg-app-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus disabled:hover:bg-transparent"
-            disabled={!shownActivity}
-            onClick={() => {
-              // The status line opens the shown Agent's Activity panel.
-              if (!shownActivity || !shownEntry) return;
-              if (shownActivity.runId)
-                onViewActivity?.(
-                  shownActivity.runStatusId,
-                  shownEntry.agent,
-                  shownActivity.runId,
-                );
-              else
-                onViewActivity?.(shownActivity.runStatusId, shownEntry.agent);
-            }}
-            title={
-              shownEntry && line.current
-                ? t(m.labeled, {
-                    label: shownEntry.agent.display_name,
-                    value: statusLineText(line.current.content, t),
-                  })
-                : undefined
-            }
-            type="button"
-          >
-            <StatusLineRoll
-              className="size-5 shrink-0"
-              current={line.current}
-              previous={line.previous}
-              itemKey={(shown) => shown.id}
-              render={(shown) => {
-                const entry = entries.find((item) => item.key === shown.id);
-                return (
-                  <ActorAvatar
-                    actorId={shown.id}
-                    kind="agent"
-                    name={entry?.agent.display_name ?? ""}
-                    size="xxs"
-                  />
-                );
-              }}
-            />
-            <StatusLineRoll
-              className="h-4 min-w-0 flex-1"
-              current={line.current}
-              previous={line.previous}
-              itemKey={(shown) => `${shown.id}:${shown.key}`}
-              render={(shown) => (
-                <StatusLineText
-                  content={shown.content}
-                  minutes={shown.minutes}
+    // Sits directly above the composer in document flow so it never paints a
+    // solid box over the latest Message.
+    <div
+      className="room-notice-enter room-readable pb-1"
+      data-testid="agent-streaming-status-dock"
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget))
+          setHovered(false);
+      }}
+      onFocus={() => setHovered(true)}
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
+    >
+      <div className="flex min-h-7 max-w-full items-center gap-1">
+        <button
+          aria-label={openActivityLabel}
+          className="flex min-h-7 min-w-0 flex-1 items-center gap-2 rounded-md px-1 text-left text-xs text-app-muted transition-colors hover:bg-app-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:hover:bg-transparent"
+          disabled={!shownActivity}
+          onClick={() => {
+            // The status line opens the shown Agent's Activity panel.
+            if (!shownActivity || !shownEntry) return;
+            if (shownActivity.runId)
+              onViewActivity?.(
+                shownActivity.runStatusId,
+                shownEntry.agent,
+                shownActivity.runId,
+              );
+            else onViewActivity?.(shownActivity.runStatusId, shownEntry.agent);
+          }}
+          title={
+            shownEntry && line.current
+              ? t(m.labeled, {
+                  label: shownEntry.agent.display_name,
+                  value: statusLineText(line.current.content, t),
+                })
+              : undefined
+          }
+          type="button"
+        >
+          <StatusLineRoll
+            className="size-5 shrink-0"
+            current={line.current}
+            previous={line.previous}
+            itemKey={(shown) => shown.id}
+            render={(shown) => {
+              const entry = entries.find((item) => item.key === shown.id);
+              return (
+                <ActorAvatar
+                  actorId={shown.id}
+                  kind="agent"
+                  name={entry?.agent.display_name ?? ""}
+                  size="xxs"
                 />
-              )}
-            />
-          </button>
-          {shownEntry ? (
-            <>
-              <DockEntryStop
-                cancelRoomRun={cancelRoomRun}
-                entry={shownEntry}
-                scopeKey={scopeKey}
-              />
-              <DockEntryResend
-                entry={shownEntry}
-                redeliverRoomRun={redeliverRoomRun}
-                scopeKey={scopeKey}
-              />
-              <DockEntryDismiss entry={shownEntry} onDismiss={onDismiss} />
-            </>
-          ) : null}
-        </div>
+              );
+            }}
+          />
+          <StatusLineRoll
+            className="h-4 min-w-0 flex-1"
+            current={line.current}
+            previous={line.previous}
+            itemKey={(shown) => `${shown.id}:${shown.key}`}
+            render={(shown) => (
+              <StatusLineText content={shown.content} minutes={shown.minutes} />
+            )}
+          />
+        </button>
+        {shownEntry ? (
+          <DockEntryStop
+            cancelRoomRun={cancelRoomRun}
+            entry={shownEntry}
+            scopeKey={scopeKey}
+          />
+        ) : null}
       </div>
     </div>
   );
@@ -1194,57 +1566,6 @@ function DockEntryStop({
   );
 }
 
-function DockEntryResend({
-  entry,
-  redeliverRoomRun,
-  scopeKey,
-}: {
-  entry: AgentStreamingDockEntry;
-  redeliverRoomRun?: (runId: string) => Promise<TeamHubRoomRunRedeliverResult>;
-  scopeKey: readonly string[];
-}) {
-  const { runId, runtimeStatus } = entry;
-  if (!runId || !redeliverRoomRun || !runtimeStatus?.unconfirmedFollowUps)
-    return null;
-  return (
-    <AgentRunResendButton
-      controlKey={entry.agent.id}
-      key={runId}
-      name={entry.agent.display_name}
-      redeliver={() => redeliverRoomRun(runId)}
-      runId={runId}
-      scopeKey={scopeKey}
-    />
-  );
-}
-
-function DockEntryDismiss({
-  entry,
-  onDismiss,
-}: {
-  entry: AgentStreamingDockEntry;
-  onDismiss: (runStatusId: string) => void;
-}) {
-  const t = useT();
-  const { runtimeStatus } = entry;
-  if (!runtimeStatus || !isTerminalDockStatus(runtimeStatus)) return null;
-  const label = t(m.dismissAgentStatus, { name: entry.agent.display_name });
-  return (
-    <Button
-      aria-label={label}
-      className="size-7 shrink-0 text-app-subtle hover:bg-transparent hover:text-app-ink"
-      data-voice-close
-      onClick={() => onDismiss(runtimeStatus.runStatus.id)}
-      size="compactIcon"
-      title={label}
-      tone="ghost"
-      type="button"
-    >
-      <Icon icon={Cancel01Icon} size={14} />
-    </Button>
-  );
-}
-
 function isTerminalDockStatus(row: AgentRunStatusView): boolean {
   return (
     row.state === "Failed" ||
@@ -1262,16 +1583,26 @@ function isTimestampAfter(later: string, earlier: string): boolean {
   return later > earlier;
 }
 
-function dockRuntimeStatuses(
+function isWaitingOnDecision(
+  row: AgentRunStatusView,
+  waitingDecisionSince: ReadonlyMap<string, string> | undefined,
+): boolean {
+  const cardAt = waitingDecisionSince?.get(row.runStatus.agent.id);
+  return (
+    (row.state === "Failed" || row.state === "Stopped") &&
+    cardAt !== undefined &&
+    Date.parse(cardAt) >= Date.parse(row.runStatus.created_at)
+  );
+}
+
+function latestRunStatusesByAgent(
   runStatuses: readonly TeamHubRunStatus[],
   runtimePresentationEventsByRunStatusId: Readonly<
     Record<string, readonly TeamHubRuntimePresentationEventRecord[]>
   >,
-  cache: RuntimeTimelineViewCache,
+  cache: RuntimeTimelineViewCache | undefined,
   t: Translate,
-  agentRuntimeUpdatedAtByActorId: Readonly<Record<string, string>>,
-  dismissedRunStatusIds: readonly string[],
-) {
+): AgentRunStatusView[] {
   const latestByAgent = new Map<string, TeamHubRunStatus>();
   for (const runStatus of runStatuses) {
     const current = latestByAgent.get(runStatus.agent.id);
@@ -1296,26 +1627,76 @@ function dockRuntimeStatuses(
     runStatuses: [...latestByAgent.values()],
     runtimePresentationEventsByRunStatusId,
     t,
-  }).filter((row) => {
+  });
+}
+
+function isHiddenByRuntimeUpdate(
+  row: AgentRunStatusView,
+  agentRuntimeUpdatedAtByActorId: Readonly<Record<string, string>>,
+): boolean {
+  if (
+    (row.state !== "Failed" && row.state !== "Stopped") ||
+    row.unconfirmedFollowUps
+  ) {
+    return false;
+  }
+  const agentRuntimeUpdatedAt =
+    agentRuntimeUpdatedAtByActorId[row.runStatus.agent.id];
+  return Boolean(
+    agentRuntimeUpdatedAt &&
+    isTimestampAfter(agentRuntimeUpdatedAt, row.runStatus.updated_at),
+  );
+}
+
+/** Live Runs and Runs awaiting a decision card stay in the status dock above the composer. */
+function dockRuntimeStatuses(
+  runStatuses: readonly TeamHubRunStatus[],
+  runtimePresentationEventsByRunStatusId: Readonly<
+    Record<string, readonly TeamHubRuntimePresentationEventRecord[]>
+  >,
+  cache: RuntimeTimelineViewCache | undefined,
+  t: Translate,
+  agentRuntimeUpdatedAtByActorId: Readonly<Record<string, string>>,
+  waitingDecisionSince: ReadonlyMap<string, string> | undefined,
+) {
+  return latestRunStatusesByAgent(
+    runStatuses,
+    runtimePresentationEventsByRunStatusId,
+    cache,
+    t,
+  ).filter((row) => {
     if (isLiveAgentRunStatus(row)) return true;
-    if (!isTerminalDockStatus(row)) return false;
-    if (dismissedRunStatusIds.includes(row.runStatus.id)) return false;
-    // Never auto-hide Needs attention or runs with unconfirmed follow-ups so
-    // the user's Resend action stays reachable.
     if (
-      (row.state === "Failed" || row.state === "Stopped") &&
-      !row.unconfirmedFollowUps
+      isWaitingOnDecision(row, waitingDecisionSince) &&
+      !isHiddenByRuntimeUpdate(row, agentRuntimeUpdatedAtByActorId)
     ) {
-      const agentRuntimeUpdatedAt =
-        agentRuntimeUpdatedAtByActorId[row.runStatus.agent.id];
-      if (
-        agentRuntimeUpdatedAt &&
-        isTimestampAfter(agentRuntimeUpdatedAt, row.runStatus.updated_at)
-      ) {
-        return false;
-      }
+      return true;
     }
-    return true;
+    return false;
+  });
+}
+
+/** Ended Failed/Stopped/Needs-attention Runs render as centered system pills inside the timeline. */
+function timelineTerminalRunStatuses(
+  runStatuses: readonly TeamHubRunStatus[],
+  runtimePresentationEventsByRunStatusId: Readonly<
+    Record<string, readonly TeamHubRuntimePresentationEventRecord[]>
+  >,
+  cache: RuntimeTimelineViewCache,
+  t: Translate,
+  agentRuntimeUpdatedAtByActorId: Readonly<Record<string, string>>,
+  waitingDecisionSince: ReadonlyMap<string, string> | undefined,
+) {
+  return latestRunStatusesByAgent(
+    runStatuses,
+    runtimePresentationEventsByRunStatusId,
+    cache,
+    t,
+  ).filter((row) => {
+    if (isLiveAgentRunStatus(row)) return false;
+    if (!isTerminalDockStatus(row)) return false;
+    if (isWaitingOnDecision(row, waitingDecisionSince)) return false;
+    return !isHiddenByRuntimeUpdate(row, agentRuntimeUpdatedAtByActorId);
   });
 }
 
@@ -1329,18 +1710,18 @@ function dockEntryLine(
   // A Run that ended after its Agent asked this Human for something, such as
   // a macOS permission, is waiting on them, not broken. A card from before
   // the Run says nothing about why this Run ended.
-  const cardAt = waitingDecisionSince?.get(entry.key);
-  if (
-    (status.state === "Failed" || status.state === "Stopped") &&
-    cardAt !== undefined &&
-    Date.parse(cardAt) >= Date.parse(status.runStatus.created_at)
-  )
+  if (isWaitingOnDecision(status, waitingDecisionSince)) {
     return { tone: "waiting", text: t(m.waitingForDecision) };
+  }
   return status.line;
 }
 
 function statusLineText(content: AgentStatusLineContent, t: Translate) {
-  return content.tone === "wait" ? t(m.starting) : content.text;
+  return content.tone === "wait"
+    ? content.queueAhead && content.queueAhead > 0
+      ? t(m.queuedAhead, { count: content.queueAhead })
+      : t(m.starting)
+    : content.text;
 }
 
 /** The line's text; a long-running Activity's minutes follow it directly. */
@@ -1352,8 +1733,18 @@ function StatusLineText({
   minutes?: number;
 }) {
   const t = useT();
-  if (content.tone === "wait")
-    return <TypingDots className="text-app-subtle" />;
+  if (content.tone === "wait") {
+    return (
+      <span className="flex min-w-0 items-center gap-1.5">
+        <TypingDots className="text-app-subtle" />
+        {content.queueAhead && content.queueAhead > 0 ? (
+          <span className="min-w-0 truncate leading-4 text-app-subtle tabular-nums">
+            {t(m.queuedAhead, { count: content.queueAhead })}
+          </span>
+        ) : null}
+      </span>
+    );
+  }
   const ended =
     content.tone === "danger" ||
     content.tone === "warn" ||
@@ -1364,33 +1755,60 @@ function StatusLineText({
         "block min-w-0 truncate leading-4",
         content.tone === "live" && "town-status-shimmer",
         content.tone === "muted" && "text-app-subtle",
-        ended && "text-app-muted",
+        content.tone === "danger" && "text-app-ink",
+        (content.tone === "warn" || content.tone === "waiting") &&
+          "text-app-muted",
       )}
     >
       {content.text}
     </span>
   );
-  // An ended Run reads as a quiet note: an amber dot, never error red, so a
-  // hiccup does not look like a broken product. The line opens the Activity
-  // panel, where the full reason is.
+  // Ended Runs distinguish failure (danger dot) from interruption or waiting
+  // (warning dot) without flooding the line in error color.
   if (ended)
     return (
       <span className="flex min-w-0 items-center gap-1.5">
         <span
           aria-hidden="true"
           className={cn(
-            "size-1.5 shrink-0 rounded-full bg-app-warning",
+            "size-1.5 shrink-0 rounded-full",
+            content.tone === "danger" ? "bg-app-danger" : "bg-app-warning",
             content.tone === "waiting" && "motion-safe:animate-pulse",
           )}
         />
         {text}
         {content.tone === "danger" ? (
-          <span className="shrink-0 leading-4 text-app-subtle underline decoration-app-border-strong underline-offset-2">
+          <span className="shrink-0 leading-4 text-app-muted underline decoration-app-border-strong underline-offset-2">
             {t(m.details)}
           </span>
         ) : null}
       </span>
     );
+  if (content.tone === "muted" && content.indicator) {
+    return (
+      <span className="flex min-w-0 items-center gap-1.5">
+        {content.indicator === "sparkle" ? (
+          <Icon
+            className="shrink-0 text-app-subtle"
+            icon={SparklesIcon}
+            size={13}
+          />
+        ) : content.indicator === "clock" ? (
+          <Icon
+            className="shrink-0 text-app-subtle"
+            icon={Clock01Icon}
+            size={13}
+          />
+        ) : (
+          <span
+            aria-hidden="true"
+            className="size-1.5 shrink-0 rounded-full bg-app-subtle/70"
+          />
+        )}
+        {text}
+      </span>
+    );
+  }
   if (!minutes) return text;
   return (
     <span className="flex min-w-0 items-center gap-1">

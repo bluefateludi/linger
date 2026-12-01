@@ -34,6 +34,7 @@ import {
   createContextViewContent,
   type ContextViewContent,
 } from "./context-view-content.js";
+import { renderStaticPrefixBundle } from "../prompt/static-prefixes.js";
 import { RunnerDebugInspection } from "./runner-debug-inspection.js";
 import type {
   AgentCliCredentialEnsure,
@@ -59,6 +60,13 @@ import {
   type LocalModelActionAck,
   type LocalModelActionCommand,
 } from "./runner-local-models.js";
+import {
+  RunnerLocalSpeech,
+  type LocalAsrTranscribeCommand,
+  type LocalAsrTranscribeResult,
+  type LocalSpeechActionAck,
+  type LocalSpeechActionCommand,
+} from "./runner-local-speech.js";
 import { RunnerOperationPreparation } from "./runner-operation-preparation.js";
 import type {
   RunnerCapacityPermit,
@@ -150,6 +158,7 @@ export class RunnerGateway
   readonly #queue: ModelQueue;
   readonly #computerTools: RunnerComputerTools;
   readonly #localModels: RunnerLocalModels;
+  readonly #localSpeech: RunnerLocalSpeech;
   constructor(options: RunnerGatewayOptions) {
     const context = createRunnerGatewayContext(options);
     const owners: RunnerGatewayControllers = {
@@ -165,6 +174,7 @@ export class RunnerGateway
       queue: () => this.#queue,
       computerTools: () => this.#computerTools,
       localModels: () => this.#localModels,
+      localSpeech: () => this.#localSpeech,
       contextViewContent: () => this.contextViewContent,
     };
     this.#connections = new RunnerConnections(context, owners);
@@ -217,12 +227,15 @@ export class RunnerGateway
     );
     this.#computerTools = new RunnerComputerTools(context, owners);
     this.#localModels = new RunnerLocalModels(context, owners);
+    this.#localSpeech = new RunnerLocalSpeech(context, owners);
     validateRunnerGatewayContext(context);
     if (options.contextContent) {
       this.contextViewContent = createContextViewContent({
         ...options.contextContent,
         isCurrentConnection: (computerId, connectionEpoch) =>
           this.#connections.isCurrentConnection(computerId, connectionEpoch),
+        staticPrefixes: () =>
+          renderStaticPrefixBundle(context.deploymentFeatures),
       });
     }
   }
@@ -290,8 +303,13 @@ export class RunnerGateway
   async acquireOperationCapacity(
     target: RunnerCapacityTarget,
     signal: AbortSignal,
+    onQueueWait?: (queueAhead: number) => void,
   ): Promise<RunnerCapacityPermit> {
-    return this.#operations.acquireOperationCapacity(target, signal);
+    return this.#operations.acquireOperationCapacity(
+      target,
+      signal,
+      onQueueWait,
+    );
   }
 
   async startOperation(
@@ -365,6 +383,18 @@ export class RunnerGateway
     command: LocalModelActionCommand,
   ): Promise<LocalModelActionAck> {
     return this.#localModels.act(command);
+  }
+
+  async actOnLocalSpeech(
+    command: LocalSpeechActionCommand,
+  ): Promise<LocalSpeechActionAck> {
+    return this.#localSpeech.act(command);
+  }
+
+  async transcribeLocalAsr(
+    command: LocalAsrTranscribeCommand,
+  ): Promise<LocalAsrTranscribeResult> {
+    return this.#localSpeech.transcribe(command);
   }
 
   async modelSource(command: LocalModelSourceCommand) {

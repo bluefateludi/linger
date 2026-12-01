@@ -8,6 +8,7 @@ import {
   app,
   desktopCapturer,
   dialog,
+  net,
   powerMonitor,
   powerSaveBlocker,
   session,
@@ -17,6 +18,7 @@ import {
 
 import { lingerHome } from "@linger/local-installation/home";
 
+import { matchLanguage, translator } from "../i18n/language.js";
 import { quitRequested } from "./app-window.js";
 import { BundleStoreModule } from "./bundle-store.js";
 import { BundleUpdaterModule } from "./bundle-updater.js";
@@ -26,7 +28,7 @@ import {
   protectWithDaemon,
   spawnDaemon,
 } from "./computer-daemon.js";
-import { ConfigStore } from "./config.js";
+import { openConfig, type UnreadableConfig } from "./config.js";
 import { DesktopIpcModule } from "./desktop-ipc.js";
 import { readDevLocalmodelsOverride } from "./dev-localmodels.js";
 import { dialogMessages } from "./dialogs.messages.js";
@@ -49,8 +51,10 @@ import {
 } from "./v2-runtime-helpers.js";
 import { createV2DatabaseBackupHooks } from "./v2-db-backup.js";
 import { createFailedServiceLogReader } from "./v2-service-logs.js";
+import { LocalModelsStorage } from "./local-models-storage.js";
 import {
   LocalServerModule,
+  signInWithLocalIdentity,
   signInWithPassword,
   type SourceArchive,
   type SourceDependencies,
@@ -72,11 +76,13 @@ import { loginShellEnvironment, withLoginShell } from "./shell-env.js";
 import { markStartMenuShortcut } from "./start-menu-shortcut.js";
 import { StatusModule } from "./status.js";
 import { SystemPermissions } from "./system-permissions.js";
+import { createProxiedFetch } from "./system-proxy.js";
 import { TrayModule } from "./tray.js";
 import { updateNotice } from "./tray-menu.js";
 import { UpdaterModule, updateInstallFor } from "./updater.js";
 import { WindowManagerModule, registerAppScheme } from "./window-manager.js";
 import { WorkspaceGrantsModule } from "./workspace-grants.js";
+import { leaveInstallDir } from "./working-directory.js";
 
 declare const __DESKTOP_VERSION__: string;
 declare const __SOURCE_ARCHIVE__: SourceArchive | null;
@@ -130,6 +136,17 @@ async function main(): Promise<void> {
   const log = fileLogger(path.join(userData, "logs"), {
     stderr: !app.isPackaged,
   });
+  // Before any module spawns a child that would inherit installDir as cwd;
+  // Chromium's helpers already started there but exit with this process.
+  const chdirError = leaveInstallDir({
+    platform: process.platform,
+    directory: userData,
+  });
+  if (chdirError)
+    log.warn("app.chdir_failed", {
+      directory: userData,
+      error: String(chdirError),
+    });
   if (userDataMove?.outcome === "kept")
     log.warn("desktop.legacy_user_data_kept", {
       legacy: userDataMove.legacy,
@@ -157,10 +174,18 @@ async function main(): Promise<void> {
     });
   const background = process.argv.includes("--background");
   const envServer = parseServerUrl(process.env.LINGER_SERVER_URL ?? "");
-  const config = new ConfigStore(
+  // A config.json that exists but cannot be read stops the start here,
+  // before any module could take this computer for a new one.
+  const config = await openConfig(
     path.join(userData, "config.json"),
     envServer ? { serverUrl: envServer } : {},
+    log,
+    askAboutUnreadableConfig,
   );
+  if (!config) {
+    app.exit(0);
+    return;
+  }
   config.ensureInstallId();
   const defaultDisplayName = os.hostname();
   const daemonDirectory = path.join(userData, "computer");
@@ -212,6 +237,17 @@ async function main(): Promise<void> {
       : undefined;
   };
   const loginShell = resolveLoginShell(log);
+  const outboundFetch = createProxiedFetch({
+    env: process.env,
+    loginShellEnv: loginShell,
+    defaultFetch: (input, init) => net.fetch(input, init),
+    createProxySession: () =>
+      session.fromPartition("linger-outbound-proxy", { cache: false }),
+    onResolved: ({ source, ms }) =>
+      log.info("desktop.outbound_proxy", { source, ms }),
+    onError: (error) =>
+      log.warn("desktop.outbound_proxy_failed", { error: String(error) }),
+  });
   const shellDaemonPath = daemonExecutable();
   const nodeBinaryName = process.platform === "win32" ? "node.exe" : "node";
   const bundleStoreRef: { current?: BundleStoreModule } = {};
@@ -246,12 +282,17 @@ async function main(): Promise<void> {
       signInWithPassword(server, email, password, (cookie) =>
         session.defaultSession.cookies.set({ url: server.origin, ...cookie }),
       ),
+    signInLocal: (server) =>
+      signInWithLocalIdentity(server, (cookie) =>
+        session.defaultSession.cookies.set({ url: server.origin, ...cookie }),
+      ),
     sessionCookie: webSessionCookie,
     // On Linux the sign-in needs to know when no browser opened.
     openExternal: (url) =>
       process.platform === "linux" ? openWithXdg(url) : shell.openExternal(url),
     // The system proxy (fixed or PAC) the voice services reach Soniox with.
     resolveProxy: (url) => session.defaultSession.resolveProxy(url),
+    loginShellEnv: loginShell,
   });
   // Until this computer is connected, the setup window comes first.
   const needsSetup = !config.get().computerId;
@@ -333,6 +374,8 @@ async function main(): Promise<void> {
       ? updateInstallFor(process.platform, process.execPath, existsSync)
       : undefined,
     downloadDirectory: path.join(userData, "updates"),
+    logDirectory: path.join(userData, "logs"),
+    fetch: outboundFetch,
     prepareUpdate: (stagedPath, signal) =>
       localServer.prepareUpdateTool(stagedPath, signal),
     announce: (state) => {
@@ -465,6 +508,7 @@ async function main(): Promise<void> {
     target: bundleTarget,
     enabled: app.isPackaged || process.env.LINGER_ENABLE_BUNDLE_UPDATER === "1",
     isLocalMode: isLocalServerMode,
+    fetch: outboundFetch,
     ...(bundlePublicKey ? { publicKey: bundlePublicKey } : {}),
     ...(bundleCheckDelayMs !== undefined
       ? { checkDelayMs: bundleCheckDelayMs }
@@ -755,6 +799,12 @@ async function main(): Promise<void> {
       shellVersion,
       ...(desktopPermissions ? { permissions: desktopPermissions } : {}),
       driverUpdater,
+      localModelsStorage: new LocalModelsStorage({
+        resolveBaseDir: () => computerDaemon.localmodelsBaseDirectory(),
+        openPath: (directoryPath) => shell.openPath(directoryPath),
+        openWithXdg,
+        showItemInFolder: (filePath) => shell.showItemInFolder(filePath),
+      }),
     }),
   ];
   const host = new ModuleHost(modules, { config, log, bus });
@@ -824,6 +874,35 @@ async function main(): Promise<void> {
       language.t(dialogMessages.startFailed, { error: String(error) }),
     );
     app.exit(1);
+  }
+}
+
+// Asks what to do about a config.json that exists but cannot be read: true
+// to read it again (Try Again), false to quit. Show File points at it. The
+// settings are what is unreadable, so the dialog speaks the system's
+// language.
+async function askAboutUnreadableConfig({
+  file,
+  reason,
+}: UnreadableConfig): Promise<boolean> {
+  const t = translator(matchLanguage(app.getPreferredSystemLanguages()));
+  for (;;) {
+    const { response } = await dialog.showMessageBox({
+      type: "error",
+      title: "Linger",
+      message: t(dialogMessages.configUnreadable),
+      detail: t(dialogMessages.configUnreadableDetail, { file, reason }),
+      buttons: [
+        t(dialogMessages.tryAgain),
+        t(dialogMessages.showFile),
+        t(dialogMessages.quit),
+      ],
+      defaultId: 0,
+      cancelId: 2,
+      noLink: true,
+    });
+    if (response !== 1) return response === 0;
+    shell.showItemInFolder(file);
   }
 }
 

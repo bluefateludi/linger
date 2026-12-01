@@ -6,11 +6,15 @@ import {
   actionErrorCopy,
   concurrencyCopy,
   debugBannerCopy,
+  degradedBadgeCopy,
+  degradedDetailCopy,
   engineBadgeCopy,
   engineHintCopy,
   hostBlockerCopy,
+  loadNoRoomRefusalCopy,
   modelErrorCopy,
   modelErrorShortCopy,
+  pressureWarningCopy,
   unavailableCopy,
   unavailableShortCopy,
 } from "./local-models-copy";
@@ -28,15 +32,13 @@ import {
   localSwitchTargets,
   makeRoomSelection,
   makesRoom,
-  memoryGuidance,
   memoryReclaimable,
-  memorySegments,
-  memorySummary,
   modelBaseName,
   modelCapabilities,
   modelEntries,
   modelGroupKey,
   parametersLabel,
+  parseLocalModelRefusalDetails,
   placeName,
   poolLabel,
   poolOtherBytes,
@@ -105,58 +107,6 @@ describe("local models rules", () => {
     expect(placeName(view, undefined, translate)).toBeUndefined();
   });
 
-  it("adds up GPU memory, or the memory of a Computer without GPUs", () => {
-    expect(memorySummary(labView())).toEqual({
-      freeBytes: gb(2.6) + gb(22.9),
-      gpu: true,
-      totalBytes: gb(24) * 2,
-      usedBytes: gb(21.4) + gb(1.1),
-    });
-    expect(memorySummary(macView())).toEqual({
-      freeBytes: gb(51.2) - gb(14.3),
-      gpu: false,
-      totalBytes: gb(51.2),
-      usedBytes: gb(14.3),
-    });
-  });
-
-  it("derives memory bar segments from the same pools as memorySummary", () => {
-    const view = labView({
-      pools: [
-        {
-          ...gpuPool(0, 24, [
-            { gb: 10, id: "shared:Q4", name: "Shared Model" },
-            { component: true, gb: 1.5, id: "embed", name: "Embeddings" },
-          ]),
-          used_bytes: gb(15.5),
-        },
-        gpuPool(1, 24, [{ gb: 6, id: "shared:Q4", name: "Shared Model" }]),
-        // System RAM should be excluded when GPUs are present, matching memorySummary.
-        {
-          ...memoryPool("system", 64, [
-            { gb: 8, id: "ram-only:Q4", name: "RAM Model" },
-          ]),
-          used_bytes: gb(20),
-        },
-      ],
-    });
-    expect(memorySegments(view)).toEqual({
-      componentBytes: gb(1.5),
-      models: [{ bytes: gb(16), id: "shared:Q4", name: "Shared Model" }],
-      otherBytes: gb(4),
-      unaccountedBytes: 0,
-    });
-
-    expect(memorySegments(macView())).toEqual({
-      componentBytes: 0,
-      models: [
-        { bytes: gb(14.3), id: "gpt-oss-20b:Q4_K_M", name: "GPT-OSS 20B" },
-      ],
-      otherBytes: 0,
-      unaccountedBytes: 0,
-    });
-  });
-
   it("attributes other apps memory only to external holders and separates unaccounted overhead", () => {
     // 16 GB card with 7.5 GB model, 15 GB total used.
     // external_holders has desktop apps using 0.2 GB.
@@ -205,211 +155,6 @@ describe("local models rules", () => {
     };
     expect(poolOtherBytes(cappedPool)).toBe(gb(7.5));
     expect(poolUnaccountedBytes(cappedPool)).toBe(0);
-  });
-
-  it("does not trigger close-apps memory guidance when residual is system/engine overhead", () => {
-    // 16 GB card with 7.5 GB loaded model, 15 GB used (only 1 GB free).
-    // external_holders is empty. A 4 GB model cannot fit, but closing apps won't help.
-    const poolNoOtherApps = {
-      ...gpuPool(0, 16, [
-        { gb: 7.5, id: "inkling-2-mini", name: "Inkling 2 Mini" },
-      ]),
-      external_holders: [],
-      used_bytes: gb(15),
-    };
-    const view = labView({
-      models: [
-        modelView(
-          localModel({
-            id: "medium:Q4",
-            memory_bytes: gb(4),
-            name: "Medium",
-            pool: "gpu:0",
-          }),
-        ),
-      ],
-      pools: [poolNoOtherApps],
-    });
-    // memoryGuidance should be null because otherBytes is 0.
-    expect(memoryGuidance(view)).toBeNull();
-  });
-
-  it("detects external app memory and surfaces cleanup guidance when it blocks models", () => {
-    expect(memoryGuidance(labView())).toBeNull();
-    expect(memoryGuidance(macView())).toBeNull();
-
-    const busyGpu = {
-      ...gpuPool(0, 24, [{ gb: 4, id: "small", name: "Small" }]),
-      used_bytes: gb(18),
-    };
-    expect(poolOtherBytes(busyGpu)).toBe(gb(14));
-    const eightGbAvailableView = labView({
-      models: [
-        modelView(
-          localModel({
-            id: "small:Q4",
-            memory_bytes: gb(5),
-            name: "Small",
-            pool: "gpu:0",
-          }),
-        ),
-      ],
-      pools: [busyGpu],
-    });
-    expect(memoryGuidance(eightGbAvailableView)).toBeNull();
-
-    const constrainedGpuView = labView({
-      models: [
-        modelView(
-          localModel({
-            id: "medium:Q4",
-            memory_bytes: gb(12),
-            name: "Medium",
-            pool: "gpu:0",
-          }),
-        ),
-      ],
-      pools: [busyGpu],
-    });
-    expect(memoryGuidance(constrainedGpuView)).toMatchObject({
-      gpu: true,
-      kind: "constrained_pool",
-      otherBytes: gb(14),
-    });
-
-    // A game holds 14 GB on a 24 GB card, so a 14 GB model is marked MEMORY_INSUFFICIENT.
-    const blockedDownloadModel = localModel({
-      availability: {
-        downloadable: false,
-        reason: {
-          code: "MEMORY_INSUFFICIENT",
-          have_bytes: gb(6),
-          need_bytes: gb(14),
-        },
-      },
-      fit: "none",
-      id: "qwen3.8-27b:IQ3_S",
-      name: "Qwen3.8 27B",
-      pool: undefined,
-    });
-    const blockedDownload = labView({
-      models: [modelView(blockedDownloadModel)],
-      pools: [busyGpu],
-    });
-    expect(memoryReclaimable(blockedDownload, blockedDownloadModel)).toBe(true);
-    expect(memoryGuidance(blockedDownload)).toMatchObject({
-      gpu: true,
-      kind: "blocked_download",
-      otherBytes: gb(14),
-    });
-
-    // On an 8 GB GPU + 64 GB RAM host, a 40 GB GPU-pool miss cannot fit by closing browser GPU tabs.
-    const smallGpuBusy = labView({
-      computer: {
-        ...labView().computer,
-        host: {
-          ...labView().computer.host!,
-          gpus: [
-            {
-              free_bytes: gb(4),
-              index: 0,
-              name: "RTX 4060",
-              total_bytes: gb(8),
-            },
-          ],
-          ram_total_bytes: gb(64),
-        },
-      },
-      pools: [{ ...gpuPool(0, 8), used_bytes: gb(4) }],
-    });
-    const fortyGbModel = localModel({
-      availability: {
-        downloadable: false,
-        reason: {
-          code: "MEMORY_INSUFFICIENT",
-          have_bytes: gb(4),
-          need_bytes: gb(40),
-        },
-      },
-      fit: "none",
-      id: "huge:Q4",
-      name: "Huge 40B",
-      pool: undefined,
-    });
-    expect(memoryReclaimable(smallGpuBusy, fortyGbModel)).toBe(false);
-
-    const blockedLoadModel = localModel({
-      id: "gemma3-12b:Q4_K_M",
-      memory_bytes: gb(10),
-      name: "Gemma 3 12B",
-      note: { code: "NO_ROOM_TO_LOAD" },
-      pool: "gpu:0",
-      state: "idle",
-    });
-    const blockedLoad = labView({
-      models: [modelView(blockedLoadModel)],
-      pools: [busyGpu],
-    });
-    expect(loadCheck(blockedLoad, blockedLoadModel)?.freeBytes).toBe(gb(6));
-    expect(memoryGuidance(blockedLoad)).toMatchObject({
-      gpu: true,
-      kind: "blocked_load",
-      otherBytes: gb(14),
-    });
-
-    const multiSpaceGpu = {
-      ...gpuPool(0, 96, [{ gb: 21, id: "loaded:Q4", name: "Loaded" }]),
-      used_bytes: gb(83),
-    };
-    const multiSpaceSystem = {
-      ...memoryPool("system", 400),
-      used_bytes: gb(340),
-    };
-    const gpuConstrainedWithBusyRam = labView({
-      models: [
-        modelView(
-          localModel({
-            id: "big-gpu:Q4",
-            memory_bytes: gb(40),
-            name: "Big GPU Model",
-            pool: "gpu:0",
-          }),
-        ),
-      ],
-      pools: [multiSpaceGpu, multiSpaceSystem],
-    });
-    expect(memoryGuidance(gpuConstrainedWithBusyRam)).toEqual({
-      freeBytes: gb(13),
-      gpu: true,
-      kind: "constrained_pool",
-      otherBytes: gb(62),
-      totalBytes: gb(96),
-    });
-
-    const cleanGpuBusyRam = labView({
-      models: [
-        modelView(
-          localModel({
-            fit: "system",
-            id: "ram-only:Q4",
-            memory_bytes: gb(80),
-            name: "System RAM Model",
-            pool: "system",
-          }),
-        ),
-      ],
-      pools: [
-        gpuPool(0, 96, [{ gb: 21, id: "loaded:Q4", name: "Loaded" }]),
-        multiSpaceSystem,
-      ],
-    });
-    expect(memoryGuidance(cleanGpuBusyRam)).toEqual({
-      freeBytes: gb(60),
-      gpu: false,
-      kind: "constrained_pool",
-      otherBytes: gb(340),
-      totalBytes: gb(400),
-    });
   });
 
   it("orders local switch targets with loaded models first, then recommended, then largest", () => {
@@ -706,24 +451,6 @@ describe("local models rules", () => {
     ).toBe("0% · 1 MB/s · 1h left");
     expect(contextLabel(512, translate)).toBe("512 tokens");
     expect(contextLabel(131_072, translate)).toBe("128K tokens");
-
-    // A stopped download does not trigger blocked_load memory guidance.
-    const stoppedDownloadView = labView({
-      models: [
-        modelView(
-          localModel({
-            error: { code: "NETWORK_UNAVAILABLE" },
-            id: "stopped:Q4",
-            memory_bytes: gb(20),
-            name: "Stopped",
-            pool: "gpu:0",
-            state: "failed",
-          }),
-        ),
-      ],
-      pools: [{ ...gpuPool(0, 24), used_bytes: gb(12) }],
-    });
-    expect(memoryGuidance(stoppedDownloadView)).toBeNull();
   });
 });
 
@@ -1075,11 +802,6 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
       pools: [gpuPool(0, 24), busySystemPool],
     });
     expect(memoryReclaimable(view, busyRamModel)).toBe(true);
-    expect(memoryGuidance(view)).toMatchObject({
-      gpu: false,
-      kind: "blocked_download",
-      otherBytes: gb(28),
-    });
 
     // Clean system pool with busy GPU does not mark a RAM shortfall reclaimable.
     const cleanRamBusyGpu = labView({
@@ -1620,5 +1342,80 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
     expect(
       dualActiveSections.onComputer.map((g) => g.defaultEntry.model.id),
     ).toEqual(["qwen3.8-27b:UD-Q4_K_M", "qwen3.8-27b-iq3s:UD-IQ3_S"]);
+  });
+
+  it("gates elastic pre-load checks against minimum_memory_bytes and parses refusal details", () => {
+    const elasticModel = localModel({
+      id: "elastic:Q4",
+      memory_bytes: gb(14),
+      minimum_memory_bytes: gb(6),
+      name: "Elastic 14B",
+      pool: "gpu:0",
+      state: "idle",
+    });
+    // 10 GB free: below full memory_bytes (14 GB), above minimum_memory_bytes (6 GB) -> allowed!
+    const roomForFloor = labView({
+      models: [modelView(elasticModel)],
+      pools: [{ ...gpuPool(0, 24), used_bytes: gb(14) }],
+    });
+    expect(loadCheck(roomForFloor, elasticModel)).toBeNull();
+
+    // 4 GB free: below minimum_memory_bytes (6 GB) -> Make Room with needBytes = 6 GB, shortfall = 2 GB.
+    const belowFloor = labView({
+      models: [modelView(elasticModel)],
+      pools: [{ ...gpuPool(0, 24), used_bytes: gb(20) }],
+    });
+    const check = loadCheck(belowFloor, elasticModel);
+    expect(check).not.toBeNull();
+    expect(check?.needBytes).toBe(gb(6));
+    expect(check?.freeBytes).toBe(gb(4));
+    expect(check!.needBytes - check!.freeBytes).toBe(gb(2));
+
+    const parsed = parseLocalModelRefusalDetails([
+      { field: "pool", reason: "unified" },
+      { field: "need_bytes", reason: String(gb(10)) },
+      { field: "free_bytes", reason: String(gb(6)) },
+      { field: "shortfall_bytes", reason: String(gb(4)) },
+      { field: "can_force", reason: "true" },
+    ]);
+    expect(parsed).toEqual({
+      canForce: true,
+      freeBytes: gb(6),
+      needBytes: gb(10),
+      pool: "unified",
+      shortfallBytes: gb(4),
+    });
+    expect(loadNoRoomRefusalCopy(parsed, translate)).toBe(
+      "Needs 4 GB more free memory (6 GB free, 10 GB minimum required).",
+    );
+
+    const degraded = localModel({
+      degraded: true,
+      effective_posture: { context_tokens: 32_768, slots: 1 },
+      id: "degraded:Q4",
+      memory_pressure_warning: {
+        budget_bytes: gb(12),
+        free_bytes: gb(1.5),
+        level: "soft",
+        pool: "unified",
+      },
+      name: "Degraded",
+      requested_posture: { context_tokens: 65_536, slots: 2 },
+      state: "loaded",
+    });
+    expect(degradedBadgeCopy(degraded, translate)).toEqual({
+      label: "Low-memory mode · 1 slot · 32K",
+      title: "Requested: 2 slots · 64K → Active: 1 slot · 32K",
+    });
+    expect(degradedDetailCopy(degraded, translate)).toBe(
+      "Running in low-memory mode (1 slot · 32K instead of 2 slots · 64K) to fit current memory.",
+    );
+    expect(
+      pressureWarningCopy(degraded.memory_pressure_warning, translate),
+    ).toEqual({
+      detail:
+        "Loaded under tight memory — closing unused apps improves responsiveness.",
+      label: "Tight memory",
+    });
   });
 });

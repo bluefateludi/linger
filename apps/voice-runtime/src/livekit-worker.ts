@@ -21,12 +21,15 @@ import type { ASRProvider, ASRStream } from "./asr.js";
 import { DictationASRStream } from "./dictation-asr.js";
 import { asError } from "@linger/service-kit";
 import { VoiceFailure } from "./voice-failure.js";
+import { isLocalModelFailure } from "./local-asr.js";
 
-const asrFlushTimeoutMs = 5_000;
+const defaultAsrFlushTimeoutMs = 5_000;
+export const localAsrFlushTimeoutMs = 20_000;
 const teamHubCallbackBudgetMs = 8_000;
 export const teamHubCallbackRetryDelaysMs = [
   100, 250, 500, 1_000, 2_000, 4_000,
 ] as const;
+const maximumLocalAsrFailures = 3;
 const trackConsumerRetryDelaysMs = [
   250, 500, 1_000, 2_000, 4_000, 8_000,
 ] as const;
@@ -63,13 +66,19 @@ export class VoiceTrackWorker {
   private poisonedGeneration = -1;
   private readonly dictationCommitIds = new Set<string>();
 
+  private readonly asrFlushTimeoutMs: number;
+
   constructor(
     private readonly client: TeamHubVoiceRuntimeClient,
     private readonly asr: ASRProvider,
     private readonly onUnconfirmedShutdown: () => never = () => {
       throw new Error("Voice Runtime shutdown has unconfirmed transcript");
     },
-  ) {}
+    options?: { readonly asrFlushTimeoutMs?: number },
+  ) {
+    this.asrFlushTimeoutMs =
+      options?.asrFlushTimeoutMs ?? defaultAsrFlushTimeoutMs;
+  }
 
   async run(ctx: JobContext): Promise<void> {
     const roomName = ctx.job.room?.name;
@@ -178,6 +187,7 @@ export class VoiceTrackWorker {
                     );
                   },
                   retryDelaysMs: trackConsumerRetryDelaysMs,
+                  giveUp: giveUpOnLocalAsrFailure,
                   wait: (delayMs) =>
                     waitForAbortableDelay(delayMs, controller.signal),
                 }),
@@ -333,7 +343,7 @@ export class VoiceTrackWorker {
           5_000,
           "Voice input readiness timed out",
         );
-        readinessTimer = setInterval(() => {
+        const refreshReadiness = () => {
           if (controller.signal.aborted || readinessUpdate) return;
           readinessUpdate = withTimeout(
             renewReadiness(),
@@ -349,7 +359,15 @@ export class VoiceTrackWorker {
             .finally(() => {
               readinessUpdate = undefined;
             });
-        }, 2_000);
+        };
+        readinessTimer = setInterval(refreshReadiness, 2_000);
+        // Say at once that a loading speech model became ready, instead of at
+        // the next renewal.
+        if (this.asr.engineLoading?.())
+          void this.asr.engineSettled?.().then(async () => {
+            await readinessUpdate;
+            refreshReadiness();
+          });
       }
       eventTask = this.forwardEvents(
         voiceSessionId,
@@ -374,7 +392,7 @@ export class VoiceTrackWorker {
       await waitForASRFlush(
         opened,
         eventTask,
-        this.dictation ? 20_000 : asrFlushTimeoutMs,
+        this.dictation ? 20_000 : this.asrFlushTimeoutMs,
         30_000,
       );
       await this.reportTrackEnded(
@@ -532,6 +550,14 @@ export class VoiceTrackWorker {
         "linger.voice_purpose": this.dictation
           ? "chat_dictation"
           : "hardware_control",
+        // "1" while a speech engine that loads after open (local speech) is
+        // still loading its model, so the client can say so instead of
+        // Listening.
+        ...(this.asr.engineLoading
+          ? {
+              "linger.voice_asr_loading": this.asr.engineLoading() ? "1" : "",
+            }
+          : {}),
         ...(this.dictation && resetDictation
           ? {
               "linger.voice_dictation_failure": "",
@@ -929,14 +955,31 @@ export async function waitForAudioCompletionOrEventFailure(
   throw outcome.error;
 }
 
+/**
+ * A local speech model that failed to load stops the consumer at once, and
+ * any other model or engine failure after three in a row: the Computer
+ * answers the same way to every retry, and retrying for minutes only hides
+ * the failure from the person. An offline Computer or a timeout keeps the
+ * usual backoff, since it may come back.
+ */
+export function giveUpOnLocalAsrFailure(error: unknown, failures: number) {
+  return (
+    isLocalModelFailure(error) &&
+    (!error.recoverable || failures >= maximumLocalAsrFailures)
+  );
+}
+
 export async function retryVoiceTrackConsumer({
   consume,
+  giveUp,
   isStopped,
   onFailure,
   retryDelaysMs,
   wait,
 }: {
   consume: () => Promise<void>;
+  /** Ends the retries with this failure, given how many happened in a row. */
+  giveUp?: (error: unknown, failures: number) => boolean;
   isStopped: () => boolean;
   onFailure: (error: unknown, retryInMs: number) => void;
   retryDelaysMs: readonly number[];
@@ -954,6 +997,7 @@ export async function retryVoiceTrackConsumer({
         throw error;
       }
       if (Date.now() - startedAt >= 60_000) attempt = 0;
+      if (giveUp?.(error, attempt + 1)) throw error;
       const retryInMs =
         retryDelaysMs[Math.min(attempt, retryDelaysMs.length - 1)] ?? 0;
       onFailure(error, retryInMs);
@@ -1146,6 +1190,55 @@ export function voicePurposeFromMetadata(
     return "hardware_control";
   if (purpose === "chat_dictation" || purpose === "chat_live") return purpose;
   throw new Error("Voice Runtime dispatch purpose is invalid");
+}
+
+export interface VoiceSpeechDispatchMetadata {
+  readonly provider: "local" | "cloud";
+  readonly computerId?: string;
+  readonly modelId?: string;
+  readonly language?: string;
+  readonly useGpu?: boolean;
+  readonly keepLoadedSeconds?: number;
+  readonly tenantId?: string;
+  readonly ownerActorId?: string;
+}
+
+export function voiceSpeechFromMetadata(
+  metadata: string,
+): VoiceSpeechDispatchMetadata | undefined {
+  let speech: unknown;
+  try {
+    speech = (JSON.parse(metadata) as { speech?: unknown }).speech;
+  } catch {
+    throw new Error("Voice Runtime dispatch metadata is invalid");
+  }
+  if (speech === undefined || speech === null) return undefined;
+  if (typeof speech !== "object" || Array.isArray(speech)) {
+    throw new Error("Voice Runtime dispatch speech metadata is invalid");
+  }
+  const record = speech as Record<string, unknown>;
+  if (record.provider !== "local" && record.provider !== "cloud") {
+    throw new Error("Voice Runtime dispatch speech provider is invalid");
+  }
+  const optionalString = (value: unknown): string | undefined =>
+    typeof value === "string" && value.trim().length > 0
+      ? value.trim()
+      : undefined;
+  const keepLoadedSeconds =
+    typeof record.keep_loaded_seconds === "number" &&
+    Number.isSafeInteger(record.keep_loaded_seconds)
+      ? record.keep_loaded_seconds
+      : undefined;
+  return {
+    provider: record.provider,
+    computerId: optionalString(record.computer_id),
+    modelId: optionalString(record.model_id),
+    language: optionalString(record.language),
+    useGpu: typeof record.use_gpu === "boolean" ? record.use_gpu : undefined,
+    keepLoadedSeconds,
+    tenantId: optionalString(record.tenant_id),
+    ownerActorId: optionalString(record.owner_actor_id),
+  };
 }
 
 export function serverDictationCommitRequest(

@@ -71,6 +71,9 @@ type Options struct {
 	// LocalModels runs owner-chosen localmodels library actions; nil
 	// refuses each with TOOL_NOT_INSTALLED.
 	LocalModels LocalModelLibrary
+	// LocalSpeech runs localmodels speech actions and loopback ASR
+	// transcriptions; nil refuses each with TOOL_NOT_INSTALLED.
+	LocalSpeech LocalSpeechLibrary
 	// ModelSource inspects, tests and switches the Computer's active model source.
 	ModelSource ModelSourceManager
 }
@@ -93,6 +96,14 @@ type LocalToolBinder interface {
 // catalog ahead of the first Operation implements it.
 type localToolPrewarmer interface {
 	Prewarm(context.Context)
+}
+
+// computerUseController is optional: a LocalToolBinder that tracks active
+// desktop Computer Use apps and supports stopping them implements it.
+type computerUseController interface {
+	ActiveComputerUseApps() []localtools.ComputerUseApp
+	StopComputerUseApp(bundleID string, pid int)
+	StopAllComputerUse()
 }
 
 type Daemon struct {
@@ -138,6 +149,15 @@ type Daemon struct {
 	// localModelsExternalHolders holds whether the current Agent Service
 	// declared serviceFeatureLocalModelsExternalHolders in its welcome.
 	localModelsExternalHolders atomic.Bool
+	// localModelsStorage holds whether the current Agent Service declared
+	// serviceFeatureLocalModelsStorage in its welcome.
+	localModelsStorage atomic.Bool
+	// localModelsAdmissionV2 holds whether the current Agent Service declared
+	// serviceFeatureLocalModelsAdmissionV2 in its welcome.
+	localModelsAdmissionV2 atomic.Bool
+	// localModelLoadingStatus holds whether the current Agent Service declared
+	// serviceFeatureLocalModelLoadingStatus in its welcome.
+	localModelLoadingStatus atomic.Bool
 	// modelInvokeOutcomes holds whether the current Agent Service declared
 	// serviceFeatureModelInvokeOutcomes in its welcome.
 	modelInvokeOutcomes atomic.Bool
@@ -168,6 +188,9 @@ type Daemon struct {
 	// antigravityUsageProvider holds whether the current Agent Service declared
 	// serviceFeatureAntigravityUsageProvider in its welcome.
 	antigravityUsageProvider atomic.Bool
+	// browserPairing holds whether the current Agent Service declared
+	// serviceFeatureBrowserPairing in its welcome.
+	browserPairing atomic.Bool
 	// authorityRevision counts, under admissionMu, the commands that can change
 	// what an accepted Operation may start with: Registration snapshots, Agent
 	// Runner commands and Context commands. A start whose revision is unchanged
@@ -188,13 +211,17 @@ type Daemon struct {
 	modelInvokeMu      sync.Mutex
 	modelInvokes       map[string]*modelInvoke
 	localModels        LocalModelLibrary
+	localSpeech        LocalSpeechLibrary
 	modelSource        ModelSourceManager
 	// dialNetwork opens and closes one connection for the reachability check
 	// after a failed model call; nil dials for real.
 	dialNetwork func(ctx context.Context, network, address string) error
 	// localModelsMu orders runner.local_models sends with their revision.
-	localModelsMu           sync.Mutex
-	localModelsRevision     uint64
+	localModelsMu       sync.Mutex
+	localModelsRevision uint64
+	// localSpeechMu orders runner.local_speech sends with their revision.
+	localSpeechMu           sync.Mutex
+	localSpeechRevision     uint64
 	operationWG             sync.WaitGroup
 	inputWG                 sync.WaitGroup
 	preparationWG           sync.WaitGroup
@@ -221,6 +248,9 @@ type Daemon struct {
 	// localModelsStream is the live connection when its Agent Service
 	// accepts runner.local_models; nil otherwise.
 	localModelsStream transport.Stream
+	// localSpeechStream is the live connection when its Agent Service
+	// accepts runner.local_speech; nil otherwise.
+	localSpeechStream transport.Stream
 	operationStream   transport.Stream
 	// dispatcher is the live connection's command dispatcher. It is atomic so
 	// DrainIfIdle can read it under admissionMu without taking connectionMu.
@@ -245,6 +275,7 @@ type activeOperation struct {
 	execution         *provider.Execution
 	reason            string
 	mcpProxies        *mcpproxy.Set
+	releaseLocalModel func()
 	terminalCommitted bool
 	inputMu           sync.Mutex
 	finishing         bool
@@ -289,6 +320,7 @@ func New(options Options) (*Daemon, error) {
 		modelInvoker:         options.ModelInvoker,
 		modelInvokes:         make(map[string]*modelInvoke),
 		localModels:          options.LocalModels,
+		localSpeech:          options.LocalSpeech,
 		modelSource:          options.ModelSource,
 		contextDispatchLimit: defaultContextDispatchLimit,
 		retryDelay:           defaultRetryDelay(options.RetryDelay),
@@ -449,6 +481,41 @@ func (d *Daemon) ActiveModelInvokeCount() int {
 	d.modelInvokeMu.Lock()
 	defer d.modelInvokeMu.Unlock()
 	return len(d.modelInvokes)
+}
+
+// ActiveComputerUseApps returns the desktop applications currently controlled
+// by active Computer Use Operations.
+func (d *Daemon) ActiveComputerUseApps() []localtools.ComputerUseApp {
+	controller, ok := d.localTools.(computerUseController)
+	if !ok {
+		return nil
+	}
+	return controller.ActiveComputerUseApps()
+}
+
+// StopComputerUseApp stops the ScreenCaptureKit overlay for the given
+// application and cancels active Computer Use Operations targeting it.
+func (d *Daemon) StopComputerUseApp(bundleID string, pid int) {
+	if controller, ok := d.localTools.(computerUseController); ok {
+		controller.StopComputerUseApp(bundleID, pid)
+	}
+}
+
+// StopAllComputerUse stops all active ScreenCaptureKit overlays and cancels all
+// active Computer Use Operations.
+func (d *Daemon) StopAllComputerUse() {
+	if controller, ok := d.localTools.(computerUseController); ok {
+		controller.StopAllComputerUse()
+	}
+}
+
+// ContentURL returns the active Agent Service context content URL, or an empty
+// string when the Daemon is not connected.
+func (d *Daemon) ContentURL() string {
+	if current := d.contentURL.Load(); current != nil {
+		return *current
+	}
+	return ""
 }
 
 func (d *Daemon) DrainIfIdle() int {

@@ -61,7 +61,9 @@ const invalidationResources = {
   document: true,
   "document-access": true,
   "local-models": true,
+  "local-speech": true,
   room: true,
+  "room-run-status": true,
   "work-items": true,
 } satisfies Record<TeamHubInvalidationResource, true>;
 

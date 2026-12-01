@@ -475,89 +475,6 @@ export function poolReclaimableBytes(pool: LocalModelPool) {
   return poolFreeBytes(pool) + poolOtherBytes(pool);
 }
 
-function summarizePools(pools: readonly LocalModelPool[], gpu: boolean) {
-  const totalBytes = pools.reduce((sum, pool) => sum + pool.total_bytes, 0);
-  const usedBytes = pools.reduce((sum, pool) => sum + pool.used_bytes, 0);
-  const otherBytes = pools.reduce((sum, pool) => sum + poolOtherBytes(pool), 0);
-  const unaccountedBytes = pools.reduce(
-    (sum, pool) => sum + poolUnaccountedBytes(pool),
-    0,
-  );
-  return {
-    freeBytes: Math.max(0, totalBytes - usedBytes),
-    gpu,
-    otherBytes,
-    totalBytes,
-    unaccountedBytes,
-    usedBytes,
-  };
-}
-
-function summaryPools(view: LocalModelsView) {
-  const gpus = view.pools.filter((pool) => pool.kind === "gpu");
-  return {
-    gpu: gpus.length > 0,
-    pools: gpus.length ? gpus : view.pools,
-  };
-}
-
-/** What the header adds up: GPU memory when the Computer has GPUs, else its memory. */
-export function memorySummary(view: LocalModelsView) {
-  const { gpu, pools } = summaryPools(view);
-  const { freeBytes, totalBytes, usedBytes } = summarizePools(pools, gpu);
-  return { freeBytes, gpu, totalBytes, usedBytes };
-}
-
-export interface MemorySegment {
-  bytes: number;
-  id: string;
-  name: string;
-}
-
-export interface MemorySegments {
-  componentBytes: number;
-  models: MemorySegment[];
-  otherBytes: number;
-  unaccountedBytes: number;
-}
-
-/** Breakdown of models, components, other apps, and unaccounted use across the same pools `memorySummary` adds up. */
-export function memorySegments(view: LocalModelsView): MemorySegments {
-  const { gpu, pools } = summaryPools(view);
-  const { otherBytes, unaccountedBytes } = summarizePools(pools, gpu);
-  const modelTotals = new Map<string, MemorySegment>();
-  let componentBytes = 0;
-  for (const pool of pools) {
-    for (const holder of pool.holders) {
-      if (holder.bytes <= 0) continue;
-      if (holder.kind === "model") {
-        const prev = modelTotals.get(holder.id);
-        modelTotals.set(holder.id, {
-          bytes: (prev?.bytes ?? 0) + holder.bytes,
-          id: holder.id,
-          name: holder.name,
-        });
-      } else {
-        componentBytes += holder.bytes;
-      }
-    }
-  }
-  return {
-    componentBytes,
-    models: [...modelTotals.values()],
-    otherBytes,
-    unaccountedBytes,
-  };
-}
-
-export interface MemoryGuidance {
-  kind: "blocked_download" | "blocked_load" | "constrained_pool";
-  gpu: boolean;
-  otherBytes: number;
-  freeBytes: number;
-  totalBytes: number;
-}
-
 function maxHardwareCapacity(view: LocalModelsView) {
   const gpus = view.pools.filter((pool) => pool.kind === "gpu");
   if (gpus.length) {
@@ -652,103 +569,85 @@ export function hostBlocker(view: LocalModelsView): HostBlockerReason | null {
   return null;
 }
 
-/**
- * Whether external apps hold enough GPU or system memory that closing them
- * and rechecking could let a larger model download or load. Pool metrics are
- * scoped per physical memory space so system RAM is never added into GPU VRAM.
- */
-export function memoryGuidance(view: LocalModelsView): MemoryGuidance | null {
-  if (!view.available || !view.pools.length) return null;
-  const gpus = view.pools.filter((pool) => pool.kind === "gpu");
-  const nonGpus = view.pools.filter((pool) => pool.kind !== "gpu");
-  const groups = [
-    ...(gpus.length ? [{ gpu: true, pools: gpus }] : []),
-    ...(nonGpus.length ? [{ gpu: false, pools: nonGpus }] : []),
-  ];
-  if (!groups.length) return null;
+export interface LocalModelRefusalDetails {
+  canForce?: boolean;
+  freeBytes?: number;
+  needBytes?: number;
+  pool?: string;
+  shortfallBytes?: number;
+}
 
-  const entries = modelEntries(view);
-
-  for (const group of groups) {
-    const stats = summarizePools(group.pools, group.gpu);
-    if (stats.otherBytes <= 0) continue;
-    const poolIds = new Set(group.pools.map((pool) => pool.id));
-    const blockedLoad = entries.some(({ model, status }) => {
-      if (status !== "idle" && (status !== "failed" || downloadStopped(model)))
-        return false;
-      if (model.pool === undefined || !poolIds.has(model.pool)) return false;
-      const pool = poolOf(view, model.pool);
-      if (!pool || poolOtherBytes(pool) <= 0) return false;
-      return (
-        model.note?.code === "NO_ROOM_TO_LOAD" ||
-        model.error?.code === "LOAD_NO_ROOM" ||
-        model.error?.code === "OUT_OF_MEMORY" ||
-        loadCheck(view, model) !== null
-      );
-    });
-    if (blockedLoad) {
-      return {
-        freeBytes: stats.freeBytes,
-        gpu: group.gpu,
-        kind: "blocked_load",
-        otherBytes: stats.otherBytes,
-        totalBytes: stats.totalBytes,
-      };
+/** Extracts structured LOAD_NO_ROOM refusal fields from TeamHub error details. */
+export function parseLocalModelRefusalDetails(
+  details: readonly { field: string; reason: string }[] | undefined,
+): LocalModelRefusalDetails | undefined {
+  if (!details?.length) return undefined;
+  const parsed: LocalModelRefusalDetails = {};
+  let hasAny = false;
+  for (const entry of details) {
+    if (entry.field === "pool" && entry.reason.trim()) {
+      parsed.pool = entry.reason.trim();
+      hasAny = true;
+    } else if (
+      entry.field === "need_bytes" ||
+      entry.field === "free_bytes" ||
+      entry.field === "shortfall_bytes"
+    ) {
+      const value = Number(entry.reason);
+      if (Number.isSafeInteger(value) && value >= 0) {
+        if (entry.field === "need_bytes") parsed.needBytes = value;
+        else if (entry.field === "free_bytes") parsed.freeBytes = value;
+        else parsed.shortfallBytes = value;
+        hasAny = true;
+      }
+    } else if (entry.field === "can_force") {
+      if (entry.reason === "true") {
+        parsed.canForce = true;
+        hasAny = true;
+      } else if (entry.reason === "false") {
+        parsed.canForce = false;
+        hasAny = true;
+      }
     }
   }
+  return hasAny ? parsed : undefined;
+}
 
-  for (const group of groups) {
-    const stats = summarizePools(group.pools, group.gpu);
-    if (stats.otherBytes <= 0) continue;
-    const blockedDownload = entries.some((entry) => {
-      if (entry.status !== "unavailable") return false;
-      const reason = entry.model.availability.reason;
-      const isRamMiss = reason?.memory_kind === "ram";
-      if (group.gpu && isRamMiss) return false;
-      if (!group.gpu && gpus.length > 0 && !isRamMiss) return false;
-      return memoryReclaimable(view, entry.model);
-    });
-    if (blockedDownload) {
-      return {
-        freeBytes: stats.freeBytes,
-        gpu: group.gpu,
-        kind: "blocked_download",
-        otherBytes: stats.otherBytes,
-        totalBytes: stats.totalBytes,
-      };
-    }
+/** Additional free memory required to load a model, from structured error or refusal fields. */
+export function loadNoRoomShortfallBytes(input?: {
+  freeBytes?: number;
+  needBytes?: number;
+  shortfallBytes?: number;
+}): number | undefined {
+  if (!input) return undefined;
+  if (input.shortfallBytes !== undefined && input.shortfallBytes > 0) {
+    return input.shortfallBytes;
   }
+  if (
+    input.needBytes !== undefined &&
+    input.freeBytes !== undefined &&
+    input.needBytes > input.freeBytes
+  ) {
+    return input.needBytes - input.freeBytes;
+  }
+  return undefined;
+}
 
-  const twoGigabytes = 2 * 1024 ** 3;
-  for (const group of groups) {
-    const stats = summarizePools(group.pools, group.gpu);
-    if (stats.otherBytes < twoGigabytes) continue;
-    const poolIds = new Set(group.pools.map((pool) => pool.id));
-    const constrainedAvailable = entries.some((entry) => {
-      if (entry.status !== "available") return false;
-      const modelPool = entry.model.pool;
-      if (modelPool === undefined || !poolIds.has(modelPool)) return false;
-      const pool = poolOf(view, modelPool);
-      return (
-        pool !== undefined &&
-        poolOtherBytes(pool) > 0 &&
-        entry.model.memory_bytes > poolFreeBytes(pool)
-      );
-    });
-    if (constrainedAvailable) {
-      return {
-        freeBytes: stats.freeBytes,
-        gpu: group.gpu,
-        kind: "constrained_pool",
-        otherBytes: stats.otherBytes,
-        totalBytes: stats.totalBytes,
-      };
-    }
+/** Minimum memory needed for the elastic posture ladder to load a model. */
+export function requiredLoadBytes(
+  model: Pick<LocalModel, "memory_bytes" | "minimum_memory_bytes">,
+): number {
+  if (
+    model.minimum_memory_bytes !== undefined &&
+    model.minimum_memory_bytes > 0
+  ) {
+    return model.minimum_memory_bytes;
   }
-  return null;
+  return model.memory_bytes;
 }
 
 export interface LoadCheck {
+  canForce?: boolean;
   pool: LocalModelPool;
   needBytes: number;
   freeBytes: number;
@@ -759,15 +658,20 @@ export interface LoadCheck {
    * models in another state, by holder.
    */
   kept: LocalModelPool["holders"];
+  shortfallBytes?: number;
 }
 
-/** Why a model cannot load now, or `null` when its pool reports room for it. */
+/**
+ * Why a model cannot load now, or `null` when its pool reports room for at
+ * least its lowest elastic posture rung (`minimum_memory_bytes ?? memory_bytes`).
+ */
 export function loadCheck(
   view: LocalModelsView,
   model: LocalModel,
 ): LoadCheck | null {
   const pool = poolOf(view, model.pool);
-  if (!pool || poolFreeBytes(pool) >= model.memory_bytes) return null;
+  const needBytes = requiredLoadBytes(model);
+  if (!pool || poolFreeBytes(pool) >= needBytes) return null;
   const loaded = modelEntries(view).filter(
     (entry) =>
       entry.status === "loaded" &&
@@ -775,13 +679,19 @@ export function loadCheck(
       entry.model.id !== model.id,
   );
   return {
+    ...(model.error?.can_force !== undefined
+      ? { canForce: model.error.can_force }
+      : {}),
     freeBytes: poolFreeBytes(pool),
     kept: pool.holders.filter(
       (holder) => !loaded.some((entry) => entry.model.id === holder.id),
     ),
     loaded,
-    needBytes: model.memory_bytes,
+    needBytes,
     pool,
+    ...(model.error?.shortfall_bytes !== undefined
+      ? { shortfallBytes: model.error.shortfall_bytes }
+      : {}),
   };
 }
 
@@ -837,10 +747,32 @@ export function downloadPercent(model: LocalModel) {
   );
 }
 
+/** Context length in thousands of tokens, or undefined below 1K, so every context label rounds alike. */
+export function contextThousands(tokens: number) {
+  return tokens < 1024 ? undefined : Math.round(tokens / 1024);
+}
+
 /** Context length in thousands of tokens, as model cards write it: 128K. */
 export function contextLabel(tokens: number, t: Translate) {
-  if (tokens < 1024) return t(m.contextTokens, { tokens });
-  return t(m.contextKiloTokens, { thousands: Math.round(tokens / 1024) });
+  const thousands = contextThousands(tokens);
+  return thousands === undefined
+    ? t(m.contextTokens, { tokens })
+    : t(m.contextKiloTokens, { thousands });
+}
+
+/** Compact slot and context summary for an elastic posture: "1 slot · 32K". */
+export function postureSummary(
+  posture: NonNullable<LocalModel["effective_posture"]>,
+  t: Translate,
+) {
+  const thousands = contextThousands(posture.context_tokens);
+  return t(m.postureSummary, {
+    context:
+      thousands === undefined
+        ? String(posture.context_tokens)
+        : t(m.postureContext, { thousands }),
+    slots: t(m.postureSlotCount, { count: posture.slots }),
+  });
 }
 
 /** Names in one line, separated the way the language lists them. */
@@ -898,7 +830,8 @@ export function parametersLabel(model: LocalModel, t: Translate) {
   return scale || architecture;
 }
 
-function formatRemainingTime(seconds: number, t: Translate) {
+/** Time left as the Models page words it: "45s left", "5m left", "1h 5m left". */
+export function formatRemainingTime(seconds: number, t: Translate) {
   if (seconds < 60) return t(m.secondsLeft, { seconds });
   const totalMinutes = Math.ceil(seconds / 60);
   if (totalMinutes < 60) return t(m.minutesLeft, { minutes: totalMinutes });
