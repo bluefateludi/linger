@@ -1,8 +1,6 @@
 import { defineMessages } from "@/i18n/messages";
 
 export const phonesMessages = defineMessages("phones", {
-  description:
-    "Use Linger on your phone. Your phone talks to this computer directly at home and through a Relay node elsewhere; your data stays on this computer.",
   pairPhone: "Pair a phone",
   listLabel: "Paired phones",
   empty: "No phones yet.",
