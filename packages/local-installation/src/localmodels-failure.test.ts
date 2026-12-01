@@ -544,3 +544,23 @@ it("still reads the older kit's stack-error/v1 line with only STACK_APPLY_FAILED
     cause: "Applying the local model plan did not finish.",
   });
 });
+
+it("reads a stack-result/v1 failure report that has no event field", () => {
+  const failure = localmodelsFailure(["stack", "apply", "--json"], {
+    code: 1,
+    stdout: JSON.stringify({
+      schema: "localmodels.stack-result/v1",
+      ok: false,
+      cause_code: "STACK_VRAM_INSUFFICIENT",
+      free_bytes: 7 * 1024 ** 3,
+      required_bytes: 8 * 1024 ** 3,
+    }),
+    stderr: "",
+  });
+  expect(failure).toMatchObject({
+    causeCode: "STACK_VRAM_INSUFFICIENT",
+    gpuMemory: { freeBytes: 7 * 1024 ** 3, requiredBytes: 8 * 1024 ** 3 },
+    cause:
+      "The graphics card doesn't have enough free memory to start the local model (7.0 GB free, 8.0 GB needed). Close programs that use the GPU and try again.",
+  });
+});

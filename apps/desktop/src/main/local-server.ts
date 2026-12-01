@@ -6147,6 +6147,9 @@ export class InstallerApi {
     let approved: string | undefined;
     let retriedApply = false;
     let replanned = false;
+    // The failure a replan was asked for; it stays the reason when the replan
+    // only offers the plan that just failed.
+    let replanCause: Job | undefined;
     let originLookupStarted = false;
     let notifiedOrigin = false;
     const notifyOrigin = (origin: string): void => {
@@ -6245,6 +6248,7 @@ export class InstallerApi {
         planId !== approved
       ) {
         approved = planId;
+        replanCause = undefined;
         onStep("services", 0, "Deploying the local model");
         job = await this.#json<Job>(
           `/api/jobs/${encodeURIComponent(job.id)}/retry`,
@@ -6271,6 +6275,7 @@ export class InstallerApi {
         }
         if (!replanned && !(retriedApply && retryableApply)) {
           replanned = true;
+          replanCause = job;
           onStep("services", 0, "Deploying the local model");
           job = await this.#json<Job>(
             `/api/jobs/${encodeURIComponent(job.id)}/retry`,
@@ -6280,7 +6285,13 @@ export class InstallerApi {
         }
       }
       if (!["queued", "running"].includes(job.state))
-        throw installJobError(job);
+        throw installJobError(
+          replanCause &&
+            job.errorCode === "LOCAL_MODELS_APPROVAL_REQUIRED" &&
+            planId === approved
+            ? replanCause
+            : job,
+        );
       await delay(pollDelayMs(pollStartedAt, this.#pollMs), undefined, {
         signal,
       });

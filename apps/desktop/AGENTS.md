@@ -529,8 +529,9 @@ Gateway and runs Agents. The daemon exits with the app.
   tool's own reason; only `INSUFFICIENT_VRAM`, `VRAM_INSUFFICIENT`, or
   `STACK_VRAM_INSUFFICIENT` (the pre-start free-GPU-memory check of
   `stack apply`) blames GPU memory. That cause is not retried on the same
-  plan, since the GPU is still busy a moment later; the install replans once,
-  and if it still fails the error carries `local_model_gpu_memory` so the
+  plan, since the GPU is still busy a moment later; the install replans once
+  (a replan that only offers the plan that just failed keeps that failure as
+  the reason), and if it still fails the error carries `local_model_gpu_memory` so the
   setup page says it in the person's language, with the free and needed GPU
   memory in GiB when the installer job has `errorGpuMemory`. While installing or resuming, `LocalServer`
   emits `local-server.busy` so `PowerGuard` keeps the system from suspending

@@ -215,7 +215,11 @@ function extractEvent(value: unknown): ParsedErrorEvent | undefined {
 
   // A failed `stack apply` result: the JSONL line (camelCase) or the
   // `localmodels.stack-result/v1` report of `--json` (snake_case).
-  if (event.event === "result" && event.ok === false) {
+  if (
+    (event.event === "result" ||
+      event.schema === "localmodels.stack-result/v1") &&
+    event.ok === false
+  ) {
     const code = (camel: string, snake: string) => {
       const value = text(camel) ?? text(snake);
       return value && SAFE_CODE.test(value) ? value : undefined;

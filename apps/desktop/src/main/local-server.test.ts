@@ -3450,6 +3450,49 @@ describe("LocalServerModule", () => {
     await f.host.stop("quit");
   });
 
+  it("keeps the GPU memory failure when the replan offers the plan that just failed", async () => {
+    const planId = "a".repeat(64);
+    const vram = {
+      state: "waiting_user",
+      errorCode: "LOCAL_MODELS_RECOVERY_REQUIRED",
+      errorCauseCode: "STACK_VRAM_INSUFFICIENT",
+      errorGpuMemory: {
+        freeBytes: 8_268_000_000,
+        requiredBytes: 6_442_450_944,
+      },
+      message: "Local model installation or verification did not finish.",
+    } as const;
+    const approval = {
+      state: "waiting_user",
+      errorCode: "LOCAL_MODELS_APPROVAL_REQUIRED",
+      localModelsPlan: { planId },
+      message: "Review the upstream local model plan before installing.",
+    } as const;
+    const f = fixture(
+      withCheckout,
+      {},
+      checkout,
+      installerApi([], [approval, vram, approval]),
+    );
+    await f.host.start();
+    const failure = f.module.begin({ runtime: "local" });
+    await expect(failure).rejects.toMatchObject({
+      code: "local_model_gpu_memory",
+      message: expect.stringContaining("(7.7 GB free, 6.0 GB needed)"),
+    });
+    await expect(failure).rejects.not.toThrow(/Review the upstream/);
+    expect(f.api.retried).toEqual([
+      { localModelsApproval: planId },
+      { localModelsReplan: true },
+    ]);
+    expect(f.module.status()).toMatchObject({
+      phase: "failed",
+      failure: "local_model_gpu_memory",
+      gpuMemory: vram.errorGpuMemory,
+    });
+    await f.host.stop("quit");
+  });
+
   it("emits local-server.busy while installing and releases it on both success and failure", async () => {
     const events: boolean[] = [];
     const ok = fixture(withCheckout, {}, checkout, installerApi());
