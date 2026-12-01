@@ -591,17 +591,16 @@ Gateway and runs Agents. The daemon exits with the app.
   skeleton, TeamHub binaries, and offline native runtime) into the default home
   (`#startPrestage`, skipped for remote URLs, developer checkouts, unsupported
   macOS, or custom locations; on Windows it checks `windowsPrivateLocation`
-  first and never mutates setup UI progress or phase). The model gateway
-  (Bifrost) is never pre-fetched: inspection, BYOK model listing and endpoint
-  tests download nothing, and an install fetches the gateway only when its
-  source uses it (BYOK). Closing the setup window (`cancelPrestage()`) or
-  switching the install location (`chooseLocation()`) cancels the idle
-  pre-stage, while `runChild` awaits child exit on abort and
-  `#prestageSettling` drains prior cleanup so `.partial` cleanup and TeamHub
-  unquarantine abort cleanup never race a subsequent install. Starting Install
-  joins or reuses an in-flight or completed same-home pre-stage, so
-  `hosts.file_lock` is free and `source apply`/`stack apply` can resume partial
-  downloads with live progress instead of blocking on the lock. A byte
+  first and never mutates setup UI progress or phase). BYOK and local models
+  connect directly to Linger's bundled Pi with no separate Bifrost gateway:
+  inspection, BYOK model listing and endpoint tests download nothing. Closing
+  the setup window (`cancelPrestage()`) or switching the install location
+  (`chooseLocation()`) cancels the idle pre-stage, while `runChild` awaits child
+  exit on abort and `#prestageSettling` drains prior cleanup so `.partial`
+  cleanup and TeamHub unquarantine abort cleanup never race a subsequent
+  install. Starting Install joins or reuses an in-flight or completed same-home
+  pre-stage, so `hosts.file_lock` is free and `library download` can resume
+  partial downloads with live progress instead of blocking on the lock. A byte
   counter's `subject` (installer `ProgressCounter.subject`, `source` for the
   desktop's own source download) carries into `transfer.subject`/`name`, and
   the page's line words only fetched bytes as downloads (`bundled` keeps the
@@ -929,10 +928,10 @@ Gateway and runs Agents. The daemon exits with the app.
   500 ms for up to 10 s until none is loading, and `library unload` for each
   model the last read shows `loaded`; a model still loading then is a stop
   failure), to end its foundations
-  controller under `runtime/model-services` (`foundations stop`), and to stop
-  the stack's processes and the gateway the tool started, the library's
-  Bifrost included (`stack down`); it downloads nothing, and Linger does not
-  end the tool's processes itself. Every stop command runs even when an
+  controller under `runtime/model-services` (`foundations stop`), and to clean
+  up any legacy Bifrost gateway processes (`model-gateway.ts`); it downloads
+  nothing, and Linger does not end the tool's processes itself. Every stop
+  command runs even when an
   earlier command fails. A present tool kit that fails verification makes
   the stop fail, so the uninstaller retains the application for repair and
   retry.

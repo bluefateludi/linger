@@ -109,7 +109,6 @@ interface Handlers {
   onRemove: () => void;
   onToggle: () => void;
   onUnload: () => void;
-  onUseForAgents?: () => void;
 }
 
 function stopRowClick(event: MouseEvent) {
@@ -383,9 +382,7 @@ export function ModelRow({
   onUpdateDriver,
   rechecking = false,
   requested,
-  selectedForAgents = false,
   showEngineBadge = true,
-  switchingForAgents = false,
   variants,
   view,
   ...handlers
@@ -408,11 +405,8 @@ export function ModelRow({
   rechecking?: boolean;
   /** An action asked for and not yet in a snapshot. */
   requested?: LocalModelAction;
-  /** Whether this model is currently selected as the Computer's active local model. */
-  selectedForAgents?: boolean;
   /** Show non-accelerated engine pills (e.g. `llama.cpp`); accelerated engines always show. */
   showEngineBadge?: boolean;
-  switchingForAgents?: boolean;
   /** Sibling versions of the same logical model when grouped into one card. */
   variants?: readonly ModelEntry[];
   view: LocalModelsView;
@@ -585,7 +579,6 @@ export function ModelRow({
     } as const
   )[status];
   const showsPrimaryAssignButton =
-    !(status === "loaded" && handlers.onUseForAgents) &&
     canUsePrimary &&
     Boolean(primaryAgent) &&
     !primaryUsing &&
@@ -726,31 +719,6 @@ export function ModelRow({
               })}
             </Select>
           ) : null}
-          {selectedForAgents ? (
-            <span className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-[var(--app-status-success-surface)] px-2.5 text-xs font-medium text-app-success">
-              <span
-                aria-hidden
-                className="size-1.5 shrink-0 rounded-full bg-app-success"
-              />
-              {t(m.selectedModel)}
-            </span>
-          ) : (status === "loaded" || status === "idle") &&
-            handlers.onUseForAgents ? (
-            <Button
-              aria-label={t(m.switchToModelNamed, { name: model.name })}
-              className="px-2.5"
-              disabled={disabled}
-              loading={switchingForAgents}
-              onClick={(event) => {
-                stopRowClick(event);
-                handlers.onUseForAgents?.();
-              }}
-              size="compact"
-              tone="primary"
-            >
-              {t(m.switchModel)}
-            </Button>
-          ) : null}
           {showsPrimaryAssignButton && primaryAgent && onAssignAgent ? (
             <Button
               aria-label={t(m.useWithNamed, {
@@ -776,8 +744,7 @@ export function ModelRow({
             >
               {t(m.useWith, { agent: primaryAgent.name })}
             </Button>
-          ) : !handlers.onUseForAgents &&
-            canUsePrimary &&
+          ) : canUsePrimary &&
             primaryAgent?.isAnotherMe &&
             primaryUsing &&
             anotherMeChatHref ? (

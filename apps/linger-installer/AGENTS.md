@@ -68,30 +68,25 @@ startup and is awaited before local-stack preparation), and a run that
 stops earlier leaves the running services and their schema as they were. A successful
 outcome's `details.source` names the checkout the services serve from, and
 `details.origin` the origin they serve at, which the run moves when another
-program took the web port. A local model stack whose saved binding is no longer ready and whose saved plan
-inputs still match starts in place with `stack up` first when the binding
-reports a stopped deployment or gateway (`deployment-unavailable` or
-`gateway-unavailable`), so upgrades across `localmodels` kits or retired
-catalog models keep the installed stack running without re-planning; it falls
-back to applying the approved plan again when `stack up` fails or another
-binding reason (such as `pi-extensions-unavailable` from a Pi an earlier
-localmodels installed without extension support) remains. Only a plan the
-person approved is ever applied, and a stack still not ready ends
-`LOCAL_MODELS_RECOVERY_REQUIRED` with the binding's reason codes in
-`details.reasons` (exposed on jobs as `errorReasons`) and any upstream stack
-guard or plan error code in `details.causeCode` (exposed on jobs as
-`errorCauseCode`). When the services already run, resume mounts a saved BYOK
-gateway first (`restoreByokSource`, since `source apply --mode byok` unloads
-local models before mounting BYOK) and then restores any local stack and
-previously loaded library models (`restoreLocalModels`), reporting any BYOK
-failure in `details.byokGateway`, any local-model failure in
-`details.localModelsDegraded`, and any reloaded models or revived stack in
-`details.localModelsRestored` / `details.restoredLocalModels` without failing
-the resume or letting a failure in one block restoring the other, so the person
-can still reach the workspace and the Models page. Resource-choice mismatches
-omit stale binding reason codes so Quick Install still triggers a replan. Both
-same-version resume and version upgrades from the saved setup choice leave the
-Quick Install stack stopped when `model-source.json` was switched to
+program took the web port. A local model install resolves its model directly
+from `localmodels library status` (building and saving an approved plan before
+downloading or loading the chosen library model; no separate Bifrost gateway or
+`stack up` step is used). Only a plan the person approved is ever applied, and a
+load or download failure ends `LOCAL_MODELS_RECOVERY_REQUIRED` with any upstream
+library error code in `details.causeCode` (exposed on jobs as `errorCauseCode`).
+When the services already run, resume reconciles any legacy
+BYOK state (`restoreByokSource`, which returns immediately with zero
+subprocesses for direct-Pi BYOK — including custom-path endpoints pointing at
+`pi-home/.pi/agent` — and migrates only legacy Bifrost or non-Pi BYOK
+state once) and restores previously loaded library models
+(`restoreLocalModels`), reporting any BYOK failure in `details.byokGateway`,
+any local-model failure in `details.localModelsDegraded`, and any reloaded
+models in `details.localModelsRestored` / `details.restoredLocalModels` without
+failing the resume or letting a failure in one block restoring the other, so
+the person can still reach the workspace and the Models page. Resource-choice
+mismatches omit stale binding reason codes so Quick Install still triggers a
+replan. Both same-version resume and version upgrades from the saved setup
+choice keep `model-source.json` untouched when it was switched to
 `subscription` or `byok` while still restoring any library models that were
 loaded before quit, crash, reboot, or upgrade stop (without switching
 `model-source.json`).
@@ -139,14 +134,15 @@ running job) and the instance's services, deletes nothing, and prints one
 JSON line with what failed. It needs nothing beside `installer.js`, so
 setup can run it from a copy on an earlier release's `Linger.exe`. It also
 stops what the pinned localmodels kit runs for each home: the model
-library's running loads (cancelled) and loaded models, the model controller, and the stack with its
-gateway (`stopLocalmodels`), forwards `options.log` into `stopNativeSource`,
+library's running loads (cancelled) and loaded models (`stopLocalmodels`), plus
+best-effort retirement of any legacy Bifrost gateway or foundations controller
+from an earlier release, forwards `options.log` into `stopNativeSource`,
 and logs durations for the `manager`, `services`, and `localmodels` stop stages.
 
 `--stop-local-models` is the desktop's quit: in the default home and the
 location `desktop/local-server.json` names, it cancels the model library's
-running loads, unloads its loaded models and stops the stack with the gateway the localmodels tool
-started, and keeps the services and the model controller running. It
+running loads, unloads its loaded models, retires any legacy Bifrost gateway
+left by an earlier release, and keeps the services running. It
 holds each home's local model lock (`withLocalModelsLock`) while it stops,
 so the next launch's restore waits for it; a home whose lock a deployment
 holds is skipped with a log line. Taking the lock retries a busy lock for up
@@ -201,7 +197,7 @@ instance when they open it. Fresh native installs and same-checkout cold resumes
 overlap `migrate`, `services`, and `account` with `runtime` while holding
 `services`/`account` completion until both branches succeed; upgrades and live
 re-runs keep blocking `runtime` checks and `migrate` sequential first, then
-overlap foundation and gateway preparation with service startup after
+overlap legacy foundation/gateway retirement with service startup after
 `bindLiveKit()`, while degraded-tolerant local-model/BYOK recovery starts
 eagerly in the background alongside `release`, `migrate`, and `services` on both
 paths and is awaited before local-stack preparation (and drained on abort).

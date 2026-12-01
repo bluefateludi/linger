@@ -564,7 +564,7 @@ test.each(["byok", "subscription"] as const)(
       expect(restoreByokSource).toHaveBeenCalledTimes(1);
       expect(prepareModelGateway).toHaveBeenCalledWith(
         expect.anything(),
-        { runtime: "claude", modelSource: "byok" },
+        { runtime: "pi", modelSource: "byok" },
         expect.anything(),
       );
     } else {
@@ -955,12 +955,12 @@ test("a fresh BYOK install omits --main-plan and prepares the BYOK gateway", asy
   expect(result.code).toBe(0);
   expect(prepareFoundationServices).toHaveBeenCalledWith(
     expect.anything(),
-    "claude",
+    "pi",
     expect.objectContaining({ mainPlan: false }),
   );
   expect(prepareModelGateway).toHaveBeenCalledWith(
     expect.anything(),
-    { runtime: "claude", modelSource: "byok" },
+    { runtime: "pi", modelSource: "byok" },
     expect.anything(),
   );
 });
@@ -1002,24 +1002,9 @@ test("a cold resume restores an adopted stack local model when setup-choice is l
       "./local-models.js",
     );
   const localmodelsCalls: string[][] = [];
+  let modelLoaded = false;
   const fakeLocalmodels = vi.fn(async (_home: string, args: string[]) => {
     localmodelsCalls.push(args);
-    if (args[0] === "setup" && args[1] === "binding") {
-      return {
-        code: 0,
-        stdout: JSON.stringify({
-          schema: "localmodels.stack-binding/v1",
-          planId,
-          ready: true,
-          pi: {
-            executable: "/mock/pi",
-            configFingerprint: "b".repeat(64),
-            environment: { PI_CODING_AGENT_DIR: "/mock/pi-agent" },
-          },
-        }),
-        stderr: "",
-      };
-    }
     if (args[0] === "library" && args[1] === "status") {
       return {
         code: 0,
@@ -1028,7 +1013,7 @@ test("a cold resume restores an adopted stack local model when setup-choice is l
           models: [
             {
               id: "qwen3.8-27b:UD-Q4_K_M",
-              state: "idle",
+              state: modelLoaded ? "loaded" : "idle",
               pi_model: "localmodels/localmodels-agent",
             },
           ],
@@ -1037,10 +1022,16 @@ test("a cold resume restores an adopted stack local model when setup-choice is l
       };
     }
     if (args[0] === "library" && args[1] === "load") {
+      modelLoaded = true;
       return { code: 0, stdout: "", stderr: "" };
     }
     return { code: 0, stdout: "{}", stderr: "" };
   });
+  vi.mocked(prepareLocalModels).mockImplementationOnce((instance, options) =>
+    actualLocalModels.prepareLocalModels(instance, options, {
+      localmodels: fakeLocalmodels,
+    }),
+  );
   vi.mocked(restoreLocalModels).mockImplementationOnce((instance, options) =>
     actualLocalModels.restoreLocalModels(instance, options, {
       localmodels: fakeLocalmodels,
@@ -1062,15 +1053,23 @@ test("a cold resume restores an adopted stack local model when setup-choice is l
   expect(prepareLocalModels).toHaveBeenCalledTimes(1);
   expect(restoreLocalModels).toHaveBeenCalledTimes(1);
   expect(localmodelsCalls.map((args) => `${args[0]} ${args[1]}`)).toEqual([
-    "setup binding",
     "library status",
     "library load",
+    "library status",
   ]);
-  expect(localmodelsCalls[2]?.slice(0, 3)).toEqual([
+  expect(localmodelsCalls[1]?.slice(0, 3)).toEqual([
     "library",
     "load",
     "qwen3.8-27b:UD-Q4_K_M",
   ]);
+  const migratedPlan = JSON.parse(
+    await readFile(path.join(localmodelsRoot, "plan.json"), "utf8"),
+  ) as { schema: string; model_id: string; approved: boolean };
+  expect(migratedPlan).toMatchObject({
+    schema: "linger.local-model-plan/v1",
+    model_id: "qwen3.8-27b:UD-Q4_K_M",
+    approved: true,
+  });
   expect(applyNativeSource).toHaveBeenCalledWith(
     path.resolve(f.home),
     "local",
@@ -6972,5 +6971,58 @@ test("cross-version update passes reuseInstalledIfCompatible and lazy resolveEnv
   expect(vi.mocked(prepareRuntime).mock.calls[0]![1]).not.toHaveProperty("env");
   expect(vi.mocked(prepareRuntime).mock.calls[0]![1]).not.toHaveProperty(
     "reuseInstalled",
+  );
+});
+
+test("standalone installer defers model-source apply until after prepareSourceComputer installs the daemon", async () => {
+  const f = await fixture();
+  const callOrder: string[] = [];
+  vi.mocked(prepareRuntime).mockResolvedValue({
+    code: 0,
+    state: "ready",
+    message: "ok",
+  });
+  let applyAttempt = 0;
+  vi.mocked(applyNativeSource).mockImplementation(async () => {
+    applyAttempt += 1;
+    callOrder.push(`apply-${applyAttempt}`);
+    if (applyAttempt === 1) {
+      return {
+        code: 1,
+        state: "failed",
+        message:
+          "The Computer daemon is unavailable to configure the model source.",
+        details: { code: "MODEL_SOURCE_UNAVAILABLE" },
+      };
+    }
+    return undefined;
+  });
+  vi.mocked(prepareSourceComputer).mockImplementation(async () => {
+    callOrder.push("prepareSourceComputer");
+  });
+
+  const outcome = await installNativeSource({
+    home: f.home,
+    repo: f.repo,
+    name: "native-flow-standalone-defer",
+    setupChoice: "codex",
+    signal: new AbortController().signal,
+    onEvent: () => {},
+  });
+
+  expect(outcome.code).toBe(0);
+  expect(callOrder).toEqual(["apply-1", "prepareSourceComputer", "apply-2"]);
+});
+
+test("restoredLocal with legacy non-Pi runtime always prepares pi", async () => {
+  const { result } = await restartAfter("codex", {
+    mode: "local",
+    runtime: "codex",
+  });
+  expect(result.code).toBe(0);
+  expect(prepareRuntime).toHaveBeenCalledWith(
+    "pi",
+    expect.objectContaining({ managedHarness: true }),
+    expect.anything(),
   );
 });

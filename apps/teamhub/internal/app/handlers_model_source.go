@@ -135,8 +135,10 @@ func (a *App) getLocalComputerModelSource(c *gin.Context) {
 }
 
 // switchLocalComputerModelSource switches the owner's Computer to another
-// model source, then moves the Agents on it to the Runtime and model it now
-// serves. Running work blocks the switch unless the owner chose to end it;
+// model source, then updates the affected Agents on it to the model it now
+// serves. BYOK and local model switches apply only to Pi Agents so external
+// subscription Runtimes (Codex, Claude, Antigravity) stay untouched. Running
+// work on targeted Agents blocks the switch unless the owner chose to end it;
 // work that starts while the Computer switches keeps its Agent where it is,
 // and the owner is asked about it again.
 func (a *App) switchLocalComputerModelSource(c *gin.Context) {
@@ -153,10 +155,11 @@ func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 	if !ok {
 		return
 	}
+	onlyRuntime := modelSourceSwitchOnlyRuntime(request.Mode)
 	terminate := request.ForceTerminate != nil && *request.ForceTerminate
 	tenantID := computer.Owner.TenantID
 	if !terminate {
-		busy, err := a.agents.BusyComputerAgents(c.Request.Context(), tenantID, viewerID, computer.ComputerID)
+		busy, err := a.agents.BusyComputerAgents(c.Request.Context(), tenantID, viewerID, computer.ComputerID, onlyRuntime)
 		if err != nil {
 			a.internalError(c, "read busy Agents on a Local Computer", err)
 			return
@@ -166,8 +169,13 @@ func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 			return
 		}
 	}
+	commandRuntime := request.Runtime
+	if request.Mode == httpapi.ModelSourceModeByok || request.Mode == httpapi.ModelSourceModeLocal {
+		pi := httpapi.ModelSourceRuntimePi
+		commandRuntime = &pi
+	}
 	command, err := reencodeJSON[nodeservicesinternal.ModelSourceApplyCommand](httpapi.ModelSourceSwitchRequest{
-		Mode: request.Mode, Runtime: request.Runtime, LocalModelId: request.LocalModelId, Byok: request.Byok,
+		Mode: request.Mode, Runtime: commandRuntime, LocalModelId: request.LocalModelId, Byok: request.Byok,
 	})
 	if err != nil {
 		a.internalError(c, "encode model source switch", err)
@@ -192,7 +200,8 @@ func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 	}
 	result, err := a.agents.SwitchComputerRuntime(applyCtx, agentregistry.ComputerRuntimeSwitch{
 		TenantID: tenantID, OwnerActorID: viewerID, ComputerID: computer.ComputerID,
-		RuntimeType: string(status.Runtime), Model: status.RuntimeModel, ReasoningEffort: effort,
+		OnlyRuntimeType: onlyRuntime,
+		RuntimeType:     string(status.Runtime), Model: status.RuntimeModel, ReasoningEffort: effort,
 		TerminateWork: terminate,
 	})
 	if err != nil {
@@ -461,13 +470,22 @@ func (a *App) writeModelSourceErrorDetails(c *gin.Context, code httpapi.ModelSou
 	a.writeError(c, status, string(code), message)
 }
 
+func modelSourceSwitchOnlyRuntime(mode httpapi.ModelSourceMode) string {
+	switch mode {
+	case httpapi.ModelSourceModeByok, httpapi.ModelSourceModeLocal:
+		return string(httpapi.ModelSourceRuntimePi)
+	default:
+		return ""
+	}
+}
+
 func validModelSourceSwitch(request httpapi.ModelSourceSwitchRequest) bool {
 	if request.Runtime != nil && !request.Runtime.Valid() {
 		return false
 	}
 	switch request.Mode {
 	case httpapi.ModelSourceModeByok:
-		return request.Runtime != nil && request.LocalModelId == nil && request.Byok != nil && validByokInput(*request.Byok)
+		return request.LocalModelId == nil && request.Byok != nil && validByokInput(*request.Byok)
 	case httpapi.ModelSourceModeSubscription:
 		return request.Runtime != nil && *request.Runtime != httpapi.ModelSourceRuntimePi &&
 			request.LocalModelId == nil && request.Byok == nil

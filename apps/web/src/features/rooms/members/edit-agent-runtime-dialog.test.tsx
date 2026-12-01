@@ -1344,6 +1344,123 @@ describe("EditAgentRuntimeDialog", () => {
       screen.getByText("Claude authentication status probe failed"),
     ).toBeVisible();
   });
+
+  it("marks downloaded unloaded Pi local models with a Standby badge without marking loaded or BYOK models", async () => {
+    const api = mockLocalModelsApi({
+      models: [
+        {
+          model: {
+            availability: { downloadable: true },
+            context_tokens: 65536,
+            description: "",
+            download_bytes: 3_500_000_000,
+            fit: "unified",
+            id: "spark-x2.6-4b-q4km:Q4_K_M",
+            memory_bytes: 7_200_000_000,
+            name: "Spark-X2.6 4B (Q4_K_M)",
+            pi_model:
+              "localmodels-lib-spark-x2-6-4b-q4km-q4-k-m/Spark-X2.6-4B-Q4_K_M",
+            pool: "unified",
+            quant: "Q4_K_M",
+            recommended: false,
+            state: "idle",
+            vision: false,
+          },
+          used_by: [],
+        },
+        {
+          model: {
+            availability: { downloadable: true },
+            context_tokens: 131072,
+            description: "",
+            download_bytes: 18_000_000_000,
+            fit: "unified",
+            id: "qwen3-coder-30b:Q4_K_M",
+            memory_bytes: 18_000_000_000,
+            name: "Qwen3 Coder 30B",
+            pi_model: "localmodels-lib-qwen3-coder-30b/Qwen3-Coder-30B",
+            pool: "unified",
+            quant: "Q4_K_M",
+            recommended: true,
+            state: "loaded",
+            vision: false,
+          },
+          used_by: [],
+        },
+      ],
+    });
+    const computersOverride: TeamHubLocalComputerPage = {
+      items: [
+        localComputer("computer-old", "Old Mac", "online", {
+          runtimes: [
+            {
+              models: [
+                {
+                  id: "localmodels-byok/deepseek/deepseek-v4.1-flash-1017",
+                  label: "deepseek/deepseek-v4.1-flash-1017",
+                },
+                {
+                  id: "localmodels-lib-spark-x2-6-4b-q4km-q4-k-m/Spark-X2.6-4B-Q4_K_M",
+                  label: "Spark-X2.6 4B (Q4_K_M)",
+                },
+                {
+                  id: "localmodels-lib-qwen3-coder-30b/Qwen3-Coder-30B",
+                  label: "Qwen3 Coder 30B",
+                },
+              ],
+              status: "ready",
+              type: "pi",
+            },
+          ],
+        }),
+      ],
+    };
+    const piAgent: TeamHubTenantAgent = {
+      ...localCodexAgent(),
+      runtime: {
+        ...localCodexAgent().runtime,
+        model: "localmodels-byok/deepseek/deepseek-v4.1-flash-1017",
+        placement: {
+          ...localCodexAgent().runtime.placement!,
+          runtime_type: "pi",
+        },
+      },
+    };
+
+    renderDialog({
+      api,
+      computersOverride,
+      onSave: vi.fn(),
+      registration: piAgent,
+    });
+
+    const list = await openSetting("Model");
+    expect(
+      await within(list).findByRole("option", {
+        name: optionName("Spark-X2.6 4B (Q4_K_M)", "Standby"),
+      }),
+    ).toBeVisible();
+    expect(
+      within(list).getByRole("option", {
+        name: optionName("Qwen3 Coder 30B"),
+      }),
+    ).toBeVisible();
+    expect(
+      within(list).getByRole("option", {
+        name: optionName("deepseek/deepseek-v4.1-flash-1017"),
+      }),
+    ).toBeVisible();
+
+    fireEvent.click(
+      within(list).getByRole("option", {
+        name: optionName("Spark-X2.6 4B (Q4_K_M)", "Standby"),
+      }),
+    );
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    expect(setting("Model")).toHaveTextContent(
+      /Spark-X2\.6 4B \(Q4_K_M\).*Standby/u,
+    );
+  });
 });
 
 const settingNames = {

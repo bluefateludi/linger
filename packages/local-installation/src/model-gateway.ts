@@ -1,167 +1,350 @@
-/** localmodels owns gateway installation and provider credential handling. */
+/**
+ * Retires any legacy application model gateway state left by an earlier
+ * release. Current releases connect Pi directly to local model servers and
+ * BYOK endpoints, so no separate model gateway process or descriptor is used.
+ */
+import { execFile } from "node:child_process";
+import { lstat, readFile, rm } from "node:fs/promises";
 import path from "node:path";
-import { lstat, rm } from "node:fs/promises";
-import { atomicPrivate, readPrivate, type Instance } from "./instance.js";
-import { modelServicesRoot, runLocalmodels } from "./localmodels-tool.js";
-import { localmodelsFailure } from "./localmodels-failure.js";
+import { readPrivate, type Instance } from "./instance.js";
 import {
-  setupSelection,
-  type SetupChoice,
-  type SetupSelection,
-} from "./setup-plan.js";
+  localmodelsLegacyToolsMarkerFile,
+  readOwnedJson,
+} from "./localmodels-tool.js";
+import {
+  darwinProcessIdentity,
+  fileTimeStringToWindowsCreated,
+  windowsProcesses,
+} from "./native-process-identity.js";
+import type { SetupChoice, SetupSelection } from "./setup-plan.js";
 import type { InstallerEvent } from "./events.js";
 
-interface LocalGateway {
-  schema: "localmodels.service-controller-binding/v1";
-  baseUrl: string;
-  keyFile: string;
-  bridgeRoot: string;
-}
-function validateLocal(instance: Instance, value: unknown): LocalGateway {
-  const binding = value as LocalGateway;
-  const control = modelServicesRoot(path.resolve(instance.root, "../.."));
-  if (
-    !binding ||
-    binding.schema !== "localmodels.service-controller-binding/v1" ||
-    binding.keyFile !== path.join(control, "control.key") ||
-    binding.bridgeRoot !== path.join(control, "bridge")
-  )
-    throw new Error("Invalid local stack gateway descriptor.");
-  const url = new URL(binding.baseUrl);
-  if (
-    url.protocol !== "http:" ||
-    url.hostname !== "127.0.0.1" ||
-    !url.port ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    url.pathname !== "/"
-  )
-    throw new Error("Invalid local stack gateway address.");
-  return {
-    schema: binding.schema,
-    baseUrl: url.origin,
-    keyFile: binding.keyFile,
-    bridgeRoot: binding.bridgeRoot,
-  };
-}
-async function validateLocalKey(
-  instance: Instance,
-  value: unknown,
-): Promise<void> {
-  const binding = validateLocal(instance, value);
-  const directory = await lstat(path.dirname(binding.keyFile));
-  if (
-    !directory.isDirectory() ||
-    directory.isSymbolicLink() ||
-    (process.platform !== "win32" &&
-      (directory.uid !== process.getuid?.() || directory.mode & 0o077))
-  )
-    throw new Error("Unsafe local stack gateway directory.");
-  const raw = await readPrivate(binding.keyFile);
-  let key: unknown;
-  try {
-    key = raw ? JSON.parse(raw) : undefined;
-  } catch {
-    throw new Error("Invalid local stack gateway credential.");
-  }
-  if (typeof key !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(key))
-    throw new Error("Invalid local stack gateway credential.");
-}
-interface Dependencies {
-  run?: typeof runLocalmodels;
-}
 const root = (instance: Instance) => path.join(instance.root, "model-gateway");
+const gatewayStateFile = (instance: Instance) =>
+  path.join(root(instance), "gateway.json");
 const descriptorFile = (instance: Instance) =>
   path.join(instance.root, "model-gateway.json");
+
+const LEGACY_GATEWAY_COMMAND =
+  /(?:^|[/\\"\s])(?:bifrost-http|bifrost|magpie)(?:\.exe)?(?=["\s]|$)/i;
+
+function matchesLegacyGatewayCommand(
+  command: string,
+  gatewayRoot: string,
+): boolean {
+  if (!command) return false;
+  if (LEGACY_GATEWAY_COMMAND.test(command)) return true;
+  const normalized = command.toLowerCase();
+  return (
+    normalized.includes(gatewayRoot.toLowerCase()) &&
+    (normalized.includes("bifrost") || normalized.includes("magpie"))
+  );
+}
+
+function readDarwinProcess(pid: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile(
+      "/bin/ps",
+      ["-p", String(pid), "-o", "lstart=,uid=,pgid=,stat=,command="],
+      {
+        env: { ...process.env, LC_ALL: "C", LANG: "C" },
+        timeout: 5_000,
+        windowsHide: true,
+      },
+      (error, stdout) => {
+        resolve(error ? null : stdout);
+      },
+    );
+  });
+}
+
+async function isVerifiedLegacyGatewayProcess(
+  pid: number,
+  expectedStarted: string | undefined,
+  gatewayRoot: string,
+): Promise<boolean> {
+  try {
+    if (process.platform === "win32") {
+      const processes = await windowsProcesses();
+      const found = processes.find((row) => row.pid === pid);
+      if (!found || !matchesLegacyGatewayCommand(found.command, gatewayRoot))
+        return false;
+      if (expectedStarted) {
+        const expected = fileTimeStringToWindowsCreated(expectedStarted);
+        if (expected > 0 && found.created !== expected) return false;
+      }
+      return true;
+    }
+    if (process.platform === "linux") {
+      const [cmdlineRaw, status, stat] = await Promise.all([
+        readFile(`/proc/${pid}/cmdline`, "utf8"),
+        readFile(`/proc/${pid}/status`, "utf8"),
+        readFile(`/proc/${pid}/stat`, "utf8"),
+      ]);
+      const uid = /^Uid:\s+(\d+)/m.exec(status)?.[1];
+      if (Number(uid) !== process.getuid?.()) return false;
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      if (fields[0] === "Z") return false;
+      if (expectedStarted && fields[19] !== expectedStarted) return false;
+      const cmdline = cmdlineRaw.replaceAll("\0", " ").trim();
+      return matchesLegacyGatewayCommand(cmdline, gatewayRoot);
+    }
+    if (process.platform === "darwin") {
+      const stdout = await readDarwinProcess(pid);
+      if (!stdout) return false;
+      const trimmed = stdout.trim();
+      // lstart is 5 space-separated fields in C locale, followed by uid, pgid, stat, and command.
+      const match =
+        /^(\S+\s+\S+\s+\S+\s+\S+\s+\S+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/.exec(
+          trimmed,
+        );
+      if (!match) return false;
+      const [, lstart, uidText, , state, command] = match;
+      const parsed = darwinProcessIdentity(`${lstart} ${uidText} 0 ${state}`);
+      if (
+        !parsed ||
+        parsed.uid !== process.getuid?.() ||
+        parsed.state.startsWith("Z")
+      )
+        return false;
+      if (expectedStarted && parsed.birth !== expectedStarted) return false;
+      return matchesLegacyGatewayCommand(command ?? "", gatewayRoot);
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+export interface LegacyGatewayStopDependencies {
+  readonly verifyProcess?: (
+    pid: number,
+    expectedStarted: string | undefined,
+    gatewayRoot: string,
+  ) => Promise<boolean>;
+  readonly killProcess?: (pid: number, signal: NodeJS.Signals) => void;
+}
+
+const MAX_PID_FILE_BYTES = 16 * 1024;
+
+// Legacy localmodels wrote owned.json with the process umask (often 0644) and
+// PID/identity files under the user's account; verify regular, non-symlink,
+// owner-matched, bounded-size files before reading.
+async function readOwnedText(file: string): Promise<string | undefined> {
+  try {
+    const info = await lstat(file);
+    if (
+      !info.isFile() ||
+      info.isSymbolicLink() ||
+      info.size > MAX_PID_FILE_BYTES ||
+      (process.platform !== "win32" && info.uid !== process.getuid?.())
+    )
+      return undefined;
+    return await readFile(file, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+function parseLegacyPidRecord(
+  raw: string,
+): { pid: number; expectedStarted: string | undefined } | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+$/.test(trimmed)) {
+    const pid = Number(trimmed);
+    if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) {
+      return undefined;
+    }
+    return { pid, expectedStarted: undefined };
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as { pid?: unknown; started?: unknown };
+    if (
+      typeof parsed?.pid !== "number" ||
+      !Number.isSafeInteger(parsed.pid) ||
+      parsed.pid <= 0 ||
+      parsed.pid === process.pid
+    ) {
+      return undefined;
+    }
+    const expectedStarted =
+      typeof parsed.started === "string" && parsed.started.trim()
+        ? parsed.started.trim()
+        : undefined;
+    return { pid: parsed.pid, expectedStarted };
+  } catch {
+    return undefined;
+  }
+}
+
+async function terminateLegacyPid(
+  raw: string,
+  gatewayRoot: string,
+  dependencies: LegacyGatewayStopDependencies = {},
+): Promise<void> {
+  try {
+    const record = parseLegacyPidRecord(raw);
+    if (!record) return;
+    const verify = dependencies.verifyProcess ?? isVerifiedLegacyGatewayProcess;
+    if (!(await verify(record.pid, record.expectedStarted, gatewayRoot))) {
+      return;
+    }
+    const signal =
+      dependencies.killProcess ?? ((pid, sig) => process.kill(pid, sig));
+    signal(record.pid, "SIGTERM");
+  } catch {
+    // Best-effort retirement of an earlier release's gateway process.
+  }
+}
+
 /**
- * Only the local model source needs an application gateway, whichever runtime
- * serves it. A runtime on its own sign-in or API key needs none; a gateway an
- * earlier release started for it is stopped and its descriptor removed. Its
- * private directory is kept.
+ * Retires any legacy model gateway descriptor left by an earlier release.
  */
 export async function prepareModelGateway(
   instance: Instance,
-  choice: SetupChoice | SetupSelection,
+  _choice: SetupChoice | SetupSelection,
   options: {
     home: string;
     signal: AbortSignal;
     onEvent?: (event: InstallerEvent) => void;
   },
-  dependencies: Dependencies = {},
+  dependencies: LegacyGatewayStopDependencies = {},
 ): Promise<void> {
-  const source = setupSelection(choice).modelSource;
-  if (source !== "local" && source !== "byok")
-    return retireModelGateway(instance, options, dependencies);
-  // The SDK controller fronts the approved stack or BYOK Bifrost catalog.
-  const raw = await readPrivate(
-    path.join(instance.root, "model-services.json"),
-  );
-  if (!raw) {
-    if (source === "byok") return;
-    throw new Error("The local stack application gateway is not prepared.");
-  }
-  const parsed = JSON.parse(raw) as unknown;
-  if (
-    source === "byok" &&
-    parsed &&
-    typeof parsed === "object" &&
-    "state" in parsed &&
-    (parsed as { state?: unknown }).state === "unavailable"
-  )
-    return;
-  const binding = validateLocal(instance, parsed);
-  await validateLocalKey(instance, binding);
-  await atomicPrivate(descriptorFile(instance), JSON.stringify(binding));
-}
-async function retireModelGateway(
-  instance: Instance,
-  options: { signal: AbortSignal; onEvent?: (event: InstallerEvent) => void },
-  dependencies: Dependencies,
-): Promise<void> {
-  const owned = await readPrivate(path.join(root(instance), "gateway.json"));
+  options.signal.throwIfAborted();
+  const owned = await readPrivate(gatewayStateFile(instance));
   if (owned) {
     options.onEvent?.({
       kind: "log",
       stage: "runtime",
       message:
-        "Stopping the application model gateway from an earlier installation; this runtime no longer needs it.",
+        "Removing the legacy application model gateway state from an earlier installation; this release no longer uses a model gateway.",
     });
-    try {
-      await stopModelGateway(instance, options.signal, dependencies);
-    } catch (error) {
-      options.signal.throwIfAborted();
-      // A gateway that keeps running is unused; setup does not depend on it.
-      options.onEvent?.({
-        kind: "log",
-        stage: "runtime",
-        message: `The earlier application model gateway could not be stopped: ${(error as Error).message}`,
-      });
-    }
+    await stopModelGateway(instance, options.signal, dependencies);
   }
   await rm(descriptorFile(instance), { force: true });
 }
+
 export async function stopModelGateway(
   instance: Instance,
   signal: AbortSignal | undefined,
-  dependencies: Dependencies = {},
+  dependencies: LegacyGatewayStopDependencies = {},
 ): Promise<void> {
-  // Only earlier releases started an owned gateway; the local stack and its
-  // model controller have their own lifecycle owners.
-  if (!(await readPrivate(path.join(root(instance), "gateway.json")))) return;
-  const args = ["gateway", "stop", "--root", root(instance), "--json"];
-  const result = await (dependencies.run ?? runLocalmodels)(
-    path.resolve(instance.root, "../.."),
-    args,
-    { signal, timeoutMs: 30_000 },
-  );
-  if (result.code !== 0) {
-    const { cause } = localmodelsFailure(args, result);
-    throw new Error(
-      cause
-        ? `The owned model gateway could not be stopped: ${cause}`
-        : "The owned model gateway could not be stopped.",
+  signal?.throwIfAborted();
+  const owned = await readPrivate(gatewayStateFile(instance));
+  if (owned) {
+    await terminateLegacyPid(owned, root(instance), dependencies);
+    await rm(gatewayStateFile(instance), { force: true });
+  }
+  await rm(descriptorFile(instance), { force: true });
+}
+
+/**
+ * Best-effort retirement of a pre-direct-Pi Bifrost process left behind under
+ * `<home>/runtime/localmodels` after an upgrade. Never signals unverified PIDs.
+ */
+export async function retireLegacyLocalmodelsGateway(
+  home: string,
+  signal?: AbortSignal,
+  dependencies: LegacyGatewayStopDependencies = {},
+): Promise<void> {
+  signal?.throwIfAborted();
+  const resolvedHome = path.resolve(home);
+  const candidates = new Set<string>([
+    path.join(resolvedHome, "runtime", "localmodels", "bifrost"),
+  ]);
+  const ownedFiles = new Set<string>([
+    path.join(resolvedHome, "runtime", "localmodels", "tools", "owned.json"),
+  ]);
+  const legacyToolsDir = (
+    await readPrivate(localmodelsLegacyToolsMarkerFile(resolvedHome)).catch(
+      () => undefined,
+    )
+  )?.trim();
+  if (legacyToolsDir && path.isAbsolute(legacyToolsDir)) {
+    ownedFiles.add(path.join(path.normalize(legacyToolsDir), "owned.json"));
+  }
+  for (const ownedFile of ownedFiles) {
+    const owned = (await readOwnedJson(ownedFile).catch(() => undefined)) as
+      | { gateway?: { bifrost?: { app_dir?: unknown } } }
+      | undefined;
+    const appDir = owned?.gateway?.bifrost?.app_dir;
+    if (typeof appDir === "string" && path.isAbsolute(appDir)) {
+      candidates.add(path.normalize(appDir));
+    }
+  }
+  for (const appDir of candidates) {
+    signal?.throwIfAborted();
+    const identityFile = path.join(appDir, "bifrost.pid.identity.json");
+    const pidFile = path.join(appDir, "bifrost.pid");
+    const identityRaw = await readOwnedText(identityFile).catch(
+      () => undefined,
     );
+    const pidRaw = await readOwnedText(pidFile).catch(() => undefined);
+    const raw =
+      identityRaw && parseLegacyPidRecord(identityRaw) ? identityRaw : pidRaw;
+    if (!raw) continue;
+    await terminateLegacyPid(raw, appDir, dependencies);
+    await rm(identityFile, { force: true }).catch(() => undefined);
+    await rm(pidFile, { force: true }).catch(() => undefined);
+  }
+}
+
+/**
+ * Best-effort retirement of a pre-direct-Pi foundations controller running
+ * under `<home>/runtime/model-services` via its authenticated loopback stop
+ * endpoint, working identically across macOS, Linux, and Windows even after
+ * `localmodels foundations` has been removed from newer kits.
+ */
+export async function retireLegacyFoundationsController(
+  home: string,
+  signal?: AbortSignal,
+  fetcher: typeof fetch = fetch,
+): Promise<void> {
+  signal?.throwIfAborted();
+  const rootDir = path.join(path.resolve(home), "runtime", "model-services");
+  const [configRaw, keyRaw] = await Promise.all([
+    readPrivate(path.join(rootDir, "control.json")).catch(() => undefined),
+    readPrivate(path.join(rootDir, "control.key")).catch(() => undefined),
+  ]);
+  if (!configRaw || !keyRaw) return;
+  let port: unknown;
+  let key: unknown;
+  try {
+    const config = JSON.parse(configRaw) as {
+      schema?: unknown;
+      port?: unknown;
+    };
+    if (config?.schema !== "localmodels.service-controller/v1") return;
+    port = config.port;
+    key = JSON.parse(keyRaw);
+  } catch {
+    return;
+  }
+  if (
+    typeof port !== "number" ||
+    !Number.isSafeInteger(port) ||
+    port < 1 ||
+    port > 65535 ||
+    typeof key !== "string" ||
+    !key
+  ) {
+    return;
+  }
+  try {
+    const requestSignal = signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(2_000)])
+      : AbortSignal.timeout(2_000);
+    await fetcher(`http://127.0.0.1:${port}/v1/controller/stop`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+      signal: requestSignal,
+    });
+  } catch {
+    signal?.throwIfAborted();
   }
 }

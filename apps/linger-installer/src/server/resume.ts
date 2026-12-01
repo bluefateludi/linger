@@ -116,9 +116,8 @@ export async function resumeSourceInstance(
     }
     if (warm) {
       timings.path = "warm";
-      // A quit stops the local models and the Bifrost gateway a BYOK source
-      // runs on, but leaves the services running, so they come back here
-      // rather than with the services.
+      // A quit stops the local models while leaving the services running, so
+      // they come back here rather than with the services.
       const onEvent = (event: { message?: string }) => {
         if (event.message) options.log(event.message);
       };

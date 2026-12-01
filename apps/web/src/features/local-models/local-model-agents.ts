@@ -149,7 +149,7 @@ export function primaryLocalModelAgent(
 
 /**
  * Builds the `PATCH /agents/{agentId}` runtime payload that switches `agent` onto
- * a Bifrost-backed local model via Pi without carrying incompatible effort settings.
+ * a local model directly via Pi without carrying incompatible effort settings.
  */
 export function buildLocalModelRuntimeUpdate(
   agent: AssignableLocalModelAgent,

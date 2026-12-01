@@ -250,11 +250,21 @@ func piGatewayProviders(environment map[string]string) map[string]gatewayEndpoin
 		var provider struct {
 			BaseURL string `json:"baseUrl"`
 			APIKey  string `json:"apiKey"`
+			API     string `json:"api"`
 		}
 		if json.Unmarshal(raw, &provider) != nil || strings.TrimSpace(provider.BaseURL) == "" {
 			continue
 		}
-		providers[name] = gatewayEndpoint{baseURL: provider.BaseURL, token: piConfigValue(provider.APIKey, environment)}
+		resolvedKey := piConfigValue(provider.APIKey, environment)
+		if provider.API == "anthropic-messages" {
+			base := strings.TrimRight(strings.TrimSpace(provider.BaseURL), "/")
+			if !strings.HasSuffix(base, "/v1") {
+				base += "/v1"
+			}
+			providers[name] = gatewayEndpoint{baseURL: base, apiKey: resolvedKey}
+			continue
+		}
+		providers[name] = gatewayEndpoint{baseURL: provider.BaseURL, token: resolvedKey}
 	}
 	return providers
 }

@@ -172,8 +172,7 @@ export function ByokPanel({
   const parsedUrl = parseByokFullUrl(urlValue, {
     preserveEmptyEndpointForUrl:
       saved.configured && !saved.endpoint ? initialUrl : undefined,
-    preserveRuntime: status.mode === "byok" ? status.runtime : undefined,
-    preserveRuntimeForUrl: status.mode === "byok" ? initialUrl : undefined,
+    preserveProtocol: saved.configured ? saved.protocol : undefined,
   });
   const urlInvalid = urlValue.trim() !== "" && !parsedUrl;
   // Never reuse a saved key when the owner points BYOK at a different host.

@@ -157,8 +157,8 @@ function gatewayFactValue(
   computer: TeamHubLocalComputerPage["items"][number] | undefined,
   t: Translate,
 ): ReactNode {
-  // The gateway's name alone, the same in every language.
-  if (!computer || !entry.model.pi_model) return "Bifrost";
+  // The direct connection label when Pi details are unavailable.
+  if (!computer || !entry.model.pi_model) return t(m.gatewayDirect);
   const piRuntime = computer.runtimes.find((runtime) => runtime.type === "pi");
   if (!piRuntime) {
     return (

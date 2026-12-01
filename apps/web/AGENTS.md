@@ -50,9 +50,10 @@ build:assets` to check the initial JS budget.
   external-app cleanup & `Recheck memory` prompts when other apps occupy pool
   memory or unified memory is constrained), keeps memory in each model row and
   `Details` rather than a page-level summary, offers a header `Recheck memory`
-  button (`POST .../local-models`), lets owners
-  pick among installed local models in `SwitchToLocalNotice` or click
-  `Use for Agents` on a loaded row, highlights Thinking Machines' Inkling 2
+  button (`POST .../local-models`), keeps installed local model rows focused on
+  `Load` / `Unload` and per-agent assignment (without a computer-wide `Switch`
+  button, while Pi model pickers mark downloaded unloaded models with a
+  `Standby` badge), highlights Thinking Machines' Inkling 2
   Mini in a featured spotlight frame (`featured-model-spotlight.tsx`) wrapping
   its grouped `ModelRow` so status, sibling quantizations and actions stay in
   one place (matched via `@linger/service-kit/featured-models`, preferring a
@@ -80,7 +81,7 @@ build:assets` to check the initial JS budget.
   capability/parameter/context badges (never matched against
   `name` or `description`), state-distinct cards (`loaded`, `recommended`,
   `failed` with short failure reasons and direct `Remove` for damaged/missing
-  files, `unavailable`), download speed/ETA, live Bifrost (`Pi`) `Gateway`
+  files, `unavailable`), download speed/ETA, live direct-Pi `Gateway`
   readiness, and top diagnostic callouts with a two-column model-card facts
   grid (including `Engine`, `Concurrency`, and hybrid `System memory`) from
   structured `LocalModel` fields in `local-models-rules.ts`, resolves

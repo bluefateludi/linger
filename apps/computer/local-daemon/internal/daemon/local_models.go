@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
@@ -211,6 +213,54 @@ func (d *Daemon) ensureLocalModel(ctx context.Context, runtimeType, model string
 		return "local_model_unavailable", err
 	}
 	return "model_unavailable", err
+}
+
+type localModelPiProfileProvider interface {
+	ManagedPiDirFor(piModel string) string
+}
+
+// managedPiDirForModel returns the managed Pi profile directory and normalized
+// selector when runtimeType is "pi" and model names a known local library model.
+func (d *Daemon) managedPiDirForModel(runtimeType, model string) (piDir, normalizedModel string) {
+	if runtimeType != "pi" || model == "" {
+		return "", model
+	}
+	if d.localModels == nil {
+		return "", model
+	}
+	profileProvider, ok := d.localModels.(localModelPiProfileProvider)
+	if !ok {
+		return "", model
+	}
+	normalized := localmodels.NormalizeLocalPiModel(model)
+	piDir = profileProvider.ManagedPiDirFor(normalized)
+	if piDir == "" {
+		return "", model
+	}
+	return piDir, normalized
+}
+
+// applyLocalModelPiProfile ensures a Pi Run targeting a local library model
+// inherits the managed pi-home profile even when the Run was admitted before
+// EnsureLoaded materialized that provider into pi-home/.pi/agent/models.json,
+// and rewrites legacy Bifrost localmodels-library/ selectors to direct form.
+func (d *Daemon) applyLocalModelPiProfile(spec *provider.OperationSpec) {
+	if spec == nil || spec.Provider != "pi" || spec.Model == "" {
+		return
+	}
+	piDir, normalized := d.managedPiDirForModel(spec.Provider, spec.Model)
+	if normalized != "" && normalized != spec.Model {
+		spec.Model = normalized
+	}
+	if piDir == "" || spec.Environment["PI_CODING_AGENT_DIR"] == piDir {
+		return
+	}
+	env := maps.Clone(spec.Environment)
+	if env == nil {
+		env = make(map[string]string, 1)
+	}
+	env["PI_CODING_AGENT_DIR"] = piDir
+	spec.Environment = env
 }
 
 // refreshLocalModels reports the library on a newly welcomed connection.

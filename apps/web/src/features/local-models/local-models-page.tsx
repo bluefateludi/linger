@@ -119,7 +119,6 @@ import {
 import {
   modelSourceQueryKey,
   modelSourceQueryOptions,
-  type ModelSourceStatus,
   type ModelSourceView,
 } from "./model-source-queries";
 
@@ -776,18 +775,9 @@ function ComputerModels({
             onSwitchToCloud={() =>
               void navigate(`/t/${tenantId}/settings/voice?tab=cloud`)
             }
-            onUseForAgents={(modelId) =>
-              switcher.request({ local_model_id: modelId, mode: "local" })
-            }
             rechecking={refresh.isPending}
             setDialog={setDialog}
             showVoiceModels={voicePolicy?.local_speech_enabled === true}
-            status={status}
-            switchingModelId={
-              switcher.pending?.mode === "local"
-                ? switcher.pending.local_model_id
-                : undefined
-            }
             switching={switching}
             tenantId={tenantId}
             view={view}
@@ -875,13 +865,10 @@ function Library({
   onRefresh,
   onSwitchToByok,
   onSwitchToCloud,
-  onUseForAgents,
   rechecking,
   setDialog,
   showVoiceModels = false,
-  status,
   switching,
-  switchingModelId,
   tenantId,
   view,
 }: {
@@ -893,13 +880,10 @@ function Library({
   onRefresh: () => void;
   onSwitchToByok?: () => void;
   onSwitchToCloud?: () => void;
-  onUseForAgents: (modelId: string) => void;
   rechecking: boolean;
   setDialog: (dialog: Dialog | null) => void;
   showVoiceModels?: boolean;
-  status: ModelSourceStatus | undefined;
   switching: boolean;
-  switchingModelId: string | undefined;
   tenantId: string;
   view: LocalModelsView;
 }) {
@@ -916,11 +900,7 @@ function Library({
     computer.runtimes.some(
       (runtime) => runtime.type === "pi" && runtime.status === "ready",
     );
-  const canSwitchAgents =
-    !offline &&
-    canManageAgents &&
-    piReady &&
-    (!status?.mode || status.mode === "local");
+  const canSwitchAgents = !offline && canManageAgents && piReady;
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [selectedVariants, setSelectedVariants] = useState<
     Record<string, string>
@@ -1342,22 +1322,6 @@ function Library({
     }
   }
 
-  const isModelSelected = (entry: ModelEntry) =>
-    status?.mode === "local" &&
-    (entry.status === "loaded" || entry.status === "idle") &&
-    Boolean(
-      status.runtime_model &&
-      (entry.model.pi_model === status.runtime_model ||
-        entry.model.id === status.runtime_model),
-    );
-
-  const canUseModelForAgents = (entry: ModelEntry) =>
-    !offline &&
-    !readOnly &&
-    Boolean(status) &&
-    (entry.status === "loaded" || entry.status === "idle") &&
-    !isModelSelected(entry);
-
   const desktopDriver = useDesktopDriverUpdate(
     isLocalDesktop && !offline && !readOnly,
   );
@@ -1410,8 +1374,6 @@ function Library({
         ? group.variants.find((variant) => variant.model.id === selectedId)
         : undefined) ?? group.defaultEntry;
     const modelId = entry.model.id;
-    const selectedForAgents = isModelSelected(entry);
-    const canUseForAgents = canUseModelForAgents(entry);
     const driverReason =
       entry.status === "unavailable" &&
       entry.model.availability.reason?.code === "DRIVER_UPDATE_REQUIRED"
@@ -1469,14 +1431,9 @@ function Library({
                 })
             : undefined
         }
-        onUseForAgents={
-          canUseForAgents ? () => onUseForAgents(modelId) : undefined
-        }
         rechecking={rechecking}
         requested={requests.get(modelId)}
-        selectedForAgents={selectedForAgents}
         showEngineBadge={sections.showEngineBadge}
-        switchingForAgents={switchingModelId === modelId}
         variants={group.variants}
         view={view}
       />

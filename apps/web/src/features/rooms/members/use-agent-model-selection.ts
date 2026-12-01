@@ -41,8 +41,8 @@ export function reasoningEffortLabel(
 
 /**
  * Resolves the human-readable model label for an Agent's current runtime,
- * falling back to the Computer's local-models catalog for Bifrost-backed Pi
- * models not yet reflected in the Computer runtime catalog.
+ * falling back to the Computer's local-models catalog for local Pi models not
+ * yet reflected in the Computer runtime catalog.
  */
 export function useResolvedAgentModelLabel(
   client: TeamHubClient,
@@ -78,7 +78,8 @@ export function useResolvedAgentModelLabel(
       placement?.runtime_type === "pi" &&
       computerId &&
       !catalogLabel &&
-      runtime?.model?.startsWith("localmodels-library/"),
+      (runtime?.model?.startsWith("localmodels-lib-") ||
+        runtime?.model?.startsWith("localmodels-library/")),
     ),
   });
   const localModelLabel = localModels.data?.available

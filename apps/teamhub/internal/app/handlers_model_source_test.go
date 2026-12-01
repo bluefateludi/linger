@@ -40,7 +40,7 @@ func TestValidModelSourceSwitchMatchesRuntimeAndInputsToMode(t *testing.T) {
 	}{
 		{"byok", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &claude, Byok: byok}, true},
 		{"byok on pi", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &pi, Byok: byok}, true},
-		{"byok without runtime", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Byok: byok}, false},
+		{"byok without runtime", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Byok: byok}, true},
 		{"byok without endpoint", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &claude}, false},
 		{"byok blank URL", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &claude, Byok: blankURL}, false},
 		{"byok full address", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &claude, Byok: fullAddress}, true},
@@ -76,6 +76,18 @@ func TestModelSourceRefusalCodesMapRoomErrors(t *testing.T) {
 	}
 	if modelSourceErrorMessages[httpapi.ModelSourceErrorCodeLocalModelNoRoom] == "" {
 		t.Fatal("LOCAL_MODEL_NO_ROOM has no message")
+	}
+}
+
+func TestModelSourceSwitchOnlyRuntimeScopesByokAndLocalToPi(t *testing.T) {
+	if got := modelSourceSwitchOnlyRuntime(httpapi.ModelSourceModeByok); got != "pi" {
+		t.Fatalf("byok scope = %q, want pi", got)
+	}
+	if got := modelSourceSwitchOnlyRuntime(httpapi.ModelSourceModeLocal); got != "pi" {
+		t.Fatalf("local scope = %q, want pi", got)
+	}
+	if got := modelSourceSwitchOnlyRuntime(httpapi.ModelSourceModeSubscription); got != "" {
+		t.Fatalf("subscription scope = %q, want empty", got)
 	}
 }
 
