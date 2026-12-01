@@ -1,6 +1,7 @@
 // Settings, laid out as iOS Settings: the computer and how this phone reaches
 // it, the Relay nodes, notifications and the version. One line per row, and a
 // note only where a choice needs one.
+import * as Application from "expo-application";
 import Constants from "expo-constants";
 import { router } from "expo-router";
 import { useEffect, useState } from "react";
@@ -520,7 +521,16 @@ export default function SettingsScreen() {
   const { t } = useTranslation();
   const { computers, active, route, relay, status, switchTo, unpair } =
     useComputer();
-  const version = Constants.expoConfig?.version ?? "unknown";
+  // The build number tells two packages of the same version apart, so a
+  // tester can check they have the newest one.
+  const build = Application.nativeBuildVersion;
+  const shortVersion =
+    Application.nativeApplicationVersion ??
+    Constants.expoConfig?.version ??
+    "unknown";
+  const version = build
+    ? t(m.versionBuild, { version: shortVersion, build })
+    : shortVersion;
   const [unpairing, setUnpairing] = useState<
     { readonly hostId: string; readonly name: string } | undefined
   >();

@@ -82,4 +82,5 @@ export const settingsMessages = defineMessages("settings", {
   languageLabel: "Language",
   followSystem: "Follow System",
   languageFooter: "Kept on this phone only.",
+  versionBuild: "{version} (build {build})",
 });

@@ -503,7 +503,8 @@
     "elsewhereOff": "对话在电脑或其他设备上打开时，不提醒。",
     "languageLabel": "语言",
     "followSystem": "跟随系统",
-    "languageFooter": "仅保存在这台手机上。"
+    "languageFooter": "仅保存在这台手机上。",
+    "versionBuild": "{version}（build {build}）"
   },
   "statusStrip": {
     "yourComputer": "你的电脑",
