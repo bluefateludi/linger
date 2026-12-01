@@ -22,7 +22,9 @@ import { translate } from "@/i18n/language";
 import { tenantAgentsQueryKey } from "../room-queries";
 import {
   AgentStreamingStatusDock,
+  AgentTerminalRunNotices,
   buildRuntimeTimelineViews,
+  hasAgentStreamingStatusDockEntries,
   MessageTimeline,
 } from "./message-timeline";
 import { AGENT_STATUS_LINE_TIMING } from "./agent-status-line";
@@ -1500,16 +1502,23 @@ describe("Room Message timeline cards", () => {
       expect(screen.queryByRole("button", { name: /Stop/ })).toBeNull();
     });
 
-    it("shows an aborted Run whose outcome has not loaded as stopped, without Stop", () => {
+    it("moves an aborted Run whose outcome has not loaded to a stopped timeline notice without Stop", () => {
+      const aborted = [
+        runStatus({ run_id: "run-1", revision: 2, status: "aborted" }),
+      ];
       const view = render(dockElement());
       view.rerender(
-        dockElement({
-          runStatuses: [
-            runStatus({ run_id: "run-1", revision: 2, status: "aborted" }),
-          ],
-        }),
+        <>
+          {dockElement({ runStatuses: aborted })}
+          <MemoryRouter>
+            <AgentTerminalRunNotices runStatuses={aborted} />
+          </MemoryRouter>
+        </>,
       );
-      expect(shownStatus()).toBe("Codex: Run stopped");
+      expect(screen.queryByTestId("agent-streaming-status-dock")).toBeNull();
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Codex: Run stopped",
+      );
       expect(screen.queryByRole("button", { name: /Stop/ })).toBeNull();
     });
 
@@ -1951,15 +1960,14 @@ describe("Room Message timeline cards", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("keeps an unconfirmed follow-up visible after success without Stop or spinner", () => {
-    const onViewActivity = vi.fn();
+  it("keeps an unconfirmed follow-up visible in the timeline after success without Stop or spinner", () => {
+    const onOpenAgentActivity = vi.fn();
     const terminal = runtimeTerminalStatusRecord("2", "completed");
     render(
       <MemoryRouter>
-        <AgentStreamingStatusDock
+        <AgentTerminalRunNotices
+          onOpenAgentActivity={onOpenAgentActivity}
           runStatuses={[runStatus({ status: "completed" })]}
-          onViewActivity={onViewActivity}
-          cancelRoomRun={vi.fn()}
           runtimePresentationEventsByRunStatusId={{
             "run-status-1": [
               {
@@ -1977,15 +1985,14 @@ describe("Room Message timeline cards", () => {
       </MemoryRouter>,
     );
     const trigger = screen.getByRole("button", {
-      name: "Open Agent status activity",
+      name: /Your follow-up may not have arrived/,
     });
-    expect(trigger).toHaveTextContent("Your follow-up may not have arrived");
     expect(trigger.querySelector(".town-dots, .town-spinner")).toBeNull();
     fireEvent.click(trigger);
     expect(screen.queryByRole("button", { name: /Stop/ })).toBeNull();
-    expect(onViewActivity).toHaveBeenCalledWith(
+    expect(onOpenAgentActivity).toHaveBeenCalledWith(
+      "agent-1",
       "run-status-1",
-      expect.objectContaining({ id: "agent-1" }),
       "run-status-1",
     );
   });
@@ -2012,12 +2019,12 @@ describe("Room Message timeline cards", () => {
         },
       ],
     };
-    const dock = (
-      props: Partial<ComponentProps<typeof AgentStreamingStatusDock>>,
+    const notices = (
+      props: Partial<ComponentProps<typeof AgentTerminalRunNotices>>,
     ) => (
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
-          <AgentStreamingStatusDock
+          <AgentTerminalRunNotices
             redeliverRoomRun={redeliverRoomRun}
             {...props}
           />
@@ -2028,21 +2035,21 @@ describe("Room Message timeline cards", () => {
       screen.queryByRole("button", {
         name: "Resend unconfirmed follow-up to Codex",
       });
-    const { rerender } = render(dock({ runStatuses: [runStatus()] }));
+    const { rerender } = render(notices({ runStatuses: [runStatus()] }));
     expect(resend()).toBeNull();
     // An aborted Run whose outcome has not loaded shows as stopped.
-    rerender(dock({ runStatuses: [runStatus({ status: "aborted" })] }));
-    expect(shownStatus()).toBe("Codex: Run stopped");
+    rerender(notices({ runStatuses: [runStatus({ status: "aborted" })] }));
+    expect(screen.getByRole("status")).toHaveTextContent("Codex: Run stopped");
     expect(resend()).toBeNull();
     rerender(
-      dock({
+      notices({
         runStatuses: [runStatus({ status: "completed", run_id: undefined })],
         runtimePresentationEventsByRunStatusId: unconfirmed,
       }),
     );
     expect(resend()).toBeNull();
     rerender(
-      dock({
+      notices({
         runStatuses: [runStatus({ status: "completed" })],
         runtimePresentationEventsByRunStatusId: unconfirmed,
         redeliverRoomRun: undefined,
@@ -2050,7 +2057,7 @@ describe("Room Message timeline cards", () => {
     );
     expect(resend()).toBeNull();
     rerender(
-      dock({
+      notices({
         runStatuses: [runStatus({ status: "completed" })],
         runtimePresentationEventsByRunStatusId: unconfirmed,
       }),
@@ -2077,10 +2084,10 @@ describe("Room Message timeline cards", () => {
         },
       ],
     });
-    const dock = (events: ReturnType<typeof failedWith>) => (
+    const notices = (events: ReturnType<typeof failedWith>) => (
       <QueryClientProvider client={new QueryClient()}>
         <MemoryRouter>
-          <AgentStreamingStatusDock
+          <AgentTerminalRunNotices
             redeliverRoomRun={vi.fn()}
             runStatuses={[runStatus({ status: "aborted" })]}
             runtimePresentationEventsByRunStatusId={events}
@@ -2092,21 +2099,25 @@ describe("Room Message timeline cards", () => {
       screen.queryByRole("button", {
         name: "Resend unconfirmed follow-up to Codex",
       });
-    const { rerender } = render(dock(failedWith()));
-    expect(shownStatus()).toMatch(/^Codex: Couldn't finish/);
+    const { rerender } = render(notices(failedWith()));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /^Codex: Couldn't finish/,
+    );
     expect(resend()).toBeNull();
-    rerender(dock(failedWith(["follow-up"])));
-    expect(shownStatus()).toMatch(/^Codex: Couldn't finish/);
+    rerender(notices(failedWith(["follow-up"])));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /^Codex: Couldn't finish/,
+    );
     expect(resend()).toBeInTheDocument();
   });
 
-  it("names a model service's rejection on a failed Run's status line", () => {
+  it("names a model service's rejection on a failed Run's timeline notice", () => {
     const rejected =
       "400 Model grok-4.20-0309-reasoning does not support parameter reasoningEffort.";
     render(
       <QueryClientProvider client={new QueryClient()}>
         <MemoryRouter>
-          <AgentStreamingStatusDock
+          <AgentTerminalRunNotices
             runStatuses={[runStatus({ status: "aborted" })]}
             runtimePresentationEventsByRunStatusId={{
               "run-status-1": [
@@ -2129,10 +2140,12 @@ describe("Room Message timeline cards", () => {
         </MemoryRouter>
       </QueryClientProvider>,
     );
-    expect(shownStatus()).toBe(`Codex: Couldn't finish. ${rejected}`);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      `Codex: Couldn't finish. ${rejected}`,
+    );
   });
 
-  it("shows a failed Run whose Agent awaits a decision card as waiting", () => {
+  it("shows a failed Run whose Agent awaits a decision card in the dock instead of the timeline", () => {
     const failed = {
       "run-status-1": [
         {
@@ -2145,9 +2158,14 @@ describe("Room Message timeline cards", () => {
         },
       ],
     };
-    const dock = (waiting?: ReadonlyMap<string, string>) => (
+    const combined = (waiting?: ReadonlyMap<string, string>) => (
       <QueryClientProvider client={new QueryClient()}>
         <MemoryRouter>
+          <AgentTerminalRunNotices
+            runStatuses={[runStatus({ status: "aborted" })]}
+            runtimePresentationEventsByRunStatusId={failed}
+            {...(waiting ? { waitingDecisionSince: waiting } : {})}
+          />
           <AgentStreamingStatusDock
             runStatuses={[runStatus({ status: "aborted" })]}
             runtimePresentationEventsByRunStatusId={failed}
@@ -2156,23 +2174,31 @@ describe("Room Message timeline cards", () => {
         </MemoryRouter>
       </QueryClientProvider>
     );
-    // A fresh Dock each time, since a shown line holds before it changes.
-    const { unmount } = render(dock());
-    expect(shownStatus()).toMatch(/^Codex: Couldn't finish/);
+    const { unmount } = render(combined());
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /^Codex: Couldn't finish/,
+    );
+    expect(screen.queryByTestId("agent-streaming-status-dock")).toBeNull();
     unmount();
     // A card from before the Run did not stop it.
-    const stale = render(dock(new Map([["agent-1", "2026-08-13T23:59:59Z"]])));
-    expect(shownStatus()).toMatch(/^Codex: Couldn't finish/);
+    const stale = render(
+      combined(new Map([["agent-1", "2026-08-13T23:59:59Z"]])),
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /^Codex: Couldn't finish/,
+    );
+    expect(screen.queryByTestId("agent-streaming-status-dock")).toBeNull();
     stale.unmount();
-    render(dock(new Map([["agent-1", "2026-08-14T00:00:00Z"]])));
+    render(combined(new Map([["agent-1", "2026-08-14T00:00:00Z"]])));
+    expect(screen.queryByRole("alert")).toBeNull();
     expect(shownStatus()).toBe("Codex: Waiting for you to answer its request");
   });
 
-  it("keeps an interrupted Run in the Dock as a stop, not a failure", () => {
+  it("renders an interrupted Run in the timeline as a stop, not a failure", () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <MemoryRouter>
-          <AgentStreamingStatusDock
+          <AgentTerminalRunNotices
             runStatuses={[runStatus({ status: "aborted" })]}
             runtimePresentationEventsByRunStatusId={{
               "run-status-1": [
@@ -2191,15 +2217,16 @@ describe("Room Message timeline cards", () => {
         </MemoryRouter>
       </QueryClientProvider>,
     );
-    expect(shownStatus()).toMatch(/^Codex: The run was interrupted/);
-    expect(shownStatus()).not.toMatch(/Claude:|Couldn't finish/);
+    const notice = screen.getByRole("status");
+    expect(notice).toHaveTextContent(/^Codex: The run was interrupted/);
+    expect(notice).not.toHaveTextContent(/Claude:|Couldn't finish/);
   });
 
   it("tells an interrupted Run with an unconfirmed follow-up to resend it", () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <MemoryRouter>
-          <AgentStreamingStatusDock
+          <AgentTerminalRunNotices
             runStatuses={[runStatus({ status: "aborted" })]}
             runtimePresentationEventsByRunStatusId={{
               "run-status-1": [
@@ -2219,23 +2246,24 @@ describe("Room Message timeline cards", () => {
         </MemoryRouter>
       </QueryClientProvider>,
     );
-    expect(shownStatus()).toMatch(
+    const notice = screen.getByRole("status");
+    expect(notice).toHaveTextContent(
       /^Codex: The run was interrupted.* Your follow-up may not have arrived\.$/,
     );
-    expect(shownStatus()).not.toMatch(/Couldn't finish|\.\./);
+    expect(notice).not.toHaveTextContent(/Couldn't finish|\.\./);
   });
 
-  it("shows the latest failure below the composer and clears it after success", () => {
+  it("shows the latest failure in the timeline and clears it after success", () => {
     const failed = runStatus({ id: "failed", status: "aborted" });
     const { rerender } = render(
       <MemoryRouter>
-        <AgentStreamingStatusDock runStatuses={[failed]} />
+        <AgentTerminalRunNotices runStatuses={[failed]} />
       </MemoryRouter>,
     );
-    expect(shownStatus()).toBe("Codex: Run stopped");
+    expect(screen.getByRole("status")).toHaveTextContent("Codex: Run stopped");
     rerender(
       <MemoryRouter>
-        <AgentStreamingStatusDock
+        <AgentTerminalRunNotices
           runStatuses={[
             failed,
             runStatus({
@@ -2247,16 +2275,15 @@ describe("Room Message timeline cards", () => {
         />
       </MemoryRouter>,
     );
-    expect(screen.queryByTestId("agent-streaming-status-dock")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
-  it("keeps one latest failure per Agent with activity access but no Stop or spinner", () => {
-    const onViewActivity = vi.fn();
+  it("keeps one latest failure per Agent in the timeline with activity access and no Stop or spinner", () => {
+    const onOpenAgentActivity = vi.fn();
     render(
       <MemoryRouter>
-        <AgentStreamingStatusDock
-          onViewActivity={onViewActivity}
-          cancelRoomRun={vi.fn()}
+        <AgentTerminalRunNotices
+          onOpenAgentActivity={onOpenAgentActivity}
           runStatuses={[
             runStatus({ id: "older", status: "aborted" }),
             runStatus({
@@ -2269,17 +2296,16 @@ describe("Room Message timeline cards", () => {
       </MemoryRouter>,
     );
     const trigger = screen.getByRole("button", {
-      name: "Open Agent status activity",
+      name: "Codex: Run stopped",
     });
     expect(trigger).toHaveAttribute("title", "Codex: Run stopped");
     expect(trigger.querySelector(".town-dots, .town-spinner")).toBeNull();
-    fireEvent.pointerEnter(screen.getByTestId("agent-streaming-status-dock"));
     expect(screen.queryByRole("button", { name: /Stop/ })).toBeNull();
-    expect(screen.getAllByText("Run stopped")).toHaveLength(1);
+    expect(screen.getAllByText(/Run stopped/)).toHaveLength(1);
     fireEvent.click(trigger);
-    expect(onViewActivity).toHaveBeenCalledWith(
+    expect(onOpenAgentActivity).toHaveBeenCalledWith(
+      "agent-1",
       "latest",
-      expect.objectContaining({ id: "agent-1" }),
       "latest",
     );
   });
@@ -2445,7 +2471,7 @@ describe("Room Message timeline cards", () => {
     expect(cancelRoomRun).toHaveBeenCalledTimes(1);
   });
 
-  it("hides stale Failed and Stopped dock entries after a runtime update while keeping Needs attention and live Runs visible", () => {
+  it("hides stale Failed and Stopped timeline notices after a runtime update while keeping Needs attention and live Runs visible", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -2478,28 +2504,26 @@ describe("Room Message timeline cards", () => {
     };
     const { rerender } = render(
       wrap(
-        <AgentStreamingStatusDock
+        <AgentTerminalRunNotices
           agentRuntimeUpdatedAtByActorId={{ "agent-1": "2026-09-01T15:39:00Z" }}
           runStatuses={[failed]}
           runtimePresentationEventsByRunStatusId={failedEvents}
         />,
       ),
     );
-    expect(screen.getByTestId("agent-streaming-status-dock")).toBeVisible();
+    expect(screen.getByRole("alert")).toBeVisible();
 
     // Updating the Agent runtime after the Failed Run hides the stale failure.
     rerender(
       wrap(
-        <AgentStreamingStatusDock
+        <AgentTerminalRunNotices
           agentRuntimeUpdatedAtByActorId={{ "agent-1": "2026-09-01T15:41:00Z" }}
           runStatuses={[failed]}
           runtimePresentationEventsByRunStatusId={failedEvents}
         />,
       ),
     );
-    expect(
-      screen.queryByTestId("agent-streaming-status-dock"),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 
     // A Stopped Run older than the runtime change is also hidden.
     const stopped = runStatus({
@@ -2510,17 +2534,15 @@ describe("Room Message timeline cards", () => {
     });
     rerender(
       wrap(
-        <AgentStreamingStatusDock
+        <AgentTerminalRunNotices
           agentRuntimeUpdatedAtByActorId={{ "agent-1": "2026-09-01T15:41:00Z" }}
           runStatuses={[stopped]}
         />,
       ),
     );
-    expect(
-      screen.queryByTestId("agent-streaming-status-dock"),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
 
-    // Needs attention is never auto-hidden so Resend stays reachable, while manual Dismiss still works.
+    // Needs attention is never auto-hidden so Resend stays reachable.
     const needsAttention = runStatus({
       id: "run-status-attention",
       run_id: "run-attention",
@@ -2546,7 +2568,7 @@ describe("Room Message timeline cards", () => {
     const redeliverRoomRun = vi.fn();
     rerender(
       wrap(
-        <AgentStreamingStatusDock
+        <AgentTerminalRunNotices
           agentRuntimeUpdatedAtByActorId={{ "agent-1": "2026-09-01T15:45:00Z" }}
           redeliverRoomRun={redeliverRoomRun}
           runStatuses={[needsAttention]}
@@ -2554,18 +2576,12 @@ describe("Room Message timeline cards", () => {
         />,
       ),
     );
-    expect(screen.getByTestId("agent-streaming-status-dock")).toBeVisible();
+    expect(screen.getByRole("status")).toBeVisible();
     expect(
       screen.getByRole("button", {
         name: "Resend unconfirmed follow-up to Codex",
       }),
     ).toBeVisible();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Dismiss Codex's status" }),
-    );
-    expect(
-      screen.queryByTestId("agent-streaming-status-dock"),
-    ).not.toBeInTheDocument();
 
     // A live Run is never hidden by a runtime update timestamp.
     rerender(
@@ -2584,12 +2600,9 @@ describe("Room Message timeline cards", () => {
       ),
     );
     expect(screen.getByTestId("agent-streaming-status-dock")).toBeVisible();
-    expect(
-      screen.queryByRole("button", { name: "Dismiss Codex's status" }),
-    ).not.toBeInTheDocument();
   });
 
-  it("tracks only runtime changes (not avatar or description edits) for stale dock hiding", () => {
+  it("tracks only runtime changes (not avatar or description edits) for stale timeline notice hiding", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -2632,23 +2645,23 @@ describe("Room Message timeline cards", () => {
       ...overrides,
     });
 
-    function TrackedDock({
+    function TrackedNotices({
       redeliverRoomRun,
       runStatuses,
       runtimePresentationEventsByRunStatusId,
     }: {
       redeliverRoomRun?: ComponentProps<
-        typeof AgentStreamingStatusDock
+        typeof AgentTerminalRunNotices
       >["redeliverRoomRun"];
       runStatuses: readonly TeamHubRunStatus[];
       runtimePresentationEventsByRunStatusId?: ComponentProps<
-        typeof AgentStreamingStatusDock
+        typeof AgentTerminalRunNotices
       >["runtimePresentationEventsByRunStatusId"];
     }) {
       const agentRuntimeUpdatedAtByActorId =
         useAgentRuntimeUpdatedAtByActorId("tenant-1");
       return (
-        <AgentStreamingStatusDock
+        <AgentTerminalRunNotices
           agentRuntimeUpdatedAtByActorId={agentRuntimeUpdatedAtByActorId}
           redeliverRoomRun={redeliverRoomRun}
           runStatuses={runStatuses}
@@ -2697,11 +2710,11 @@ describe("Room Message timeline cards", () => {
     const view = render(
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>
-          <TrackedDock runStatuses={[failed]} />
+          <TrackedNotices runStatuses={[failed]} />
         </QueryClientProvider>
       </MemoryRouter>,
     );
-    expect(screen.getByTestId("agent-streaming-status-dock")).toBeVisible();
+    expect(screen.getByRole("status")).toBeVisible();
 
     // Editing avatar, description, and instructions bumps updated_at without changing runtime.
     act(() => {
@@ -2717,7 +2730,7 @@ describe("Room Message timeline cards", () => {
         page: { has_more: false },
       });
     });
-    expect(screen.getByTestId("agent-streaming-status-dock")).toBeVisible();
+    expect(screen.getByRole("status")).toBeVisible();
 
     // Unmount (e.g. navigating to Settings) and change runtime config; remounting hides stale Failed.
     view.unmount();
@@ -2744,19 +2757,17 @@ describe("Room Message timeline cards", () => {
     const remounted = render(
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>
-          <TrackedDock runStatuses={[failed]} />
+          <TrackedNotices runStatuses={[failed]} />
         </QueryClientProvider>
       </MemoryRouter>,
     );
-    expect(
-      screen.queryByTestId("agent-streaming-status-dock"),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
 
     // Needs attention remains visible with Resend even after the runtime change.
     remounted.rerender(
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>
-          <TrackedDock
+          <TrackedNotices
             redeliverRoomRun={vi.fn()}
             runStatuses={[attention]}
             runtimePresentationEventsByRunStatusId={attentionEvents}
@@ -2764,7 +2775,7 @@ describe("Room Message timeline cards", () => {
         </QueryClientProvider>
       </MemoryRouter>,
     );
-    expect(screen.getByTestId("agent-streaming-status-dock")).toBeVisible();
+    expect(screen.getByRole("status")).toBeVisible();
     expect(
       screen.getByRole("button", {
         name: "Resend unconfirmed follow-up to Codex",
@@ -2781,11 +2792,11 @@ describe("Room Message timeline cards", () => {
     remounted.rerender(
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>
-          <TrackedDock runStatuses={[newerFailed]} />
+          <TrackedNotices runStatuses={[newerFailed]} />
         </QueryClientProvider>
       </MemoryRouter>,
     );
-    expect(screen.getByTestId("agent-streaming-status-dock")).toBeVisible();
+    expect(screen.getByRole("status")).toBeVisible();
     act(() => {
       queryClient.setQueryData(tenantAgentsQueryKey("tenant-1"), {
         items: [
@@ -2807,119 +2818,181 @@ describe("Room Message timeline cards", () => {
         page: { has_more: false },
       });
     });
-    expect(screen.getByTestId("agent-streaming-status-dock")).toBeVisible();
+    expect(screen.getByRole("status")).toBeVisible();
   });
 
-  it("dismisses a terminal dock entry and shows subsequent Runs normally", () => {
-    const firstFailed = runStatus({
-      id: "run-status-failed-1",
-      run_id: "run-failed-1",
-      status: "aborted",
-      created_at: "2026-09-01T15:40:00Z",
-      updated_at: "2026-09-01T15:40:05Z",
-    });
-    const { rerender } = render(
-      <MemoryRouter>
-        <AgentStreamingStatusDock runStatuses={[firstFailed]} />
-      </MemoryRouter>,
-    );
-    const dismiss = screen.getByRole("button", {
-      name: "Dismiss Codex's status",
-    });
-    expect(dismiss).toHaveAttribute("data-voice-close");
-    fireEvent.click(dismiss);
-    expect(
-      screen.queryByTestId("agent-streaming-status-dock"),
-    ).not.toBeInTheDocument();
-
-    const nextFailed = runStatus({
-      id: "run-status-failed-2",
-      run_id: "run-failed-2",
-      status: "aborted",
-      created_at: "2026-09-01T15:42:00Z",
-      updated_at: "2026-09-01T15:42:05Z",
-    });
-    rerender(
-      <MemoryRouter>
-        <AgentStreamingStatusDock runStatuses={[firstFailed, nextFailed]} />
-      </MemoryRouter>,
-    );
-    expect(screen.getByTestId("agent-streaming-status-dock")).toBeVisible();
-  });
-
-  it("resets hover pause when dismissing the last terminal entry so later Runs rotate", () => {
+  it("renders starting queue hints, denoised background wakes, and foreground upgrades", () => {
     vi.useFakeTimers();
-    const failed = runStatus({
-      id: "run-status-failed-hover",
-      run_id: "run-failed-hover",
-      status: "aborted",
-      created_at: "2026-09-01T15:40:00Z",
-      updated_at: "2026-09-01T15:40:05Z",
+    const advanceStatusRoll = () => {
+      act(() => {
+        vi.advanceTimersByTime(
+          AGENT_STATUS_LINE_TIMING.minShowMs + AGENT_STATUS_LINE_TIMING.tickMs,
+        );
+      });
+    };
+    const cancelRoomRun = vi.fn().mockResolvedValue({
+      run_id: "run-1",
+      canceled: true,
     });
-    const { rerender } = render(
-      <MemoryRouter>
-        <AgentStreamingStatusDock runStatuses={[failed]} />
-      </MemoryRouter>,
+    const queryClient = new QueryClient();
+    const startingWithoutAhead = runStatus({
+      visibility_kind: "starting",
+      queue_ahead: 0,
+    });
+    const renderDockView = (
+      runStatuses: TeamHubRunStatus[],
+      runtimePresentationEventsByRunStatusId?: Record<
+        string,
+        TeamHubRuntimePresentationEventRecord[]
+      >,
+    ) => (
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <AgentStreamingStatusDock
+            cancelRoomRun={cancelRoomRun}
+            runStatuses={runStatuses}
+            runtimePresentationEventsByRunStatusId={
+              runtimePresentationEventsByRunStatusId
+            }
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
     );
-    const dock = screen.getByTestId("agent-streaming-status-dock");
-    fireEvent.pointerEnter(dock);
-    const dismiss = screen.getByRole("button", {
-      name: "Dismiss Codex's status",
-    });
-    fireEvent.focus(dismiss);
-    fireEvent.click(dismiss);
+    const { container, rerender } = render(
+      renderDockView([startingWithoutAhead], {
+        "run-status-1": [runtimeStatusRecord("1", "queued")],
+      }),
+    );
+    expect(container.querySelector(".town-dots")).not.toBeNull();
+    expect(screen.queryByText(/Queued/)).toBeNull();
     expect(
-      screen.queryByTestId("agent-streaming-status-dock"),
-    ).not.toBeInTheDocument();
+      screen.getByRole("button", { name: "Stop Codex's task" }),
+    ).toBeVisible();
 
-    const firstLive = runStatus({
-      agent: { display_name: "Codex", id: "agent-1", kind: "agent" },
-      id: "run-status-live-1",
-      run_id: "run-live-1",
-      status: "active",
-      created_at: "2026-09-01T15:42:00Z",
-      updated_at: "2026-09-01T15:42:01Z",
-    });
-    const secondLive = runStatus({
-      agent: { display_name: "Claude", id: "agent-2", kind: "agent" },
-      id: "run-status-live-2",
-      run_id: "run-live-2",
-      status: "active",
-      created_at: "2026-09-01T15:42:02Z",
-      updated_at: "2026-09-01T15:42:03Z",
-    });
     rerender(
-      <MemoryRouter>
-        <AgentStreamingStatusDock
-          runStatuses={[failed, firstLive, secondLive]}
-          runtimePresentationEventsByRunStatusId={{
-            "run-status-live-1": [
-              runtimeStatusRecord("1", "working", "Checking Codex"),
-            ],
-            "run-status-live-2": [
-              runtimeStatusRecord("1", "working", "Checking Claude"),
-            ],
-          }}
-        />
-      </MemoryRouter>,
+      renderDockView(
+        [runStatus({ visibility_kind: "starting", queue_ahead: 2 })],
+        { "run-status-1": [runtimeStatusRecord("1", "queued")] },
+      ),
     );
-    const statusButton = screen.getByRole("button", {
-      name: "Open Agents working activity",
-    });
-    expect(statusButton).toHaveAttribute(
-      "title",
-      expect.stringContaining("Codex"),
-    );
+    expect(container.querySelector(".town-dots")).not.toBeNull();
+    expect(screen.getByText("Queued · 2 ahead")).toBeVisible();
 
-    act(() => {
-      vi.advanceTimersByTime(
-        AGENT_STATUS_LINE_TIMING.turnMs + AGENT_STATUS_LINE_TIMING.tickMs,
-      );
-    });
-    expect(statusButton).toHaveAttribute(
-      "title",
-      expect.stringContaining("Claude"),
+    rerender(
+      renderDockView(
+        [
+          runStatus({
+            visibility_kind: "background_callback",
+            visibility_title: "Voxel pelican diorama",
+          }),
+        ],
+        {
+          "run-status-1": [
+            runtimeStatusRecord("1", "working"),
+            runtimeActivityStartedRecord(
+              "2",
+              "activity-1",
+              "command",
+              "Inspecting files",
+            ),
+          ],
+        },
+      ),
     );
+    expect(
+      screen.getByText("Reviewing “Voxel pelican diorama”…"),
+    ).toBeVisible();
+    expect(container.querySelector(".town-status-shimmer")).toBeNull();
+
+    advanceStatusRoll();
+    rerender(
+      renderDockView([runStatus({ visibility_kind: "background_callback" })]),
+    );
+    expect(screen.getByText("Reviewing task update…")).toBeVisible();
+
+    advanceStatusRoll();
+    rerender(
+      renderDockView([runStatus({ visibility_kind: "background_check" })], {
+        "run-status-1": [runtimeStatusRecord("1", "thinking")],
+      }),
+    );
+    expect(
+      screen.getByText("Checking background task progress…"),
+    ).toBeVisible();
+
+    advanceStatusRoll();
+    rerender(
+      renderDockView([runStatus({ visibility_kind: "background_proactive" })]),
+    );
+    expect(screen.getByText("Checking new updates…")).toBeVisible();
+
+    advanceStatusRoll();
+    rerender(
+      renderDockView([runStatus({ visibility_kind: "background_routine" })]),
+    );
+    expect(screen.getByText("Checking scheduled reminder…")).toBeVisible();
+
+    advanceStatusRoll();
+    rerender(
+      renderDockView([
+        runStatus({
+          visibility_kind:
+            "background_future_wake" as TeamHubRunStatus["visibility_kind"],
+        }),
+      ]),
+    );
+    expect(screen.getByText("Checking updates…")).toBeVisible();
+
+    advanceStatusRoll();
+    rerender(
+      renderDockView([runStatus({ visibility_kind: "foreground" })], {
+        "run-status-1": [runtimeStatusRecord("1", "thinking")],
+      }),
+    );
+    const thinking = screen.getByText("Thinking");
+    expect(thinking).toBeVisible();
+    expect(thinking).toHaveClass("town-status-shimmer");
+  });
+
+  it("tracks dock entry visibility for live, typing, and decision-waiting Runs only", () => {
+    const failed = runStatus({ id: "run-failed", status: "aborted" });
+    expect(
+      hasAgentStreamingStatusDockEntries({
+        runStatuses: [failed],
+        t: translate,
+      }),
+    ).toBe(false);
+    expect(
+      hasAgentStreamingStatusDockEntries({
+        runStatuses: [failed],
+        t: translate,
+        waitingDecisionSince: new Map([["agent-1", "2026-08-14T00:00:00Z"]]),
+      }),
+    ).toBe(true);
+    expect(
+      hasAgentStreamingStatusDockEntries({
+        runStatuses: [runStatus()],
+        t: translate,
+      }),
+    ).toBe(true);
+    expect(
+      hasAgentStreamingStatusDockEntries({
+        typingAgent: { display_name: "Codex", id: "agent-1" },
+        t: translate,
+      }),
+    ).toBe(true);
+  });
+
+  it("reserves extra bottom clearance when the background tasks pill floats above the dock", () => {
+    const message = ordinaryAgentMessage();
+    const { container, rerender } = renderTimeline(message);
+    expect(container.querySelector(".room-readable")).toHaveClass("pb-8");
+
+    rerender(timelineElement(message, { bottomClearance: "pill" }));
+    expect(container.querySelector(".room-readable")).toHaveClass("pb-12");
+
+    rerender(timelineElement(message, { bottomClearance: "dock_with_pill" }));
+    expect(container.querySelector(".room-readable")).toHaveClass("pb-20");
   });
 
   it("marks a working Agent's avatar live and keeps its activity out of the timeline", () => {
@@ -3440,6 +3513,7 @@ describe("Agent reply arrival", () => {
 function renderTimeline(
   message: TeamHubMessage | TeamHubMessage[],
   interactions: {
+    bottomClearance?: ComponentProps<typeof MessageTimeline>["bottomClearance"];
     documentMetadata?: ComponentProps<
       typeof MessageTimeline
     >["documentMetadata"];
@@ -3835,7 +3909,11 @@ describe("Runtime timeline projection reuse", () => {
   });
 
   it("renders Loading local model with live shimmer while queued in loading_local_model stage", () => {
-    const status = runStatus({ id: "run-loading-1" });
+    const status = runStatus({
+      id: "run-loading-1",
+      visibility_kind: "starting",
+      queue_ahead: 0,
+    });
     const loadingEvent: TeamHubRuntimePresentationEventRecord = {
       event: {
         stage: "loading_local_model",

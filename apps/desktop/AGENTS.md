@@ -145,7 +145,8 @@ Gateway and runs Agents. The daemon exits with the app.
   `prefers-reduced-motion` nothing flies, bounces, pulses or draws, and parts
   fade in briefly instead. Each Install
   is a new attempt: its timers and bar start over, and the bar never moves
-  back within one. A failure shows a brief message and one button, Report
+  back within one. A failure shows the full error message with Back to choices
+  (returning to step 1 to pick another source or adjust settings) and Report
   issue: Send Diagnostics' consent flow when a receiver is set up, else Save
   Diagnostics to Downloads. There is no
   installer window. When the job waits for the runtime sign-in (its
@@ -188,8 +189,9 @@ Gateway and runs Agents. The daemon exits with the app.
   `runtime_lookup_timed_out` or, once unreachable for the reconnect window,
   `runtime_lookup_unreachable`; the setup page words both. An install job
   the installer stops answering for that window fails with
-  `installer_unreachable`, worded without a retry because setup's only way
-  on from a failure is Report issue. After 15 seconds
+  `installer_unreachable`, worded without asking to try again; any failed
+  install shows the full error message with Back to choices and Report issue.
+  After 15 seconds
   the status carries `waiting: "runtime"` and the page says what the bar
   waits on. Desktop also saves the runtime its `setupChoice` runs (`local-models` runs
   on Pi) as `preferredRuntime`. The daemon config carries that as
@@ -290,15 +292,15 @@ Gateway and runs Agents. The daemon exits with the app.
   settings, Back (or Escape) and Install. The install location shows only
   when the default one fails its check, with the error and Change inline;
   setup takes no app keys. The Local model installs Pi with the planned
-  model (`runtime: "local"`). Step 2 shows it as a card: name, publisher,
-  parameters and Standard or Compact when the kit has two builds of it,
+  model (`runtime: "local"`). Step 2 shows it as a card: name (as returned by
+  the kit), publisher,
   why it was picked (the kit's `smartest`/`fastest` role), quality (the
   peer `docs/local-inference.md` names for the three catalog models, else
   a band of the kit's score), estimated speed, download size and a memory
   bar of this computer's total. Change opens a sheet that slides up with
   every model the kit lists here (`localModels.models`, from
-  `listSetupModels` in the local-installation package): name, publisher and
-  build, a size chip, Best fit on the recommended one and Fastest only
+  `listSetupModels` in the local-installation package): name and publisher,
+  a size chip, Best fit on the recommended one and Fastest only
   where the kit says so, and small Quality and Speed bars from the kit's
   numbers; a model that cannot fit is dimmed with what it needs ("Needs
   96 GB of memory", rounded up to a common memory size, of which a model
@@ -740,8 +742,12 @@ Gateway and runs Agents. The daemon exits with the app.
   or Recording window into it, so the call and its state stay in the main
   page. The window is always on top (on every macOS Space), has no
   parent so it stays up when the main window is minimized or closed to the
-  tray, and closes with the page (reload, crash, main window closed). While it
-  is open the page is not background-throttled. Only a window the main page
+  tray, and closes with the page (reload, crash, main window closed). On a
+  direct user/WM close (never main-process teardown), it closes any lingering
+  popup WebContents and notifies the opener over `voice-window.closed` with the
+  window's frame name so Voice Mode exits even when Linux skips DOM `pagehide`.
+  While it is open the page is not background-throttled. Only a window the main
+  page
   itself opened is kept; one from a frame in it is destroyed. It opens at the
   bottom right of the main window's screen and resizes down to 240x96. Its
   title is the one the page gives it in the interface language (in English,

@@ -29,14 +29,24 @@ const TaskConversationDialog = lazy(() =>
  */
 export function BackgroundTasksIndicator({
   client,
+  dockVisible = false,
   roomId,
+  tasks: providedTasks,
   tenantId,
 }: {
   client: TeamHubClient;
+  dockVisible?: boolean;
   roomId: string;
+  tasks?: readonly TeamHubRoomBackgroundTask[];
   tenantId: string;
 }) {
-  const tasks = useRoomBackgroundTasks({ client, roomId, tenantId });
+  const fetchedTasks = useRoomBackgroundTasks({
+    client,
+    enabled: providedTasks === undefined,
+    roomId,
+    tenantId,
+  });
+  const tasks = providedTasks ?? fetchedTasks;
   const cancel = useCancelRoomBackgroundTask({ client, roomId, tenantId });
   // The opened Task stays open after it finishes and leaves the list.
   const [opened, setOpened] = useState<TeamHubRoomBackgroundTask>();
@@ -46,6 +56,7 @@ export function BackgroundTasksIndicator({
         // Floats over the bottom of the timeline instead of pushing the composer.
         <div className="relative h-0">
           <BackgroundTasksPill
+            dockVisible={dockVisible}
             onCancel={cancel}
             onOpen={setOpened}
             tasks={tasks}
@@ -68,11 +79,13 @@ export function BackgroundTasksIndicator({
 }
 
 export function BackgroundTasksPill({
+  dockVisible = false,
   now = Date.now(),
   onCancel,
   onOpen,
   tasks,
 }: {
+  dockVisible?: boolean;
   now?: number;
   /** Stops one Task; it settles once the Task has left the list. */
   onCancel?: (taskId: string) => Promise<void>;
@@ -105,7 +118,10 @@ export function BackgroundTasksPill({
   const count = tasks.length;
   return (
     <div
-      className="absolute bottom-2 left-1/2 z-20 -translate-x-1/2"
+      className={cn(
+        "absolute left-1/2 z-20 -translate-x-1/2",
+        dockVisible ? "bottom-10" : "bottom-2",
+      )}
       ref={root}
     >
       {open ? (

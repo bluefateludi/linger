@@ -4,6 +4,7 @@ import { isRunWorking } from "@/features/teamhub/run-status";
 import { useT } from "@/i18n/use-translation";
 
 import { chatMessages } from "./chat.messages";
+import { composerMessages } from "./composer.messages";
 
 import { JumpToLatestButton } from "./jump-to-latest-button";
 import { MessageTimeline } from "./message-timeline";
@@ -23,6 +24,7 @@ export function RoomChatTimelineSection({
   data,
   state,
 }: RoomChatTimelineSectionProps) {
+  const t = useT();
   const {
     actorItems,
     linkedInTimeline,
@@ -31,6 +33,7 @@ export function RoomChatTimelineSection({
     members,
     messages,
     navigation,
+    room,
     setForwardMessage,
     tenantId,
   } = data;
@@ -39,6 +42,7 @@ export function RoomChatTimelineSection({
     conversation,
     currentActorId,
     delivery,
+    dock,
     documentMetadata,
     documentTitles,
     interactions,
@@ -46,15 +50,25 @@ export function RoomChatTimelineSection({
     mentionOptions,
     onboarding,
     presentedMessages,
+    settledLiveReplyMessageIds,
     timeline,
     voiceLiveDraft,
+    voiceLiveReplies,
   } = state;
+  const terminalNotice =
+    room.participation === "left"
+      ? t(chatMessages.leftRoom)
+      : actions.directPeerState.deleted
+        ? t(composerMessages.agentDeleted)
+        : undefined;
   return (
     <RoomTimelineViewport
+      agentRuntimeUpdatedAtByActorId={dock.agentRuntimeUpdatedAtByActorId}
       agentWorking={conversation.streamingRunStatuses.some(isRunWorking)}
       awayFromLatest={timeline.awayFromLatest}
       onJumpToLatest={timeline.scrollToLatest}
       actorDisplayNames={actions.actorDisplayNames}
+      bottomClearance={state.timelineBottomClearance}
       canLoadOlder={messages.hasNextPage}
       currentActorId={currentActorId}
       documentTitles={documentTitles}
@@ -78,11 +92,17 @@ export function RoomChatTimelineSection({
       }
       messages={presentedMessages}
       messagesArriving={onboarding.messagesHeld}
+      settledLiveReplyMessageIds={settledLiveReplyMessageIds}
       voiceLiveDraft={voiceLiveDraft ?? undefined}
+      voiceLiveReplies={voiceLiveReplies}
+      redeliverRoomRun={dock.redeliverRoomRun}
       runStatuses={conversation.streamingRunStatuses}
       runtimePresentationEventsByRunStatusId={
         agentStreaming.runtimePresentationEventsByRunStatusId
       }
+      scopeKey={dock.scopeKey}
+      terminalNotice={terminalNotice}
+      waitingDecisionSince={dock.waitingDecisionSince}
       mentionableActorIds={new Set(mentionOptions.map((actor) => actor.id))}
       memberActorIds={new Set(members.items.map((member) => member.actor.id))}
       onCancel={delivery.cancelMessage}

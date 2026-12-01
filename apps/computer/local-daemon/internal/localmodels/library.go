@@ -44,10 +44,10 @@ const (
 	// firstReadTimeout bounds the status read a Run waits for when the
 	// Library has none yet.
 	firstReadTimeout = 5 * time.Second
-	// defaultIdleUnloadTTL is how long a loaded local model may sit unused
-	// before the idle sweeper unloads it with `library unload`, never
-	// `stack down`; localmodels stops Bifrost only once it serves nothing.
-	defaultIdleUnloadTTL = 15 * time.Minute
+	// defaultIdleUnloadTTL disables automatic idle unload by default so loaded
+	// local models remain resident unless a positive Options.IdleUnloadTTL is
+	// configured (avoiding half-unloaded state if gateway deregistration fails).
+	defaultIdleUnloadTTL time.Duration = 0
 	// defaultIdleSweepInterval bounds how often the idle sweeper checks for
 	// loaded models past their idle TTL.
 	defaultIdleSweepInterval = 30 * time.Second
@@ -89,8 +89,8 @@ type Options struct {
 	// WarmupPrefix runs post-load static prefix warm-up for loaded PolyStrata models.
 	WarmupPrefix func(ctx context.Context, target PrefixWarmupTarget) (bool, error)
 	// IdleUnloadTTL is how long a loaded model may sit unused before automatic
-	// unload. Zero uses defaultIdleUnloadTTL (15m); a negative duration disables
-	// idle auto-unload.
+	// `library unload`. Zero or negative disables idle auto-unload (the default);
+	// a positive duration enables the idle sweeper for that idle span.
 	IdleUnloadTTL time.Duration
 	// IdleSweepInterval controls how often the idle sweeper ticks. Zero uses
 	// defaultIdleSweepInterval (30s).
@@ -209,8 +209,13 @@ type Library struct {
 	unloading map[string]struct{}
 	// settleOnce starts the one installer lock probe; settledCh closes when
 	// it ends.
-	settleOnce         sync.Once
-	settledCh          chan struct{}
+	settleOnce sync.Once
+	settledCh  chan struct{}
+	// settleWaited reports whether the installer lock probe found the lock
+	// busy before settling; postSettleSnapshot reports whether current came
+	// from an available status read that started after settling ended.
+	settleWaited       bool
+	postSettleSnapshot bool
 	installerLockWait  time.Duration
 	installerLockRetry time.Duration
 }
@@ -436,6 +441,7 @@ func (l *Library) scheduleEnsurePi() {
 // Refresh reads the library now, publishes the snapshot and returns it.
 func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 	l.refreshMu.Lock()
+	readAfterSettle := l.settled()
 	snapshot := l.read(ctx)
 	if ctx.Err() != nil {
 		// A read cut short by its caller says nothing about the library.
@@ -470,7 +476,7 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 	}
 	l.unreadable = !snapshot.Available
 	l.mu.Unlock()
-	committed := l.commit(snapshot)
+	committed := l.commit(snapshot, readAfterSettle)
 	if committed.Available {
 		l.syncPiCompactionSettings(committed)
 	}
@@ -667,11 +673,14 @@ func loadedKey(snapshot wire.LocalModelsSnapshot) string {
 	return strings.Join(loaded, "\x01")
 }
 
-func (l *Library) commit(snapshot wire.LocalModelsSnapshot) wire.LocalModelsSnapshot {
+func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wire.LocalModelsSnapshot {
 	l.publishMu.Lock()
 	defer l.publishMu.Unlock()
 	l.mu.Lock()
 	l.current = &snapshot
+	if postSettle && snapshot.Available {
+		l.postSettleSnapshot = true
+	}
 	l.signalLocked()
 	// Progress lines edit current in place; receivers get their own copy
 	// cloned before mu is released.
@@ -1121,6 +1130,7 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 // minutes, so recovery must not wait for its next phase.
 func (l *Library) phaseStarted(event libraryEvent) {
 	l.refreshMu.Lock()
+	readAfterSettle := l.settled()
 	snapshot := l.read(l.ctx)
 	if l.ctx.Err() != nil {
 		l.refreshMu.Unlock()
@@ -1140,6 +1150,9 @@ func (l *Library) phaseStarted(event libraryEvent) {
 	changed := l.loaded != nil && *l.loaded != key
 	l.loaded = &key
 	l.current = &snapshot
+	if readAfterSettle {
+		l.postSettleSnapshot = true
+	}
 	l.signalLocked()
 	l.publishThrottledLocked()
 	l.mu.Unlock()
@@ -1360,29 +1373,35 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 	read := l.current != nil
 	known := read && l.current.Available
 	cached := l.rowLocked(func(model wire.LocalModel) bool { return model.PiModel == piModel })
-	unloading := cached != nil && l.isUnloadingLocked(cached.ID)
 	l.mu.Unlock()
 	if known && cached == nil {
 		// pi_model is present while the model is on the Computer, and the
 		// installer's stop changes nothing on disk.
 		return nil
 	}
-	if l.settled() {
-		if known && !unloading && cached.State == "loaded" && l.cachedLoadedHealthy(ctx, *cached) && l.touchActivityIfNotUnloading(cached.ID) {
-			return nil
-		}
-		if err := ctx.Err(); err != nil {
+	if !l.settled() {
+		if err := l.awaitSettled(ctx); err != nil {
+			// Until the installer's stop has finished, a cached loaded row may be
+			// about to be unloaded; wait for the lock before trusting it.
 			return err
 		}
-	} else if err := l.awaitSettled(ctx); err != nil {
-		// Until the installer's stop has finished, a cached loaded row may be
-		// about to be unloaded; read the status after it.
-		return err
 	}
 	l.mu.Lock()
 	read = l.current != nil
 	known = read && l.current.Available
+	cached = l.rowLocked(func(model wire.LocalModel) bool { return model.PiModel == piModel })
+	unloading := cached != nil && l.isUnloadingLocked(cached.ID)
+	snapshotTrusted := !l.settleWaited || l.postSettleSnapshot
 	l.mu.Unlock()
+	if known && cached == nil {
+		return nil
+	}
+	if known && snapshotTrusted && !unloading && cached.State == "loaded" && l.cachedLoadedHealthy(ctx, *cached) && l.touchActivityIfNotUnloading(cached.ID) {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if read && !known {
 		// The library cannot be read now; reconcile rereads it in the
 		// background, and the Run starts as it would without this check.
@@ -1965,7 +1984,12 @@ func (l *Library) idleUnloadOne(id string, ensure *ensureLoad) {
 	}
 	refusal := documentRefusal(stdout, exitCode, err)
 	if refusal != nil {
-		slog.Warn("local_models.idle_unload_failed", "model", id, "code", refusal.Code, "exit_code", exitCode)
+		attrs := []any{"model", id, "code", refusal.Code, "exit_code", exitCode}
+		if detail := strings.TrimSpace(refusal.Detail); detail != "" {
+			// Redact before clipping so credentials straddling the 500-rune boundary are scrubbed.
+			attrs = append(attrs, "detail", clip(redact.Text(detail), 500))
+		}
+		slog.Warn("local_models.idle_unload_failed", attrs...)
 		l.Refresh(l.ctx)
 		return
 	}

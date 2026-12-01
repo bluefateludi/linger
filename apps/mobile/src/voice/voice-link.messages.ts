@@ -8,8 +8,10 @@ export const voiceErrorMessages = defineMessages("voiceErrors", {
   shuttingDown: "Voice is restarting on your computer. Try again.",
   bridgeStopped: "Voice stopped ({code}).",
   liveUnavailable: "Live needs Another Me to be ready on your computer.",
+  liveActive:
+    "Live is already open on another device, such as your computer. End it there first.",
   captureConflict:
-    "Another voice session from this phone is still open. Try again in a moment.",
+    "Another voice session is still open on your computer or phone. End it and try again.",
   mediaUnavailable: "Voice is not available on your computer right now.",
   notAvailableOnMobile:
     "Update Linger on your computer to use voice from the phone.",

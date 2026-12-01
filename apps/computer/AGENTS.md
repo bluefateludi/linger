@@ -29,7 +29,15 @@
   reporting sanitized `runner.local_speech` snapshots (never sending `base_url`
   or `key_file` over the wire), handling `execute:local_speech_action`, and
   relaying `execute:local_asr_transcribe` to the local loopback speech sidecar.
-  If the installed `localmodels` build does not yet support `speech`, it
+  A download or load is answered once the kit prints its first line; one that
+  misses the answer deadline keeps running and is still supervised, so its
+  progress snapshots are published.
+  A runtime in state `error` has its detail (the kit's `runtime.error`, else a
+  generic `RUNTIME_ERROR`) copied onto the active or configured model's
+  `error` without changing that model's state, and the first sidecar
+  transcription failure of a streak (start failure or 5xx) and the next
+  success each publish a fresh snapshot, so Settings shows the failure within
+  seconds. If the installed `localmodels` build does not yet support `speech`, it
   reports `available: false` (`SPEECH_UNSUPPORTED`) without affecting LLM
   `local_models`.
 
@@ -164,12 +172,13 @@
   `apps/teamhub/internal/permissionreview/card.go`), while everyday Chrome stays
   scoped to `com.google.Chrome` unless an isolated profile `Directory` is
   configured.
-- Active macOS Computer Use windows are visually bounded by the bundled
+- Active macOS Computer Use windows are registered with the bundled
   `LingerWindowShare.app` helper (`apps/desktop/packaging/mac/linger-window-share.swift`),
-  supervised by `internal/linger/localtools/window_share_darwin.go` to draw
-  multi-window ScreenCaptureKit overlays and report active apps/stop commands to
-  the Desktop purple tray indicator (`apps/desktop/src/main/tray.ts`,
-  `tray-icon.ts`, `tray-menu.ts`).
+  supervised by `internal/linger/localtools/window_share_darwin.go` to hold
+  native ScreenCaptureKit per-window capture streams (displaying macOS's
+  system menu bar screen-sharing indicator with no custom border overlay) and
+  report active apps and stop commands to the Desktop purple tray indicator
+  (`apps/desktop/src/main/tray.ts`, `tray-icon.ts`, `tray-menu.ts`).
 - The bundled sculpted purple `cua-driver` cursor theme lives at
   `apps/computer/assets/cursor-themes/com.heylinger.cursor.purple.cua-theme`
   and is deterministically regenerated via
