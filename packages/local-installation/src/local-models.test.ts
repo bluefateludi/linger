@@ -414,6 +414,42 @@ test("keeps the tool's error code and reason when a deployment fails to start", 
       "Local model installation or verification did not finish: deployment interrupted: the service may have started. Existing resources were preserved.",
   });
 });
+test("carries the free and required GPU memory of a STACK_VRAM_INSUFFICIENT guard", async () => {
+  const f = await fixture();
+  await prepareLocalModels(f.instance, f.options, { localmodels: f.call });
+  const original = f.call.getMockImplementation()!;
+  const freeBytes = Math.round(7.7 * 1024 ** 3);
+  const requiredBytes = 6 * 1024 ** 3;
+  f.call.mockImplementation(async (...a) => {
+    if (a[1][1] !== "apply") return original(...a);
+    a[2]!.onOutput!(
+      `${JSON.stringify({
+        schema: "localmodels.stack-error/v1",
+        event: "error",
+        code: "STACK_APPLY_FAILED",
+        category: "guard",
+        causeCode: "STACK_VRAM_INSUFFICIENT",
+        freeBytes,
+        requiredBytes,
+      })}\n`,
+    );
+    return { code: 2, stdout: "", stderr: "" };
+  });
+  const result = await prepareLocalModels(
+    f.instance,
+    { ...f.options, localModelsApproval: f.id },
+    { localmodels: f.call },
+  );
+  expect(result).toMatchObject({
+    details: {
+      code: "LOCAL_MODELS_RECOVERY_REQUIRED",
+      causeCode: "STACK_VRAM_INSUFFICIENT",
+      gpuMemory: { freeBytes, requiredBytes },
+    },
+    message:
+      "Local model installation or verification did not finish: The graphics card doesn't have enough free memory to start the local model (7.7 GB free, 6.0 GB needed). Close programs that use the GPU and try again. Existing resources were preserved.",
+  });
+});
 test("normalizes refused() punctuation across missing periods, trailing periods, and empty causes", async () => {
   for (const [stderr, want] of [
     [

@@ -2332,6 +2332,35 @@ describe("setup page installing", () => {
       );
     }
   });
+
+  it("says how much GPU memory was free and needed, in GiB with one decimal", async () => {
+    for (const [language, want] of [
+      [
+        "en",
+        "The graphics card doesn't have enough free memory for this local model (7.7 GB free, 6.0 GB needed). Close programs that use the GPU, then go back and try again, or choose another AI runtime.",
+      ],
+      [
+        "zh-CN",
+        zhCN.setup.localModelGpuMemoryCounts
+          .replace("{free}", "7.7 GB")
+          .replace("{needed}", "6.0 GB"),
+      ],
+    ] as const) {
+      const { push } = await openPage(
+        withLocal("installing"),
+        "installing",
+        language,
+      );
+      push(
+        withLocal("failed", {
+          message: "The local model service didn't start.",
+          failure: "local_model_gpu_memory",
+          gpuMemory: { freeBytes: 8_268_000_000, requiredBytes: 6_442_450_944 },
+        }),
+      );
+      expect($("installing-error").textContent).toBe(want);
+    }
+  });
 });
 
 describe("setup page Report issue", () => {

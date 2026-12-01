@@ -366,7 +366,10 @@ follows the known explanation of its cause instead of being replaced by it;
 a failed apply result, as the JSONL `causeCode`/`reasonCode` line or the
 `localmodels.stack-result/v1` `cause_code`/`reason_code` report, keeps both
 codes, naming the failed component's reason in the message and log, and
-`STACK_VRAM_INSUFFICIENT` says the GPU lacks free memory),
+`STACK_VRAM_INSUFFICIENT`, with `category: "guard"` or not, says the GPU lacks
+free memory and passes its `freeBytes`/`requiredBytes` (`free_bytes`/
+`required_bytes` in `stack-result/v1`) on as `details.gpuMemory`, which the
+installer publishes as the job's `errorGpuMemory`),
 and an unreviewable saved plan returns `LOCAL_MODELS_RECOVERY_REQUIRED` with
 `STACK_PLAN_INVALID`. Quit-time and upgrade `stopLocalmodels`
 (`localmodels-tool.ts`) records all active library models (`loaded`, `loading`,

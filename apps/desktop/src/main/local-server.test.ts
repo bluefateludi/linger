@@ -3142,6 +3142,41 @@ describe("LocalServerModule", () => {
     expect(unknown).not.toMatch(/folder permissions|graphics card|GPU/);
   });
 
+  it("says how much GPU memory was free and needed when the installer gives the counts", () => {
+    const gpuMemory = {
+      freeBytes: 8_268_000_000,
+      requiredBytes: 6_442_450_944,
+    };
+    expect(
+      formatInstallJobFailure({
+        errorCode: "LOCAL_MODELS_RECOVERY_REQUIRED",
+        errorCauseCode: "STACK_VRAM_INSUFFICIENT",
+        errorGpuMemory: gpuMemory,
+      }),
+    ).toBe(
+      "The local model service didn't start or couldn't be verified. The graphics card doesn't have enough free memory for this local model (7.7 GB free, 6.0 GB needed). Close programs that use the GPU and try again, or choose another AI runtime. Details: STACK_VRAM_INSUFFICIENT",
+    );
+    expect(
+      formatInstallJobFailure({
+        errorCode: "LOCAL_MODELS_UNAVAILABLE",
+        errorCauseCode: "STACK_VRAM_INSUFFICIENT",
+        errorGpuMemory: gpuMemory,
+      }),
+    ).toBe(
+      "The graphics card doesn't have enough free memory for this local model (7.7 GB free, 6.0 GB needed). Close programs that use the GPU and try again, or choose another AI runtime.",
+    );
+    // Counts that are not plain non-negative integers are left out.
+    expect(
+      formatInstallJobFailure({
+        errorCode: "LOCAL_MODELS_UNAVAILABLE",
+        errorCauseCode: "STACK_VRAM_INSUFFICIENT",
+        errorGpuMemory: { freeBytes: -1, requiredBytes: 6_442_450_944 },
+      }),
+    ).toBe(
+      "The graphics card doesn't have enough free memory for this local model. Close programs that use the GPU and try again, or choose another AI runtime.",
+    );
+  });
+
   it("asks to free memory only when no local model fits", async () => {
     const f = fixture(
       withCheckout,
@@ -3362,8 +3397,12 @@ describe("LocalServerModule", () => {
       state: "waiting_user",
       errorCode: "LOCAL_MODELS_RECOVERY_REQUIRED",
       errorCauseCode: "STACK_VRAM_INSUFFICIENT",
+      errorGpuMemory: {
+        freeBytes: 8_268_000_000,
+        requiredBytes: 6_442_450_944,
+      },
       message:
-        "Local model installation or verification did not finish: The graphics card doesn't have enough free memory to start the local model. Close programs that use the GPU and try again. Existing resources were preserved.",
+        "Local model installation or verification did not finish: The graphics card doesn't have enough free memory to start the local model (7.7 GB free, 6.0 GB needed). Close programs that use the GPU and try again. Existing resources were preserved.",
     } as const;
     const f = fixture(
       withCheckout,
@@ -3392,7 +3431,7 @@ describe("LocalServerModule", () => {
     await expect(failure).rejects.toMatchObject({
       code: "local_model_gpu_memory",
       message: expect.stringContaining(
-        "The graphics card doesn't have enough free memory for this local model.",
+        "The graphics card doesn't have enough free memory for this local model (7.7 GB free, 6.0 GB needed).",
       ),
     });
     await expect(failure).rejects.not.toThrow(/folder permissions|interrupted/);
@@ -3406,6 +3445,7 @@ describe("LocalServerModule", () => {
     expect(f.module.status()).toMatchObject({
       phase: "failed",
       failure: "local_model_gpu_memory",
+      gpuMemory: { freeBytes: 8_268_000_000, requiredBytes: 6_442_450_944 },
     });
     await f.host.stop("quit");
   });

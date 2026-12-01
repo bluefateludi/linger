@@ -26,6 +26,7 @@ import {
 } from "./byok-source.js";
 import {
   formatLocalmodelsFailureMessage,
+  type GpuMemoryShortfall,
   localmodelsFailure,
   redactLocalmodelsOutput,
 } from "./localmodels-failure.js";
@@ -497,6 +498,7 @@ export async function prepareLocalModels(
     extra: {
       summary?: LocalModelsPlanSummary;
       causeCode?: string;
+      gpuMemory?: GpuMemoryShortfall;
       bindingReasons?: string[];
     } = {},
   ): InstallOutcome => {
@@ -508,6 +510,7 @@ export async function prepareLocalModels(
       details: {
         code,
         ...(extra.causeCode ? { causeCode: extra.causeCode } : {}),
+        ...(extra.gpuMemory ? { gpuMemory: extra.gpuMemory } : {}),
         ...(extra.summary ? { localModelsPlan: extra.summary } : {}),
         ...(bindingReasons.length ? { reasons: bindingReasons } : {}),
       },
@@ -556,7 +559,10 @@ export async function prepareLocalModels(
       args: string[],
       result: { code: number; stdout: string; stderr: string },
     ) => {
-      const { cause, causeCode, log } = localmodelsFailure(args, result);
+      const { cause, causeCode, gpuMemory, log } = localmodelsFailure(
+        args,
+        result,
+      );
       for (const message of log)
         options.onEvent({ kind: "log", stage: "runtime", message });
       return action(
@@ -566,7 +572,7 @@ export async function prepareLocalModels(
           cause,
           "Existing resources were preserved.",
         ),
-        { causeCode },
+        { causeCode, ...(gpuMemory ? { gpuMemory } : {}) },
       );
     };
     const command = async (args: string[]) => {

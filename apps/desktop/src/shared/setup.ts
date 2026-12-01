@@ -89,6 +89,12 @@ export interface SetupLocalServer {
     | "runtime_lookup_unreachable"
     | "installer_unreachable"
     | "local_model_gpu_memory";
+  // With local_model_gpu_memory, when localmodels said: the free and needed
+  // GPU memory in bytes.
+  readonly gpuMemory?: {
+    readonly freeBytes: number;
+    readonly requiredBytes: number;
+  };
   // Step 2's subscription runtimes, once first checked.
   readonly runtimes?: readonly SetupRuntimeRow[];
   // The local model downloading in the background after the person left

@@ -11,10 +11,42 @@ export interface LocalmodelsFailure {
    * OUT_OF_MEMORY) in a failed stack apply result, when present.
    */
   reasonCode?: string;
+  /** Free and required GPU memory of a STACK_VRAM_INSUFFICIENT failure, when given. */
+  gpuMemory?: GpuMemoryShortfall;
   /** One redacted line naming the cause, fit for the setup page. */
   cause?: string;
   /** Redacted stdout and stderr, split to fit installer log events. */
   log: string[];
+}
+
+/** How much GPU memory was free and how much the local model needed, in bytes. */
+export interface GpuMemoryShortfall {
+  freeBytes: number;
+  requiredBytes: number;
+}
+
+/** Reads a shortfall only when both counts are non-negative safe integers. */
+export function gpuMemoryShortfall(
+  freeBytes: unknown,
+  requiredBytes: unknown,
+): GpuMemoryShortfall | undefined {
+  const count = (value: unknown): value is number =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  return count(freeBytes) && count(requiredBytes)
+    ? { freeBytes, requiredBytes }
+    : undefined;
+}
+
+/** A byte count in GiB with one decimal, labelled GB as the setup page does. */
+export function formatGiB(bytes: number): string {
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+}
+
+/** "7.7 GB free, 6.0 GB needed" for a GPU memory shortfall. */
+export function formatGpuMemoryShortfall(
+  shortfall: GpuMemoryShortfall,
+): string {
+  return `${formatGiB(shortfall.freeBytes)} free, ${formatGiB(shortfall.requiredBytes)} needed`;
 }
 
 /**
@@ -79,6 +111,7 @@ interface ParsedErrorEvent {
   code?: string;
   causeCode?: string;
   reasonCode?: string;
+  gpuMemory?: GpuMemoryShortfall;
   message?: string;
   reason?: string;
   host?: string;
@@ -99,8 +132,6 @@ const STACK_CAUSE_MESSAGES: Record<string, string> = {
   STACK_APPLY_LOCKED: "Another local model operation is already running.",
   STACK_APPLY_INTERRUPTED: "The local model operation was interrupted.",
   STACK_COMPONENT_FAILED: "A local model component did not pass verification.",
-  STACK_VRAM_INSUFFICIENT:
-    "The graphics card doesn't have enough free memory to start the local model. Close programs that use the GPU and try again.",
   SEARCH_UNAVAILABLE: "No free web search engine answered from this network.",
   STACK_APPLY_FAILED: APPLY_FAILED,
 };
@@ -124,6 +155,15 @@ function explainCause(
     ? `${known.replace(/\.$/, "")} (${normalizeFailurePunctuation(own).replace(/\.$/, "")}).`
     : known;
 }
+
+// The kit's own sentence for this cause says no more than this one, so only
+// its byte counts are kept.
+function gpuMemoryCause(shortfall: GpuMemoryShortfall | undefined): string {
+  const counts = shortfall ? ` (${formatGpuMemoryShortfall(shortfall)})` : "";
+  return `The graphics card doesn't have enough free memory to start the local model${counts}. Close programs that use the GPU and try again.`;
+}
+
+const VRAM_INSUFFICIENT = "STACK_VRAM_INSUFFICIENT";
 
 function knownCause(code: string | undefined): string | undefined {
   return code && Object.hasOwn(STACK_CAUSE_MESSAGES, code)
@@ -153,6 +193,20 @@ function extractEvent(value: unknown): ParsedErrorEvent | undefined {
       stackCause === "STACK_PLAN_CHANGED" && changedFields.length > 0
         ? `This computer's state or local model runtime changed since the plan was approved (${changedFields.join(", ")}).`
         : knownCause(stackCause);
+    // A guard (`category: "guard"`) and an execution failure read the same:
+    // the cause code alone names what happened.
+    if (stackCause === VRAM_INSUFFICIENT) {
+      const gpuMemory = gpuMemoryShortfall(
+        event.freeBytes,
+        event.requiredBytes,
+      );
+      return {
+        code,
+        causeCode: stackCause,
+        ...(gpuMemory ? { gpuMemory } : {}),
+        message: gpuMemoryCause(gpuMemory),
+      };
+    }
     const message = explainCause(known, text("message"));
     // Without a cause code the error code is the most specific one the tool
     // gave, so the setup page can still name it.
@@ -184,11 +238,18 @@ function extractEvent(value: unknown): ParsedErrorEvent | undefined {
           )
         : [];
     const reason = reasonCode ? ` (${reasonCode})` : "";
+    const gpuMemory =
+      causeCode === VRAM_INSUFFICIENT
+        ? gpuMemoryShortfall(
+            event.freeBytes ?? event.free_bytes,
+            event.requiredBytes ?? event.required_bytes,
+          )
+        : undefined;
     const message =
       causeCode === "SEARCH_UNAVAILABLE"
         ? STACK_CAUSE_MESSAGES.SEARCH_UNAVAILABLE
-        : causeCode === "STACK_VRAM_INSUFFICIENT"
-          ? explainCause(knownCause(causeCode), text("message"))
+        : causeCode === VRAM_INSUFFICIENT
+          ? gpuMemoryCause(gpuMemory)
           : failed.length > 0
             ? `Local model setup failed at: ${failed.join(", ")}${reason}.`
             : (knownCause(causeCode) ?? APPLY_FAILED);
@@ -196,6 +257,7 @@ function extractEvent(value: unknown): ParsedErrorEvent | undefined {
       code: "STACK_APPLY_FAILED",
       causeCode,
       ...(reasonCode ? { reasonCode } : {}),
+      ...(gpuMemory ? { gpuMemory } : {}),
       message,
     };
   }
@@ -314,6 +376,7 @@ export function localmodelsFailure(
     ...(event?.code ? { code: event.code } : {}),
     ...(event?.causeCode ? { causeCode: event.causeCode } : {}),
     ...(event?.reasonCode ? { reasonCode: event.reasonCode } : {}),
+    ...(event?.gpuMemory ? { gpuMemory: event.gpuMemory } : {}),
     cause,
     log,
   };

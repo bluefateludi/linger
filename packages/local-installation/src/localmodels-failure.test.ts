@@ -349,8 +349,14 @@ it("joins failure messages with single terminal punctuation and redacts secrets"
   );
 });
 
-it("names low free GPU memory from a stack-error/v1 STACK_VRAM_INSUFFICIENT cause", () => {
+const GIB = 1024 ** 3;
+const VRAM_CAUSE =
+  "The graphics card doesn't have enough free memory to start the local model. Close programs that use the GPU and try again.";
+
+it("names low free GPU memory and its byte counts from a stack-error/v1 guard", () => {
   const stackArgs = ["stack", "apply", "/private/plan.json", "--jsonl"];
+  const freeBytes = Math.round(7.7 * GIB);
+  const requiredBytes = 6 * GIB;
   const vram = localmodelsFailure(stackArgs, {
     code: 2,
     stdout: `${JSON.stringify({
@@ -359,57 +365,96 @@ it("names low free GPU memory from a stack-error/v1 STACK_VRAM_INSUFFICIENT caus
       code: "STACK_APPLY_FAILED",
       category: "guard",
       causeCode: "STACK_VRAM_INSUFFICIENT",
+      freeBytes,
+      requiredBytes,
     })}\n`,
     stderr: "",
   });
   expect(vram).toMatchObject({
     code: "STACK_APPLY_FAILED",
     causeCode: "STACK_VRAM_INSUFFICIENT",
+    gpuMemory: { freeBytes, requiredBytes },
     cause:
-      "The graphics card doesn't have enough free memory to start the local model. Close programs that use the GPU and try again.",
+      "The graphics card doesn't have enough free memory to start the local model (7.7 GB free, 6.0 GB needed). Close programs that use the GPU and try again.",
   });
   expect(vram.cause).not.toMatch(/permission/i);
   expect(vram.log.join("")).toContain("(STACK_VRAM_INSUFFICIENT)");
-
-  const withOwn = localmodelsFailure(stackArgs, {
-    code: 2,
-    stdout: `${JSON.stringify({
-      schema: "localmodels.stack-error/v1",
-      event: "error",
-      code: "STACK_APPLY_FAILED",
-      category: "guard",
-      causeCode: "STACK_VRAM_INSUFFICIENT",
-      message: "free VRAM too low (7.7 GB free, 8.5 GB needed).",
-    })}\n`,
-    stderr: "",
-  });
-  expect(withOwn.cause).toBe(
-    "The graphics card doesn't have enough free memory to start the local model. Close programs that use the GPU and try again (free VRAM too low (7.7 GB free, 8.5 GB needed)).",
-  );
 });
 
-it("names low free GPU memory from a stack-result/v1 cause_code", () => {
+it("names low free GPU memory without byte counts, or with unusable ones", () => {
+  const stackArgs = ["stack", "apply", "/private/plan.json", "--jsonl"];
+  for (const counts of [
+    {},
+    { freeBytes: -1, requiredBytes: 6 * GIB },
+    { freeBytes: "7.7 GB", requiredBytes: 6 * GIB },
+    { freeBytes: 1.5, requiredBytes: 6 * GIB },
+    { freeBytes: 7 * GIB },
+  ]) {
+    for (const category of ["guard", "execution"]) {
+      const failure = localmodelsFailure(stackArgs, {
+        code: 2,
+        stdout: `${JSON.stringify({
+          schema: "localmodels.stack-error/v1",
+          event: "error",
+          code: "STACK_APPLY_FAILED",
+          category,
+          causeCode: "STACK_VRAM_INSUFFICIENT",
+          ...counts,
+        })}\n`,
+        stderr: "",
+      });
+      expect(failure).toMatchObject({
+        causeCode: "STACK_VRAM_INSUFFICIENT",
+        cause: VRAM_CAUSE,
+      });
+      expect(failure.gpuMemory).toBeUndefined();
+    }
+  }
+});
+
+it("names low free GPU memory and its byte counts from a stack-result/v1 failure", () => {
+  const freeBytes = Math.round(7.7 * GIB);
+  const requiredBytes = Math.round(8.5 * GIB);
+  const report = {
+    schema: "localmodels.stack-result/v1",
+    event: "result",
+    state: "failed",
+    ok: false,
+    exit_code: 1,
+    plan_id: "a".repeat(64),
+    required_components: [],
+    completed_components: 0,
+    cause_code: "STACK_VRAM_INSUFFICIENT",
+    message:
+      "free VRAM is too low to start the model; close programs that use the GPU and retry",
+  };
   const failure = localmodelsFailure(["stack", "apply", "--json"], {
     code: 1,
     stdout: JSON.stringify({
-      schema: "localmodels.stack-result/v1",
-      event: "result",
-      state: "failed",
-      ok: false,
-      exit_code: 1,
-      plan_id: "a".repeat(64),
-      required_components: [],
-      completed_components: 0,
-      cause_code: "STACK_VRAM_INSUFFICIENT",
+      ...report,
+      free_bytes: freeBytes,
+      required_bytes: requiredBytes,
     }),
     stderr: "",
   });
   expect(failure).toMatchObject({
     code: "STACK_APPLY_FAILED",
     causeCode: "STACK_VRAM_INSUFFICIENT",
+    gpuMemory: { freeBytes, requiredBytes },
     cause:
-      "The graphics card doesn't have enough free memory to start the local model. Close programs that use the GPU and try again.",
+      "The graphics card doesn't have enough free memory to start the local model (7.7 GB free, 8.5 GB needed). Close programs that use the GPU and try again.",
   });
+
+  const bare = localmodelsFailure(["stack", "apply", "--json"], {
+    code: 1,
+    stdout: JSON.stringify(report),
+    stderr: "",
+  });
+  expect(bare).toMatchObject({
+    causeCode: "STACK_VRAM_INSUFFICIENT",
+    cause: VRAM_CAUSE,
+  });
+  expect(bare.gpuMemory).toBeUndefined();
 });
 
 it("passes through stack-result/v1 cause_code, failed components, and reason_code", () => {

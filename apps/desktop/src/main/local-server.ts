@@ -51,7 +51,12 @@ import {
   ensureLocalmodelsTool,
   readPublishedTool,
 } from "@linger/local-installation/localmodels-tool";
-import { normalizeFailurePunctuation } from "@linger/local-installation/localmodels-failure";
+import {
+  formatGpuMemoryShortfall,
+  type GpuMemoryShortfall,
+  gpuMemoryShortfall,
+  normalizeFailurePunctuation,
+} from "@linger/local-installation/localmodels-failure";
 import {
   canBuildNativeServicesFromSource,
   canCompileTeamhubFromSource,
@@ -667,6 +672,8 @@ export class LocalServerModule implements Module {
   #locationChoiceSeq = 0;
   #refusal: WindowsPrivateRefusal | undefined;
   #failure: LocalServerFailure | undefined;
+  // While failed for low free GPU memory: how much was free and needed.
+  #gpuMemory: GpuMemoryShortfall | undefined;
   #waiting: LocalServerWaiting | undefined;
   #localModelsDegraded: LocalModelsDegradedStatus | undefined;
   #node: Promise<string> | undefined;
@@ -1192,6 +1199,7 @@ export class LocalServerModule implements Module {
       ...(this.#legacyBackup ? { legacyBackup: this.#legacyBackup } : {}),
       ...(this.#refusal ? { refusal: this.#refusal } : {}),
       ...(this.#failure ? { failure: this.#failure } : {}),
+      ...(this.#gpuMemory ? { gpuMemory: this.#gpuMemory } : {}),
       ...(this.#localModelsDegraded
         ? { localModelsDegraded: this.#localModelsDegraded }
         : {}),
@@ -2512,6 +2520,7 @@ export class LocalServerModule implements Module {
           (error as { refusal?: unknown } | null)?.refusal ?? error,
         ),
         localServerFailure((error as { code?: unknown } | null)?.code),
+        (error as { gpuMemory?: GpuMemoryShortfall } | null)?.gpuMemory,
       );
       throw error;
     } finally {
@@ -2998,6 +3007,7 @@ export class LocalServerModule implements Module {
     message: string,
     refusal?: WindowsPrivateRefusal,
     failure?: LocalServerFailure,
+    gpuMemory?: GpuMemoryShortfall,
   ): void {
     // A failure stays on the step it happened in.
     if (phase !== "installing" && phase !== "ready" && phase !== "failed") {
@@ -3010,6 +3020,10 @@ export class LocalServerModule implements Module {
     this.#message = message;
     this.#refusal = phase === "failed" ? refusal : undefined;
     this.#failure = phase === "failed" ? failure : undefined;
+    this.#gpuMemory =
+      phase === "failed" && failure === "local_model_gpu_memory"
+        ? gpuMemory
+        : undefined;
     if (phase !== "ready") this.#localModelsDegraded = undefined;
     this.#ctx?.bus.emit("local-server.changed");
   }
@@ -5639,6 +5653,8 @@ interface Job {
   readonly errorCode?: string;
   readonly errorCauseCode?: string;
   readonly errorReasons?: readonly string[];
+  // How much GPU memory was free and needed when that stopped the local model.
+  readonly errorGpuMemory?: GpuMemoryShortfall;
   // The deployment the installer asks to approve before a local model.
   readonly localModelsPlan?: { readonly planId: string };
   readonly stages: readonly {
@@ -5807,13 +5823,26 @@ const GPU_MEMORY_CAUSES = new Set([
   "VRAM_INSUFFICIENT",
   "STACK_VRAM_INSUFFICIENT",
 ]);
-const GPU_MEMORY_GUIDANCE =
-  "The graphics card doesn't have enough free memory for this local model. Close programs that use the GPU and try again, or choose another AI runtime.";
+// The installer's job JSON is checked again before its counts are shown.
+function gpuMemoryGuidance(shortfall: GpuMemoryShortfall | undefined): string {
+  const counts = gpuMemoryShortfall(
+    shortfall?.freeBytes,
+    shortfall?.requiredBytes,
+  );
+  return `The graphics card doesn't have enough free memory for this local model${counts ? ` (${formatGpuMemoryShortfall(counts)})` : ""}. Close programs that use the GPU and try again, or choose another AI runtime.`;
+}
 
 // A failed installer job as an error; low free GPU memory carries a code so
 // the setup page says it in the person's language.
 function installJobError(
-  job: Pick<Job, "errorCode" | "errorCauseCode" | "errorReasons" | "message">,
+  job: Pick<
+    Job,
+    | "errorCode"
+    | "errorCauseCode"
+    | "errorReasons"
+    | "errorGpuMemory"
+    | "message"
+  >,
 ): Error {
   const error = new Error(formatInstallJobFailure(job));
   const gpuMemory =
@@ -5821,9 +5850,14 @@ function installJobError(
       job.errorCode === "LOCAL_MODELS_RECOVERY_REQUIRED") &&
     !!job.errorCauseCode &&
     GPU_MEMORY_CAUSES.has(job.errorCauseCode);
+  const counts = gpuMemoryShortfall(
+    job.errorGpuMemory?.freeBytes,
+    job.errorGpuMemory?.requiredBytes,
+  );
   return gpuMemory
     ? Object.assign(error, {
         code: "local_model_gpu_memory" satisfies LocalServerFailure,
+        ...(counts ? { gpuMemory: counts } : {}),
       })
     : error;
 }
@@ -5833,7 +5867,14 @@ function installJobError(
 // failures, interrupted downloads, and repairable setup/verification errors
 // report accurate guidance without blaming memory or hardware incompatibility.
 export function formatInstallJobFailure(
-  job: Pick<Job, "errorCode" | "errorCauseCode" | "errorReasons" | "message">,
+  job: Pick<
+    Job,
+    | "errorCode"
+    | "errorCauseCode"
+    | "errorReasons"
+    | "errorGpuMemory"
+    | "message"
+  >,
 ): string {
   const detail = job.message
     ? normalizeFailurePunctuation(job.message)
@@ -5842,7 +5883,7 @@ export function formatInstallJobFailure(
   const gpuMemory =
     !!job.errorCauseCode && GPU_MEMORY_CAUSES.has(job.errorCauseCode);
   if (job.errorCode === "LOCAL_MODELS_UNAVAILABLE") {
-    if (gpuMemory) return `${GPU_MEMORY_GUIDANCE}${suffix}`;
+    if (gpuMemory) return `${gpuMemoryGuidance(job.errorGpuMemory)}${suffix}`;
     switch (job.errorCauseCode) {
       case "HUB_UNREACHABLE":
         return `Couldn't reach the model download service to prepare the local model. Check your internet connection or proxy settings and try again, or choose another AI runtime.${suffix}`;
@@ -5876,7 +5917,7 @@ export function formatInstallJobFailure(
         ? ` Details: ${cause}`
         : "";
     const guidance = gpuMemory
-      ? GPU_MEMORY_GUIDANCE
+      ? gpuMemoryGuidance(job.errorGpuMemory)
       : "Try again, or choose another AI runtime.";
     return `${notReady ?? "The local model service didn't start or couldn't be verified."} ${guidance}${details}`;
   }
