@@ -287,6 +287,47 @@ func (s *Service) HasClaimableRun(ctx context.Context, contextKey string) (bool,
 	return store.New(s.pool).HasClaimableAgentRun(ctx, contextKey)
 }
 
+// NextClaimableRun returns the next claimable queued Run for contextKey, if any.
+func (s *Service) NextClaimableRun(ctx context.Context, contextKey string) (*QueuedRunPreview, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrInvalid
+	}
+	if _, err := DecodeContextKey(contextKey); err != nil {
+		return nil, ErrInvalid
+	}
+	var runID string
+	err := s.pool.QueryRow(ctx, `
+		SELECT run.run_id
+		FROM agent_local_runs run
+		WHERE run.context_key=$1::text AND run.status='queued'
+		  AND agent_document_run_claimable(run.run_id,run.context_key)
+		ORDER BY agent_local_run_serves_chat(run.run_id) DESC, created_at, run_id
+		LIMIT 1
+	`, contextKey).Scan(&runID)
+	if isNoRows(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	inputs, err := store.New(s.pool).ListAgentLocalRunInputs(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	if len(inputs) == 0 {
+		return nil, nil
+	}
+	provenance, err := runtimeStatusProvenance(inputs)
+	if err != nil {
+		return nil, err
+	}
+	sourceIDs := provenance.SourceInboxIDs
+	if sourceIDs == nil {
+		sourceIDs = []string{}
+	}
+	return &QueuedRunPreview{RunID: runID, InitialSourceIDs: sourceIDs}, nil
+}
+
 func enqueueSteerRows(
 	ctx context.Context,
 	queries *store.Queries,

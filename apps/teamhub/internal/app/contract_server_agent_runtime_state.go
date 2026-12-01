@@ -461,6 +461,19 @@ func (a *App) getAgentRuntimeWorkState(c *gin.Context) {
 	if a.writeAgentRuntimeStateError(c, "get Runtime queued Runs", err) {
 		return
 	}
+	var nextQueuedRun *teamhubinternal.AgentRuntimeQueuedRunPreview
+	if queued {
+		preview, err := a.agentRuntimeState.NextClaimableRun(c.Request.Context(), params.ContextKey)
+		if a.writeAgentRuntimeStateError(c, "peek next queued Runtime Run", err) {
+			return
+		}
+		if preview != nil {
+			nextQueuedRun = &teamhubinternal.AgentRuntimeQueuedRunPreview{
+				RunId:            preview.RunID,
+				InitialSourceIds: preview.InitialSourceIDs,
+			}
+		}
+	}
 	steers, err := a.agentRuntimeState.ListMessageSteers(c.Request.Context(), params.ContextKey)
 	if a.writeAgentRuntimeStateError(c, "list Runtime Message steers", err) {
 		return
@@ -470,7 +483,7 @@ func (a *App) getAgentRuntimeWorkState(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, teamhubinternal.AgentRuntimeWorkState{
-		HasPendingWork: pending, HasQueuedRuns: queued, MessageSteers: &messageSteers,
+		HasPendingWork: pending, HasQueuedRuns: queued, NextQueuedRun: nextQueuedRun, MessageSteers: &messageSteers,
 	})
 }
 

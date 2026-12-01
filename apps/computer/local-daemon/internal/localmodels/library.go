@@ -661,12 +661,13 @@ func (l *Library) restoreCauses(snapshot *wire.LocalModelsSnapshot) {
 	}
 }
 
-// loadedKey names the loaded models; a change means Pi's model list changed.
+// loadedKey names the loaded models and their effective context windows; a
+// change means Pi's model list or effective posture changed.
 func loadedKey(snapshot wire.LocalModelsSnapshot) string {
 	var loaded []string
 	for _, model := range snapshot.Models {
 		if model.State == "loaded" {
-			loaded = append(loaded, model.ID)
+			loaded = append(loaded, fmt.Sprintf("%s:%d", model.ID, effectiveContextTokens(model)))
 		}
 	}
 	sort.Strings(loaded)

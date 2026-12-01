@@ -1071,3 +1071,43 @@ func TestLibrarySetHarnessDirectoryTriggersEnsurePiWhenModelAlreadyLoaded(t *tes
 		})
 	})
 }
+
+func TestLibraryEmitsRuntimeChangedWhenEffectiveContextTokensChange(t *testing.T) {
+	fake := newFakeTool(t)
+	first := model(testModel, "loaded")
+	first["context_tokens"] = 131072
+	first["effective_posture"] = map[string]any{"context_tokens": 131072, "slots": 1}
+	fake.write("status.json", status(first))
+
+	record := &recorder{}
+	library := New(Options{
+		Tool:             &fake.tool,
+		Environment:      map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PATH": os.Getenv("PATH")},
+		JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+		Publish:          record.publish,
+		RuntimeChanged:   record.runtimeChanged,
+		ProgressInterval: time.Hour,
+	})
+	t.Cleanup(library.Close)
+
+	library.Refresh(t.Context())
+	record.mu.Lock()
+	initialChanges := record.runtimeChanges
+	record.mu.Unlock()
+	if initialChanges != 0 {
+		t.Fatalf("initial runtimeChanges = %d, want 0", initialChanges)
+	}
+
+	degraded := model(testModel, "loaded")
+	degraded["context_tokens"] = 131072
+	degraded["effective_posture"] = map[string]any{"context_tokens": 16384, "slots": 1}
+	fake.write("status.json", status(degraded))
+	library.Refresh(t.Context())
+
+	record.mu.Lock()
+	afterChanges := record.runtimeChanges
+	record.mu.Unlock()
+	if afterChanges != 1 {
+		t.Fatalf("runtimeChanges after posture change = %d, want 1", afterChanges)
+	}
+}

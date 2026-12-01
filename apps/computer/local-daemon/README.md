@@ -374,7 +374,8 @@ downloaded model that Run's Agent names.
   `concurrency > 1`, the Daemon runs a one-time loopback concurrency probe
   (persisting only measured results atomically in `concurrency-probes.json`
   under the local models cache directory, keyed by model ID, engine, engine
-  label, pool, context tokens, configured concurrency, tool version, and probe
+  label, pool, effective context tokens, effective slots and KV-cache
+  quantization when loaded, configured concurrency, tool version, and probe
   version; looking up deploy auth bearer tokens and endpoint model names in
   `<LOCALMODELS_STATE>/library/models/*.json` + `<deploy_dir>/api-key`). While
   probing runs, the row is overlaid as `state: "loading"` with
@@ -394,7 +395,7 @@ downloaded model that Run's Agent names.
   enabled, and runs one-shot `--no-session` Pi turns with `LINGER_PI_STRATA_PIN`
   to prefill and pin RAM-resident KV prefixes (`linger-meta` and
   `linger-alter-ego`, selecting minimal, compact, or full instructions from the
-  model's context window; roughly 0.5 GiB of host RAM per pinned prefix on typical
+  model's effective `effective_posture.context_tokens` when loaded; roughly 0.5 GiB of host RAM per pinned prefix on typical
   4B-9B models). Warm-up leaves the model's snapshot `state` as `loaded`, skips
   non-PolyStrata engines, defers cleanly when runtime prerequisites
   (`contentURL` or Pi installation) are not ready yet, and marks completed, HTTP
@@ -406,7 +407,12 @@ downloaded model that Run's Agent names.
   `pool`, `need_bytes`, `free_bytes`, `shortfall_bytes`, `can_force` on
   `LocalModelError` and `shortfall_bytes`, `can_force` on
   `LocalModelActionRefusal`) is sanitized forward-compatibly and sent only when
-  `runner.welcome`'s `service_features` names `local_models_admission_v2`; it
+  `runner.welcome`'s `service_features` names `local_models_admission_v2`. When
+  `state` is `"loaded"` with a positive `effective_posture.context_tokens`,
+  `PiCatalog.Merge()`, `loadedKey` change detection, PolyStrata prefix warm-up,
+  concurrency probe fingerprinting, and resident Pi `piShape` recycling (`context_window`)
+  track that effective posture window and restore nominal `context_tokens` once
+  the model leaves `"loaded"`. It
   is stripped otherwise. `load` commands may carry `force: true` (passed to
   `localmodels library load --force`).
   The snapshot is sent after
