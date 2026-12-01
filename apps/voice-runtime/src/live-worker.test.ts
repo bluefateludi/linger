@@ -1297,11 +1297,11 @@ describe("LiveVoiceWorker", () => {
     const test = await harness();
     await answeredTurn(test);
     await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
-    for (let index = 0; index < 8; index++) test.track.frame(1);
+    for (let index = 0; index < 7; index++) test.track.frame(1);
     await vi.waitFor(() =>
       expect(
         test.session().audio.filter((frame) => frame[0] === 1),
-      ).toHaveLength(8),
+      ).toHaveLength(7),
     );
     const beforeQuiet = test.session().audio.length;
     for (let index = 0; index < 16; index++) test.track.frame(0);
@@ -1361,12 +1361,12 @@ describe("LiveVoiceWorker", () => {
     await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
     // Both frames are still in the track's queue, unheard.
     test.source().queued = 400;
-    // The fake VAD hears 32 ms of speech per frame; 256 ms admits input and 320 ms pauses.
-    for (let index = 0; index < 9; index++) test.track.frame(1);
+    // The fake VAD hears 32 ms of speech per frame; 224 ms admits input and 256 ms pauses.
+    for (let index = 0; index < 7; index++) test.track.frame(1);
     await vi.waitFor(() =>
       expect(
         test.session().audio.filter((frame) => frame[0] === 1),
-      ).toHaveLength(9),
+      ).toHaveLength(7),
     );
     expect(test.source().clears).toBe(0);
     test.track.frame(1);
@@ -1406,16 +1406,16 @@ describe("LiveVoiceWorker", () => {
             { type: "audio_done" },
             { type: "response_finished", canceled: false },
           );
-      // 10 windows (320 ms) pause playback.
-      for (let i = 0; i < 10; i++) test.track.frame(1);
+      // 8 windows (256 ms) pause playback.
+      for (let i = 0; i < 8; i++) test.track.frame(1);
       await vi.waitFor(() => expect(test.source().clears).toBe(1));
-      // 9 windows (288 ms) echo-RTT guard is ignored; 6 qualifying windows (192 ms) after it confirm.
-      for (let i = 0; i < 9; i++) test.track.frame(1);
+      // 8 windows (256 ms) echo-RTT guard is ignored; 3 qualifying windows (96 ms) after it confirm.
+      for (let i = 0; i < 8; i++) test.track.frame(1);
       await vi.waitFor(() =>
-        expect(test.session().audio.length).toBeGreaterThanOrEqual(19),
+        expect(test.session().audio.length).toBeGreaterThanOrEqual(16),
       );
       expect(test.ofType("reply_interrupted")).toHaveLength(0);
-      for (let i = 0; i < 6; i++) test.track.frame(1);
+      for (let i = 0; i < 3; i++) test.track.frame(1);
       await vi.waitFor(() =>
         expect(test.ofType("reply_interrupted")).toHaveLength(1),
       );
@@ -1485,6 +1485,7 @@ describe("LiveVoiceWorker", () => {
     const test = await harness();
     test.source().holdFrames();
     await answeredTurn(test);
+    test.session().emit({ type: "audio_done" });
     // The first frame's 20 ms play out while the worker cannot hand over the next.
     await new Promise((resolve) => setTimeout(resolve, 60));
     test.source().releaseFrames();
@@ -1503,13 +1504,13 @@ describe("LiveVoiceWorker", () => {
     await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
     const played = test.source().frames.slice();
     test.source().queued = 400;
-    for (let index = 0; index < 10; index++) test.track.frame(1);
+    for (let index = 0; index < 8; index++) test.track.frame(1);
     await vi.waitFor(() => expect(test.source().clears).toBe(1));
     const sentBeforeQuiet = test.session().audio.length;
-    // 640 ms (20 windows) of local quiet resumes an unconfirmed pause.
-    for (let index = 0; index < 19; index++) test.track.frame(0);
+    // 960 ms (30 windows) of local quiet resumes an unconfirmed pause.
+    for (let index = 0; index < 29; index++) test.track.frame(0);
     await vi.waitFor(() =>
-      expect(test.session().audio).toHaveLength(sentBeforeQuiet + 19),
+      expect(test.session().audio).toHaveLength(sentBeforeQuiet + 29),
     );
     expect(test.source().frames).toHaveLength(2);
     test.track.frame(0);
@@ -1652,11 +1653,11 @@ describe("LiveVoiceWorker", () => {
     await answeredTurn(test);
     await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
     test.source().queued = 400;
-    // 10 windows pause playback; 9 windows of in-flight echo during the RTT guard do not confirm cancel.
-    for (let index = 0; index < 10; index++) test.track.frame(1);
+    // 8 windows pause playback; 8 windows of in-flight echo during the RTT guard do not confirm cancel.
+    for (let index = 0; index < 8; index++) test.track.frame(1);
     await vi.waitFor(() => expect(test.source().clears).toBe(1));
-    for (let index = 0; index < 9; index++) test.track.frame(1);
-    for (let index = 0; index < 20; index++) test.track.frame(0);
+    for (let index = 0; index < 8; index++) test.track.frame(1);
+    for (let index = 0; index < 30; index++) test.track.frame(0);
     await vi.waitFor(() => expect(test.source().frames).toHaveLength(4));
     expect(test.ofType("reply_interrupted")).toHaveLength(0);
     expect(test.session().cancel).not.toHaveBeenCalled();
@@ -1803,8 +1804,8 @@ describe("LiveVoiceWorker", () => {
         .audio.slice(2)
         .every((frame) => frame[0] === 0),
     ).toBe(true);
-    for (let index = 0; index < 5; index++) test.track.frame(5);
-    await vi.waitFor(() => expect(test.session().audio).toHaveLength(9));
+    for (let index = 0; index < 4; index++) test.track.frame(5);
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(8));
     expect(
       test
         .session()
@@ -1819,7 +1820,7 @@ describe("LiveVoiceWorker", () => {
           .audio.slice(2)
           .filter((frame) => frame[0] !== 0)
           .map((frame) => frame[0]),
-      ).toEqual([4, 1, 5, 5, 5, 5, 5, 5]),
+      ).toEqual([4, 1, 5, 5, 5, 5, 5]),
     );
     expect(test.source().clears).toBe(0);
     await test.shutdown();
@@ -1883,12 +1884,12 @@ describe("LiveVoiceWorker", () => {
     await answeredTurn(test);
     await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
     test.source().queued = 400;
-    // 10 loud frames pause playback; 20 weak residual echo frames (-34 dBFS,
-    // below the -30 dBFS base floor) must neither confirm cancel nor reset
-    // the 640 ms resume timer.
-    for (let index = 0; index < 10; index++) test.track.frame(1);
+    // 8 loud frames pause playback; 30 weak residual echo frames (-34 dBFS,
+    // below the -32 dBFS base floor) must neither confirm cancel nor reset
+    // the 960 ms resume timer.
+    for (let index = 0; index < 8; index++) test.track.frame(1);
     await vi.waitFor(() => expect(test.source().clears).toBe(1));
-    for (let index = 0; index < 20; index++) test.track.frame(5);
+    for (let index = 0; index < 30; index++) test.track.frame(5);
     await vi.waitFor(() => expect(test.source().frames).toHaveLength(4));
     expect(test.ofType("reply_interrupted")).toHaveLength(0);
     expect(test.session().cancel).not.toHaveBeenCalled();
@@ -1967,8 +1968,8 @@ describe("LiveVoiceWorker", () => {
         .audio.slice(2)
         .every((frame) => frame[0] === 0),
     ).toBe(true);
-    for (let index = 0; index < 9; index++) test.track.frame(4);
-    await vi.waitFor(() => expect(test.session().audio).toHaveLength(43));
+    for (let index = 0; index < 7; index++) test.track.frame(4);
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(41));
     expect(
       test
         .session()
@@ -1979,7 +1980,7 @@ describe("LiveVoiceWorker", () => {
     await vi.waitFor(() =>
       expect(
         test.session().audio.filter((frame) => frame[0] === 4),
-      ).toHaveLength(10),
+      ).toHaveLength(8),
     );
     await test.shutdown();
   });
@@ -2075,6 +2076,145 @@ describe("LiveVoiceWorker", () => {
       expect(test.session().audio.length).toBeGreaterThan(beforeSoft),
     );
     expect(test.session().audio.at(-1)?.[0]).toBe(3);
+    await test.shutdown();
+  });
+
+  it("does not let a loud barge-in or plosive spikes ratchet the foreground reference above normal speech", async () => {
+    let through = 0;
+    const test = await harness({
+      openDetector: async () => ({
+        async pushPCM(frame: Int16Array) {
+          through += 512;
+          // 1 = normal (-23 dBFS), 2 = shout/plosive (-11 dBFS), 3 = AEC double-talk (-31 dBFS), 0 = quiet
+          const marker = frame[Math.floor(frame.length / 2)]!;
+          const levelDb =
+            marker === 2 ? -11 : marker === 1 ? -23 : marker === 3 ? -31 : -70;
+          const speech = marker !== 0;
+          return [
+            {
+              throughSample: through,
+              speech,
+              levelDb,
+              probability: speech ? 0.9 : 0.05,
+            },
+          ];
+        },
+        close: () => undefined,
+      }),
+    });
+    // Establish normal -23 dBFS speaking level with two loud -11 dBFS plosive spikes mixed in.
+    for (let index = 0; index < 4; index++) test.track.frame(1);
+    test.track.frame(2);
+    test.track.frame(2);
+    for (let index = 0; index < 4; index++) test.track.frame(1);
+    for (let index = 0; index < 12; index++) test.track.frame(0);
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(22));
+    await answeredTurn(test);
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    test.source().queued = 400;
+    // User shouts at -11 dBFS to barge in during playback and confirms locally.
+    for (let index = 0; index < 19; index++) test.track.frame(2);
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_interrupted")).toHaveLength(1),
+    );
+    for (let index = 0; index < 12; index++) test.track.frame(0);
+    // Start a second reply: the reference must remain anchored near -23 dBFS,
+    // so both normal speech (-23 dBFS) and AEC-attenuated double-talk (-31 dBFS)
+    // still pause and interrupt playback cleanly.
+    test
+      .session()
+      .emit(
+        { type: "response_finished", canceled: true },
+        { type: "transcript_completed", itemId: "item-b", text: "hold on" },
+        { type: "response_started" },
+        { type: "text_delta", text: "second reply", update: false },
+        { type: "audio_started", update: false },
+        { type: "audio_delta", pcm: new Int16Array(960).fill(7) },
+      );
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(4));
+    test.source().queued = 400;
+    const clearsBefore = test.source().clears;
+    for (let index = 0; index < 8; index++) test.track.frame(3);
+    await vi.waitFor(() => expect(test.source().clears).toBe(clearsBefore + 1));
+    for (let index = 0; index < 11; index++) test.track.frame(3);
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_interrupted")).toHaveLength(2),
+    );
+    await test.shutdown();
+  });
+
+  it("uses listening VAD sensitivity after the post-pause echo guard and tolerates delayed provider confirmation up to 900 ms", async () => {
+    let through = 0;
+    const test = await harness({
+      openDetector: async () => ({
+        async pushPCM(frame: Int16Array) {
+          through += 512;
+          // 1 = strong speech (0.9), 2 = moderate listening speech (0.55), 0 = quiet
+          const marker = frame[Math.floor(frame.length / 2)]!;
+          const probability = marker === 1 ? 0.9 : marker === 2 ? 0.55 : 0.05;
+          return [
+            {
+              throughSample: through,
+              speech: probability >= 0.5,
+              levelDb: marker === 0 ? -70 : -20,
+              probability,
+            },
+          ];
+        },
+        close: () => undefined,
+      }),
+    });
+    await answeredTurn(test);
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    test.source().queued = 400;
+    // 8 high-confidence windows pause playback.
+    for (let index = 0; index < 8; index++) test.track.frame(1);
+    await vi.waitFor(() => expect(test.source().clears).toBe(1));
+    // Wait 28 quiet windows (896 ms < 960 ms resumeQuietSamples): stays paused
+    // so delayed provider confirmation can still arrive, and speaker is silent
+    // after the 8-window echo guard so 0.55 listening speech confirms locally.
+    for (let index = 0; index < 28; index++) test.track.frame(0);
+    await vi.waitFor(() =>
+      expect(test.session().audio.length).toBeGreaterThanOrEqual(36),
+    );
+    expect(test.source().frames).toHaveLength(2);
+    for (let index = 0; index < 3; index++) test.track.frame(2);
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_interrupted")).toHaveLength(1),
+    );
+    expect(test.session().cancel).toHaveBeenCalledOnce();
+    await test.shutdown();
+  });
+
+  it("does not log a playback underrun across a normal pre-tool audio_done pause", async () => {
+    const test = await harness();
+    test
+      .session()
+      .emit(
+        { type: "transcript_completed", itemId: "u-tool", text: "Check mail" },
+        { type: "response_started" },
+        { type: "audio_started", update: false },
+        { type: "text_delta", text: "Checking now.", update: false },
+        { type: "audio_delta", pcm: pcm(480) },
+        { type: "audio_done" },
+      );
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(1));
+    // Simulate a tool call gap well above playbackStallMs before follow-up audio arrives.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    test
+      .session()
+      .emit(
+        { type: "audio_started", update: false },
+        { type: "audio_delta", pcm: pcm(480) },
+        { type: "audio_done" },
+        { type: "response_finished", canceled: false },
+      );
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    await vi.waitFor(() => expect(test.ofType("reply_done")).toHaveLength(1));
+    expect(logger.warn).not.toHaveBeenCalledWith(
+      expect.anything(),
+      "Voice live reply playback underrun",
+    );
     await test.shutdown();
   });
 
@@ -2402,7 +2542,7 @@ describe("LiveVoiceWorker background work", () => {
     await test.shutdown();
   });
 
-  it("pre-buffers a short initial reply chunk until 80 ms or audio_done arrives", async () => {
+  it("pre-buffers a short initial reply chunk until 200 ms or audio_done arrives", async () => {
     const test = await harness();
     test
       .session()
@@ -2415,9 +2555,109 @@ describe("LiveVoiceWorker background work", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     // A single 20 ms chunk waits briefly for more audio before starting playout.
     expect(test.source().frames).toHaveLength(0);
-    // Reaching 80 ms (1,920 samples total) flushes immediately without waiting for timeout.
-    test.session().emit({ type: "audio_delta", pcm: pcm(1_440) });
-    await vi.waitFor(() => expect(test.source().frames).toHaveLength(4));
+    // Reaching 200 ms (4,800 samples total) flushes immediately without waiting for timeout.
+    test.session().emit({ type: "audio_delta", pcm: pcm(4_320) });
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(10));
+    await test.shutdown();
+  });
+
+  it("feeds subsequent audio chunks into AudioSource immediately without waiting for playout to run dry", async () => {
+    const test = await harness();
+    test.source().queueFrames = true;
+    test
+      .session()
+      .emit(
+        { type: "transcript_completed", itemId: "u1", text: "Hi" },
+        { type: "response_started" },
+        { type: "audio_started", update: false },
+        { type: "audio_delta", pcm: pcm(4_800) },
+      );
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(10));
+    expect(test.source().queued).toBe(200);
+    // Let playback() enter waitForPlayout() while the native buffer still has 200 ms queued.
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    // A second burst arriving while queued > 0 must reach AudioSource immediately
+    // rather than stalling until the native buffer runs dry to 0 ms.
+    test.session().emit({ type: "audio_delta", pcm: pcm(960) });
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(12));
+    expect(test.source().queued).toBe(240);
+    expect(test.ofType("playout_done")).toHaveLength(0);
+    test
+      .session()
+      .emit(
+        { type: "audio_done" },
+        { type: "response_finished", canceled: false },
+      );
+    test.source().queued = 0;
+    await vi.waitFor(() => expect(test.ofType("playout_done")).toHaveLength(1));
+    await test.shutdown();
+  });
+
+  it("keeps playback alive across a mid-reply audio gap without emitting premature playout_done", async () => {
+    const test = await harness();
+    test.source().queueFrames = true;
+    test
+      .session()
+      .emit(
+        { type: "transcript_completed", itemId: "u1", text: "Hi" },
+        { type: "response_started" },
+        { type: "audio_started", update: false },
+        { type: "audio_delta", pcm: pcm(4_800) },
+      );
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(10));
+    // Simulate the native buffer draining during a transient provider gap while streamingAudio is still true.
+    test.source().queued = 0;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(test.ofType("playout_done")).toHaveLength(0);
+    // A small late chunk (< 200 ms) must feed immediately instead of re-entering the initial prebuffer.
+    test.session().emit({ type: "audio_delta", pcm: pcm(480) });
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(11));
+    test
+      .session()
+      .emit(
+        { type: "audio_done" },
+        { type: "response_finished", canceled: false },
+      );
+    test.source().queued = 0;
+    await vi.waitFor(() => expect(test.ofType("playout_done")).toHaveLength(1));
+    await test.shutdown();
+  });
+
+  it("resets foreground level calibration and preserves pre-TrackUnmuted speech on unmute", async () => {
+    const test = await harness();
+    // Loud initial turn (marker 1 = -20 dBFS) calibrates the listening gate to -30 dBFS.
+    for (let index = 0; index < 4; index++) test.track.frame(1);
+    test
+      .session()
+      .emit(
+        { type: "transcript_completed", itemId: "u1", text: "Loud turn" },
+        { type: "response_started" },
+        { type: "response_finished", canceled: false },
+      );
+    for (let index = 0; index < 12; index++) test.track.frame(0);
+    await vi.waitFor(() =>
+      expect(test.session().audio.length).toBeGreaterThan(10),
+    );
+    // Mute and drop any pre-mute preRoll.
+    test.room.emit("muted", { source: 1 }, publisher);
+    const sentBeforeMute = test.session().audio.length;
+    // Softer speech (marker 3 = -35 dBFS, below the old -30 dBFS gate) arrives
+    // slightly before TrackUnmuted signaling; it must stay buffered in preRoll
+    // rather than being drained into the muted session.
+    test.track.frame(3);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(test.session().audio.length).toBe(sentBeforeMute);
+    // Unmute resets calibration so marker 3 (-35 dBFS) opens the gate immediately
+    // and flushes both the buffered pre-TrackUnmuted frame and the new frame.
+    test.room.emit("unmuted", { source: 1 }, publisher);
+    test.track.frame(3);
+    await vi.waitFor(() => {
+      const markerFrames = test
+        .session()
+        .audio.slice(sentBeforeMute)
+        .filter((frame) => frame[0] === 3);
+      expect(markerFrames).toHaveLength(2);
+    });
     await test.shutdown();
   });
 

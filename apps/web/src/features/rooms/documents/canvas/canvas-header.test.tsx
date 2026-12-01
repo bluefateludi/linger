@@ -197,4 +197,48 @@ describe("CanvasHeader", () => {
     render(<Harness editor={editor} />);
     expect(screen.getByText("Not a canvas")).toBeVisible();
   });
+
+  it("auto-saves typed mail fields after a short pause without requiring blur", () => {
+    vi.useFakeTimers();
+    const { editor } = fakeEditor(
+      "canvas: gmail\nto: \nsubject: Update\nstatus: editing",
+    );
+    render(<Harness editor={editor} />);
+    const to = screen.getByLabelText("To");
+    fireEvent.focus(to);
+    fireEvent.change(to, { target: { value: "alice@acme.com" } });
+    expect(editor.updateBlock).not.toHaveBeenCalled();
+
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(editor.updateBlock).toHaveBeenCalledWith("block_canvas", {
+      content: expect.stringContaining("to: alice@acme.com"),
+    });
+    expect(to).toHaveValue("alice@acme.com");
+  });
+
+  it("defers auto-save while IME composition is active", () => {
+    vi.useFakeTimers();
+    const { editor } = fakeEditor(
+      "canvas: gmail\nto: \nsubject: \nstatus: editing",
+    );
+    render(<Harness editor={editor} />);
+    const subject = screen.getByLabelText("Subject");
+    fireEvent.focus(subject);
+    fireEvent.compositionStart(subject);
+    fireEvent.change(subject, { target: { value: "ni" } });
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(editor.updateBlock).not.toHaveBeenCalled();
+
+    fireEvent.compositionEnd(subject, { target: { value: "notes" } });
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(editor.updateBlock).toHaveBeenCalledWith("block_canvas", {
+      content: expect.stringContaining("subject: notes"),
+    });
+  });
 });

@@ -29,6 +29,7 @@ function fieldText(t: Translate, text: string | Message<string> | undefined) {
 }
 
 const agentEditingQuietMs = 3_000;
+const canvasFieldSaveDebounceMs = 300;
 
 /**
  * Reads the canvas header block live and tells whether the Agent is writing:
@@ -251,11 +252,54 @@ function CanvasField({
 }) {
   const t = useT();
   const [draft, setDraft] = useState(value);
+  const draftRef = useRef(value);
   const focused = useRef(false);
+  const composing = useRef(false);
+  const dirty = useRef(false);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  const onSaveRef = useRef(onSave);
+  useLayoutEffect(() => {
+    onSaveRef.current = onSave;
+  });
   // The Agent may rewrite a field while it is shown; keep what is being typed.
   useEffect(() => {
-    if (!focused.current) setDraft(value);
+    if (!focused.current) {
+      draftRef.current = value;
+      dirty.current = false;
+      setDraft(value);
+    }
   }, [value]);
+  const flush = () => {
+    clearTimeout(saveTimer.current);
+    saveTimer.current = undefined;
+    if (!editable || !dirty.current) return;
+    dirty.current = false;
+    onSaveRef.current(draftRef.current.trim());
+  };
+  const scheduleSave = () => {
+    clearTimeout(saveTimer.current);
+    saveTimer.current = undefined;
+    if (!editable || composing.current) return;
+    saveTimer.current = setTimeout(() => {
+      saveTimer.current = undefined;
+      if (!dirty.current) return;
+      dirty.current = false;
+      onSaveRef.current(draftRef.current.trim());
+    }, canvasFieldSaveDebounceMs);
+  };
+  useEffect(
+    () => () => {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = undefined;
+      if (dirty.current) {
+        dirty.current = false;
+        onSaveRef.current(draftRef.current.trim());
+      }
+    },
+    [],
+  );
   return (
     <input
       className={cn(
@@ -265,9 +309,31 @@ function CanvasField({
       id={id}
       onBlur={() => {
         focused.current = false;
-        onSave(draft.trim());
+        composing.current = false;
+        flush();
       }}
-      onChange={(event) => setDraft(event.target.value)}
+      onChange={(event) => {
+        if (!editable) return;
+        const next = event.target.value;
+        draftRef.current = next;
+        dirty.current = true;
+        setDraft(next);
+        scheduleSave();
+      }}
+      onCompositionEnd={(event) => {
+        composing.current = false;
+        if (!editable) return;
+        const next = event.currentTarget.value;
+        draftRef.current = next;
+        dirty.current = true;
+        setDraft(next);
+        scheduleSave();
+      }}
+      onCompositionStart={() => {
+        composing.current = true;
+        clearTimeout(saveTimer.current);
+        saveTimer.current = undefined;
+      }}
       onFocus={() => {
         focused.current = true;
       }}
