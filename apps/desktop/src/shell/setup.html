@@ -4557,7 +4557,9 @@
             ? t("runtimeLookupUnreachable")
             : local.failure === "installer_unreachable"
               ? t("installerUnreachable")
-              : local.message;
+              : local.failure === "local_model_gpu_memory"
+                ? t("localModelGpuMemory")
+                : local.message;
       // What step 1 offers first: the local model when the localmodels tool
       // picked it for this computer and no subscription runtime is signed
       // in already; else the subscription, also while the check runs. BYOK

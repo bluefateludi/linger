@@ -6,6 +6,11 @@ export interface LocalmodelsFailure {
   code?: string;
   /** The upstream stack cause code (for example STACK_REPLAN_FAILED), when present. */
   causeCode?: string;
+  /**
+   * The upstream reason code of the first failed component (for example
+   * OUT_OF_MEMORY) in a failed stack apply result, when present.
+   */
+  reasonCode?: string;
   /** One redacted line naming the cause, fit for the setup page. */
   cause?: string;
   /** Redacted stdout and stderr, split to fit installer log events. */
@@ -73,12 +78,16 @@ function line(text: string, keepEnd = false): string | undefined {
 interface ParsedErrorEvent {
   code?: string;
   causeCode?: string;
+  reasonCode?: string;
   message?: string;
   reason?: string;
   host?: string;
 }
 
 const SAFE_TOKEN = /^[a-z][a-z0-9_-]{0,40}$/;
+const SAFE_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+const APPLY_FAILED = "Applying the local model plan did not finish.";
 
 const STACK_CAUSE_MESSAGES: Record<string, string> = {
   STACK_REPLAN_FAILED:
@@ -90,8 +99,10 @@ const STACK_CAUSE_MESSAGES: Record<string, string> = {
   STACK_APPLY_LOCKED: "Another local model operation is already running.",
   STACK_APPLY_INTERRUPTED: "The local model operation was interrupted.",
   STACK_COMPONENT_FAILED: "A local model component did not pass verification.",
+  STACK_VRAM_INSUFFICIENT:
+    "The graphics card doesn't have enough free memory to start the local model. Close programs that use the GPU and try again.",
   SEARCH_UNAVAILABLE: "No free web search engine answered from this network.",
-  STACK_APPLY_FAILED: "Applying the local model plan did not finish.",
+  STACK_APPLY_FAILED: APPLY_FAILED,
 };
 
 function parseJson(raw: string): unknown {
@@ -100,6 +111,24 @@ function parseJson(raw: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+// A known explanation of the cause, followed by the tool's own words (which
+// say what actually failed) instead of being replaced by them.
+function explainCause(
+  known: string | undefined,
+  own: string | undefined,
+): string {
+  if (!known) return own ?? APPLY_FAILED;
+  return own && own !== known
+    ? `${known.replace(/\.$/, "")} (${normalizeFailurePunctuation(own).replace(/\.$/, "")}).`
+    : known;
+}
+
+function knownCause(code: string | undefined): string | undefined {
+  return code && Object.hasOwn(STACK_CAUSE_MESSAGES, code)
+    ? STACK_CAUSE_MESSAGES[code]
+    : undefined;
 }
 
 function extractEvent(value: unknown): ParsedErrorEvent | undefined {
@@ -123,24 +152,22 @@ function extractEvent(value: unknown): ParsedErrorEvent | undefined {
     const known =
       stackCause === "STACK_PLAN_CHANGED" && changedFields.length > 0
         ? `This computer's state or local model runtime changed since the plan was approved (${changedFields.join(", ")}).`
-        : stackCause && Object.hasOwn(STACK_CAUSE_MESSAGES, stackCause)
-          ? STACK_CAUSE_MESSAGES[stackCause]
-          : undefined;
-    // The tool's own words say what actually failed; they follow a known
-    // explanation instead of being replaced by it.
-    const own = text("message");
-    const message = known
-      ? own && own !== known
-        ? `${known.replace(/\.$/, "")} (${normalizeFailurePunctuation(own).replace(/\.$/, "")}).`
-        : known
-      : (own ?? STACK_CAUSE_MESSAGES.STACK_APPLY_FAILED);
+        : knownCause(stackCause);
+    const message = explainCause(known, text("message"));
     // Without a cause code the error code is the most specific one the tool
     // gave, so the setup page can still name it.
     return { code, causeCode: stackCause ?? code, message };
   }
 
+  // A failed `stack apply` result: the JSONL line (camelCase) or the
+  // `localmodels.stack-result/v1` report of `--json` (snake_case).
   if (event.event === "result" && event.ok === false) {
-    const causeCode = text("causeCode");
+    const code = (camel: string, snake: string) => {
+      const value = text(camel) ?? text(snake);
+      return value && SAFE_CODE.test(value) ? value : undefined;
+    };
+    const causeCode = code("causeCode", "cause_code");
+    const reasonCode = code("reasonCode", "reason_code");
     const failed = Array.isArray(event.components)
       ? event.components.flatMap((entry) => {
           const item = entry as { component?: unknown; status?: unknown };
@@ -150,16 +177,27 @@ function extractEvent(value: unknown): ParsedErrorEvent | undefined {
             ? [item.component]
             : [];
         })
-      : [];
+      : Array.isArray(event.failed_components)
+        ? event.failed_components.filter(
+            (name): name is string =>
+              typeof name === "string" && SAFE_TOKEN.test(name),
+          )
+        : [];
+    const reason = reasonCode ? ` (${reasonCode})` : "";
     const message =
       causeCode === "SEARCH_UNAVAILABLE"
         ? STACK_CAUSE_MESSAGES.SEARCH_UNAVAILABLE
-        : failed.length > 0
-          ? `Local model setup failed at: ${failed.join(", ")}.`
-          : causeCode && Object.hasOwn(STACK_CAUSE_MESSAGES, causeCode)
-            ? STACK_CAUSE_MESSAGES[causeCode]
-            : STACK_CAUSE_MESSAGES.STACK_APPLY_FAILED;
-    return { code: "STACK_APPLY_FAILED", causeCode, message };
+        : causeCode === "STACK_VRAM_INSUFFICIENT"
+          ? explainCause(knownCause(causeCode), text("message"))
+          : failed.length > 0
+            ? `Local model setup failed at: ${failed.join(", ")}${reason}.`
+            : (knownCause(causeCode) ?? APPLY_FAILED);
+    return {
+      code: "STACK_APPLY_FAILED",
+      causeCode,
+      ...(reasonCode ? { reasonCode } : {}),
+      message,
+    };
   }
 
   if (event.schema === "localmodels.stack-up/v1" && event.ok === false) {
@@ -254,7 +292,9 @@ export function localmodelsFailure(
     .filter((item) => !/^\{"(?:kind|event)": ?"progress"/.test(item.trim()))
     .join("\n")
     .trim();
-  const detailCode = event?.causeCode ?? event?.code;
+  const detailCode = [event?.causeCode ?? event?.code, event?.reasonCode]
+    .filter(Boolean)
+    .join(", ");
   const full = redactLocalmodelsOutput(
     [
       `localmodels ${args.slice(0, 2).join(" ")} exited with code ${result.code}${detailCode ? ` (${detailCode})` : ""}.`,
@@ -273,6 +313,7 @@ export function localmodelsFailure(
   return {
     ...(event?.code ? { code: event.code } : {}),
     ...(event?.causeCode ? { causeCode: event.causeCode } : {}),
+    ...(event?.reasonCode ? { reasonCode: event.reasonCode } : {}),
     cause,
     log,
   };

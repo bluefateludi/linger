@@ -82,11 +82,13 @@ export interface SetupLocalServer {
   readonly refusal?: WindowsPrivateRefusal;
   // While failed for a reason the page words itself: checking the AI
   // runtime did not finish in time, or the installer stopped answering
-  // while it ran or while the job ran.
+  // while it ran or while the job ran, or the graphics card lacked the free
+  // memory the local model needs.
   readonly failure?:
     | "runtime_lookup_timed_out"
     | "runtime_lookup_unreachable"
-    | "installer_unreachable";
+    | "installer_unreachable"
+    | "local_model_gpu_memory";
   // Step 2's subscription runtimes, once first checked.
   readonly runtimes?: readonly SetupRuntimeRow[];
   // The local model downloading in the background after the person left

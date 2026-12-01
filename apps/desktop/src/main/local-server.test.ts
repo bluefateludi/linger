@@ -3118,6 +3118,30 @@ describe("LocalServerModule", () => {
     );
   });
 
+  it("blames GPU memory for the localmodels STACK_VRAM_INSUFFICIENT cause and never folder permissions", () => {
+    const message =
+      "Local model installation or verification did not finish: The graphics card doesn't have enough free memory to start the local model. Close programs that use the GPU and try again. Existing resources were preserved.";
+    expect(
+      formatInstallJobFailure({
+        errorCode: "LOCAL_MODELS_RECOVERY_REQUIRED",
+        errorCauseCode: "STACK_VRAM_INSUFFICIENT",
+        message,
+      }),
+    ).toBe(
+      `The local model service didn't start or couldn't be verified. The graphics card doesn't have enough free memory for this local model. Close programs that use the GPU and try again, or choose another AI runtime. Details (STACK_VRAM_INSUFFICIENT): ${message}`,
+    );
+    // An unknown cause keeps the generic advice without guessing a reason.
+    const unknown = formatInstallJobFailure({
+      errorCode: "LOCAL_MODELS_RECOVERY_REQUIRED",
+      errorCauseCode: "STACK_SOMETHING_NEW",
+      message: "Applying the local model plan did not finish.",
+    });
+    expect(unknown).toBe(
+      "The local model service didn't start or couldn't be verified. Try again, or choose another AI runtime. Details (STACK_SOMETHING_NEW): Applying the local model plan did not finish.",
+    );
+    expect(unknown).not.toMatch(/folder permissions|graphics card|GPU/);
+  });
+
   it("asks to free memory only when no local model fits", async () => {
     const f = fixture(
       withCheckout,
@@ -3328,6 +3352,61 @@ describe("LocalServerModule", () => {
       { localModelsApproval: replannedPlan },
     ]);
     expect(f.module.status().phase).toBe("ready");
+    await f.host.stop("quit");
+  });
+
+  it("replans once when the GPU lacks free memory, then names it for the setup page", async () => {
+    const firstPlan = "a".repeat(64);
+    const secondPlan = "b".repeat(64);
+    const vram = {
+      state: "waiting_user",
+      errorCode: "LOCAL_MODELS_RECOVERY_REQUIRED",
+      errorCauseCode: "STACK_VRAM_INSUFFICIENT",
+      message:
+        "Local model installation or verification did not finish: The graphics card doesn't have enough free memory to start the local model. Close programs that use the GPU and try again. Existing resources were preserved.",
+    } as const;
+    const f = fixture(
+      withCheckout,
+      {},
+      checkout,
+      installerApi(
+        [],
+        [
+          {
+            state: "waiting_user",
+            errorCode: "LOCAL_MODELS_APPROVAL_REQUIRED",
+            localModelsPlan: { planId: firstPlan },
+          },
+          vram,
+          {
+            state: "waiting_user",
+            errorCode: "LOCAL_MODELS_APPROVAL_REQUIRED",
+            localModelsPlan: { planId: secondPlan },
+          },
+          vram,
+        ],
+      ),
+    );
+    await f.host.start();
+    const failure = f.module.begin({ runtime: "local" });
+    await expect(failure).rejects.toMatchObject({
+      code: "local_model_gpu_memory",
+      message: expect.stringContaining(
+        "The graphics card doesn't have enough free memory for this local model.",
+      ),
+    });
+    await expect(failure).rejects.not.toThrow(/folder permissions|interrupted/);
+    // Re-applying the same plan at once finds the GPU just as busy; a new
+    // plan can fit what is free now.
+    expect(f.api.retried).toEqual([
+      { localModelsApproval: firstPlan },
+      { localModelsReplan: true },
+      { localModelsApproval: secondPlan },
+    ]);
+    expect(f.module.status()).toMatchObject({
+      phase: "failed",
+      failure: "local_model_gpu_memory",
+    });
     await f.host.stop("quit");
   });
 

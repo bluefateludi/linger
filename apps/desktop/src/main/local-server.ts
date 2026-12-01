@@ -362,12 +362,13 @@ export type RuntimeLoginReason = "unavailable" | "timed_out" | "ended";
 
 // Why an installation stopped, for failures the setup page words itself:
 // the runtime lookup outlasted RUNTIME_LOOKUP_LIMIT_MS, the installer
-// stopped answering while that lookup ran, or it stopped answering while
-// the job ran.
+// stopped answering while that lookup ran or while the job ran, or the
+// graphics card lacked the free memory the local model needs.
 export type LocalServerFailure =
   | "runtime_lookup_timed_out"
   | "runtime_lookup_unreachable"
-  | "installer_unreachable";
+  | "installer_unreachable"
+  | "local_model_gpu_memory";
 
 // What a running step still waits on once it has taken a while; the page
 // says so, since the bar does not move meanwhile.
@@ -5793,15 +5794,39 @@ const REPLAN_ONLY_CAUSES = new Set([
 ]);
 // Upstream apply failures where re-applying the same approved plan resumes
 // interrupted downloads or component setup without replanning over the network.
+// Low free GPU memory is not one: the GPU is still busy a moment later, and a
+// new plan can pick a model that fits what is free now.
 const RETRY_APPLY_CAUSES = new Set([
   "STACK_COMPONENT_FAILED",
   "STACK_APPLY_INTERRUPTED",
 ]);
 // Upstream cause codes saying the graphics card lacks the memory the local
 // model needs; only these blame GPU memory.
-const GPU_MEMORY_CAUSES = new Set(["INSUFFICIENT_VRAM", "VRAM_INSUFFICIENT"]);
+const GPU_MEMORY_CAUSES = new Set([
+  "INSUFFICIENT_VRAM",
+  "VRAM_INSUFFICIENT",
+  "STACK_VRAM_INSUFFICIENT",
+]);
 const GPU_MEMORY_GUIDANCE =
   "The graphics card doesn't have enough free memory for this local model. Close programs that use the GPU and try again, or choose another AI runtime.";
+
+// A failed installer job as an error; low free GPU memory carries a code so
+// the setup page says it in the person's language.
+function installJobError(
+  job: Pick<Job, "errorCode" | "errorCauseCode" | "errorReasons" | "message">,
+): Error {
+  const error = new Error(formatInstallJobFailure(job));
+  const gpuMemory =
+    (job.errorCode === "LOCAL_MODELS_UNAVAILABLE" ||
+      job.errorCode === "LOCAL_MODELS_RECOVERY_REQUIRED") &&
+    !!job.errorCauseCode &&
+    GPU_MEMORY_CAUSES.has(job.errorCauseCode);
+  return gpuMemory
+    ? Object.assign(error, {
+        code: "local_model_gpu_memory" satisfies LocalServerFailure,
+      })
+    : error;
+}
 
 // Formats a failed installer job into user-facing guidance based on its
 // structured error code, cause code, and reason codes so Hub/disk/GPU
@@ -5906,6 +5931,7 @@ const FAILURES: ReadonlySet<string> = new Set<LocalServerFailure>([
   "runtime_lookup_timed_out",
   "runtime_lookup_unreachable",
   "installer_unreachable",
+  "local_model_gpu_memory",
 ]);
 const localServerFailure = (code: unknown): LocalServerFailure | undefined =>
   typeof code === "string" && FAILURES.has(code)
@@ -6213,7 +6239,7 @@ export class InstallerApi {
         }
       }
       if (!["queued", "running"].includes(job.state))
-        throw new Error(formatInstallJobFailure(job));
+        throw installJobError(job);
       await delay(pollDelayMs(pollStartedAt, this.#pollMs), undefined, {
         signal,
       });

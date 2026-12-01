@@ -348,3 +348,154 @@ it("joins failure messages with single terminal punctuation and redacts secrets"
     "The upstream tool could not verify the local stack binding: Restore the existing install and try again. Bearer [REDACTED]. Existing resources were preserved.",
   );
 });
+
+it("names low free GPU memory from a stack-error/v1 STACK_VRAM_INSUFFICIENT cause", () => {
+  const stackArgs = ["stack", "apply", "/private/plan.json", "--jsonl"];
+  const vram = localmodelsFailure(stackArgs, {
+    code: 2,
+    stdout: `${JSON.stringify({
+      schema: "localmodels.stack-error/v1",
+      event: "error",
+      code: "STACK_APPLY_FAILED",
+      category: "guard",
+      causeCode: "STACK_VRAM_INSUFFICIENT",
+    })}\n`,
+    stderr: "",
+  });
+  expect(vram).toMatchObject({
+    code: "STACK_APPLY_FAILED",
+    causeCode: "STACK_VRAM_INSUFFICIENT",
+    cause:
+      "The graphics card doesn't have enough free memory to start the local model. Close programs that use the GPU and try again.",
+  });
+  expect(vram.cause).not.toMatch(/permission/i);
+  expect(vram.log.join("")).toContain("(STACK_VRAM_INSUFFICIENT)");
+
+  const withOwn = localmodelsFailure(stackArgs, {
+    code: 2,
+    stdout: `${JSON.stringify({
+      schema: "localmodels.stack-error/v1",
+      event: "error",
+      code: "STACK_APPLY_FAILED",
+      category: "guard",
+      causeCode: "STACK_VRAM_INSUFFICIENT",
+      message: "free VRAM too low (7.7 GB free, 8.5 GB needed).",
+    })}\n`,
+    stderr: "",
+  });
+  expect(withOwn.cause).toBe(
+    "The graphics card doesn't have enough free memory to start the local model. Close programs that use the GPU and try again (free VRAM too low (7.7 GB free, 8.5 GB needed)).",
+  );
+});
+
+it("names low free GPU memory from a stack-result/v1 cause_code", () => {
+  const failure = localmodelsFailure(["stack", "apply", "--json"], {
+    code: 1,
+    stdout: JSON.stringify({
+      schema: "localmodels.stack-result/v1",
+      event: "result",
+      state: "failed",
+      ok: false,
+      exit_code: 1,
+      plan_id: "a".repeat(64),
+      required_components: [],
+      completed_components: 0,
+      cause_code: "STACK_VRAM_INSUFFICIENT",
+    }),
+    stderr: "",
+  });
+  expect(failure).toMatchObject({
+    code: "STACK_APPLY_FAILED",
+    causeCode: "STACK_VRAM_INSUFFICIENT",
+    cause:
+      "The graphics card doesn't have enough free memory to start the local model. Close programs that use the GPU and try again.",
+  });
+});
+
+it("passes through stack-result/v1 cause_code, failed components, and reason_code", () => {
+  const failure = localmodelsFailure(["stack", "apply", "--json"], {
+    code: 1,
+    stdout: JSON.stringify({
+      schema: "localmodels.stack-result/v1",
+      event: "result",
+      state: "failed",
+      ok: false,
+      failed_components: ["llm"],
+      component_reasons: { llm: "OUT_OF_MEMORY" },
+      reason_code: "OUT_OF_MEMORY",
+      cause_code: "STACK_COMPONENT_FAILED",
+      message: "a component did not pass",
+    }),
+    stderr: "",
+  });
+  expect(failure).toMatchObject({
+    code: "STACK_APPLY_FAILED",
+    causeCode: "STACK_COMPONENT_FAILED",
+    reasonCode: "OUT_OF_MEMORY",
+    cause: "Local model setup failed at: llm (OUT_OF_MEMORY).",
+  });
+  expect(failure.log.join("")).toContain(
+    "(STACK_COMPONENT_FAILED, OUT_OF_MEMORY)",
+  );
+});
+
+it("passes through the JSONL result reasonCode of the first failed component", () => {
+  const failure = localmodelsFailure(["stack", "apply"], {
+    code: 1,
+    stdout: `${JSON.stringify({
+      event: "result",
+      ok: false,
+      components: [
+        { component: "tools", status: "ok" },
+        { component: "llm", status: "failed", reasonCode: "HEALTH_TIMEOUT" },
+      ],
+      causeCode: "STACK_COMPONENT_FAILED",
+      reasonCode: "HEALTH_TIMEOUT",
+    })}\n`,
+    stderr: "",
+  });
+  expect(failure).toMatchObject({
+    causeCode: "STACK_COMPONENT_FAILED",
+    reasonCode: "HEALTH_TIMEOUT",
+    cause: "Local model setup failed at: llm (HEALTH_TIMEOUT).",
+  });
+});
+
+it("keeps an unknown stack cause code and the generic cause without guessing", () => {
+  const failure = localmodelsFailure(["stack", "apply", "--jsonl"], {
+    code: 2,
+    stdout: `${JSON.stringify({
+      schema: "localmodels.stack-error/v1",
+      event: "error",
+      code: "STACK_APPLY_FAILED",
+      category: "execution",
+      causeCode: "STACK_SOMETHING_NEW",
+    })}\n`,
+    stderr: "",
+  });
+  expect(failure).toMatchObject({
+    code: "STACK_APPLY_FAILED",
+    causeCode: "STACK_SOMETHING_NEW",
+    cause: "Applying the local model plan did not finish.",
+  });
+  expect(failure.reasonCode).toBeUndefined();
+});
+
+it("still reads the older kit's stack-error/v1 line with only STACK_APPLY_FAILED", () => {
+  const failure = localmodelsFailure(["stack", "apply", "--jsonl"], {
+    code: 2,
+    stdout: `${JSON.stringify({
+      schema: "localmodels.stack-error/v1",
+      event: "error",
+      code: "STACK_APPLY_FAILED",
+      category: "execution",
+      causeCode: "STACK_APPLY_FAILED",
+    })}\n`,
+    stderr: "",
+  });
+  expect(failure).toMatchObject({
+    code: "STACK_APPLY_FAILED",
+    causeCode: "STACK_APPLY_FAILED",
+    cause: "Applying the local model plan did not finish.",
+  });
+});

@@ -2305,6 +2305,33 @@ describe("setup page installing", () => {
       expect(shown).toEqual(["install-back", "report-issue"]);
     }
   });
+
+  it("words low free GPU memory in the page's language instead of the installer's English", async () => {
+    for (const [language, want] of [
+      [
+        "en",
+        "The graphics card doesn't have enough free memory for this local model. Close programs that use the GPU, then go back and try again, or choose another AI runtime.",
+      ],
+      ["zh-CN", zhCN.setup.localModelGpuMemory],
+    ] as const) {
+      const { push } = await openPage(
+        withLocal("installing"),
+        "installing",
+        language,
+      );
+      push(
+        withLocal("failed", {
+          message:
+            "The local model service didn't start or couldn't be verified. Details (STACK_VRAM_INSUFFICIENT): Local model installation or verification did not finish.",
+          failure: "local_model_gpu_memory",
+        }),
+      );
+      expect($("installing-error").textContent).toBe(want);
+      expect($("installing-error").textContent).not.toMatch(
+        /permission|STACK_/i,
+      );
+    }
+  });
 });
 
 describe("setup page Report issue", () => {

@@ -362,7 +362,11 @@ when `stack up` fails or the binding still needs repair (such as
 `localmodels.stack-up/v1` failures are translated to
 redacted human-readable messages with their `causeCode` in `details.causeCode`
 (a `stack-error/v1` without one gives its `code`, and its own `message`
-follows the known explanation of its cause instead of being replaced by it),
+follows the known explanation of its cause instead of being replaced by it;
+a failed apply result, as the JSONL `causeCode`/`reasonCode` line or the
+`localmodels.stack-result/v1` `cause_code`/`reason_code` report, keeps both
+codes, naming the failed component's reason in the message and log, and
+`STACK_VRAM_INSUFFICIENT` says the GPU lacks free memory),
 and an unreviewable saved plan returns `LOCAL_MODELS_RECOVERY_REQUIRED` with
 `STACK_PLAN_INVALID`. Quit-time and upgrade `stopLocalmodels`
 (`localmodels-tool.ts`) records all active library models (`loaded`, `loading`,
