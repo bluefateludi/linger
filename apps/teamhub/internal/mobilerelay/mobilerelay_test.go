@@ -37,12 +37,14 @@ func TestLabelForFallsBackToTheHost(t *testing.T) {
 
 func TestCheckPublicRefusesPrivateAddresses(t *testing.T) {
 	for raw, want := range map[string]error{
-		"ws://127.0.0.1:7787":      ErrPrivate,
-		"ws://10.0.0.8:7787":       ErrPrivate,
-		"ws://192.168.1.20":        ErrPrivate,
-		"ws://169.254.169.254":     ErrPrivate,
-		"ws://[::1]:7787":          ErrPrivate,
-		"ws://120.26.232.218:7787": nil,
+		"ws://127.0.0.1:7787":       ErrPrivate,
+		"ws://10.0.0.8:7787":        ErrPrivate,
+		"ws://192.168.1.20":         ErrPrivate,
+		"ws://169.254.169.254":      ErrPrivate,
+		"ws://[::1]:7787":           ErrPrivate,
+		"ws://100.64.0.1:7787":      ErrPrivate,
+		"ws://[::ffff:100.101.2.3]": ErrPrivate,
+		"ws://120.26.232.218:7787":  nil,
 	} {
 		if err := CheckPublic(context.Background(), raw); !errors.Is(err, want) {
 			t.Errorf("CheckPublic(%q) = %v, want %v", raw, err, want)
