@@ -928,10 +928,15 @@ and `await view.observe(opts?)` return the visible text and actions (`text`,
 `observe(opts?)`, `click`, `clickMany`, `type`, `setValue`, `paste`, `press`,
 `hotkey`, and `screenshot()`), while `ui.window(pid, window_id).screenshot()`
 also captures a display-only screenshot directly without requiring a prior
-`observe()`. `view.click(...)` accepts `(role, name)`, numeric index `n`, or
+`observe()`. `view.click(...)` accepts `(role, name)` (matching quoted titles or macOS parenthesized AX descriptions such as `AXButton (All Clear)`), numeric index `n`, or
 logical window coordinates `{x, y}` / `[x, y]` with optional `{visual, delivery_mode}`;
 `view.clickMany(targets, opts?)` batches up to 20 clicks per `run_actions` call
-with one final readback (pass `{screenshot: true}` for a final image). On both
+with one final readback (pass `{screenshot: true}` for a final image). Direct
+browser refs accept `"e4"`, `"ref=e4"`, or `"[ref=e4]"`. On macOS, background
+launches and background inputs re-check and silently restore the user's previous
+frontmost app after post-action readback settles (and at `run_actions` batch
+boundaries) so delayed self-activation by wxWidgets/AppKit dialogs does not
+leave the target app stuck in the foreground. On both
 macOS and Windows, post-input unchanged/reindexed/unavailable readbacks probe
 for newly opened same-PID windows (including named macOS layer-3 floating
 panels, and surfacing titled layer-0 dialogs via `_meta.modal_window_ids`). `observe({screenshot: true})` attaches
