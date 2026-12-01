@@ -218,6 +218,7 @@ describe("Runner Gateway local models", () => {
         "local_models_admission_v2",
         "local_model_loading_status",
         "browser_pairing",
+        "thinking_truncated",
       ],
     ],
     [
@@ -242,6 +243,7 @@ describe("Runner Gateway local models", () => {
         "local_models_admission_v2",
         "local_model_loading_status",
         "browser_pairing",
+        "thinking_truncated",
       ],
     ],
     [
@@ -265,6 +267,7 @@ describe("Runner Gateway local models", () => {
         "local_models_admission_v2",
         "local_model_loading_status",
         "browser_pairing",
+        "thinking_truncated",
       ],
     ],
     [
@@ -288,6 +291,7 @@ describe("Runner Gateway local models", () => {
         "local_models_admission_v2",
         "local_model_loading_status",
         "browser_pairing",
+        "thinking_truncated",
       ],
     ],
     [
@@ -310,6 +314,7 @@ describe("Runner Gateway local models", () => {
         "local_models_admission_v2",
         "local_model_loading_status",
         "browser_pairing",
+        "thinking_truncated",
       ],
     ],
     [
@@ -332,6 +337,7 @@ describe("Runner Gateway local models", () => {
         "local_models_admission_v2",
         "local_model_loading_status",
         "browser_pairing",
+        "thinking_truncated",
       ],
     ],
     [
@@ -354,6 +360,7 @@ describe("Runner Gateway local models", () => {
         "local_models_admission_v2",
         "local_model_loading_status",
         "browser_pairing",
+        "thinking_truncated",
       ],
     ],
     [
@@ -375,6 +382,7 @@ describe("Runner Gateway local models", () => {
         "local_models_admission_v2",
         "local_model_loading_status",
         "browser_pairing",
+        "thinking_truncated",
       ],
     ],
     [
@@ -395,6 +403,7 @@ describe("Runner Gateway local models", () => {
         "local_models_admission_v2",
         "local_model_loading_status",
         "browser_pairing",
+        "thinking_truncated",
       ],
     ],
     [
@@ -415,6 +424,7 @@ describe("Runner Gateway local models", () => {
         "local_models_admission_v2",
         "local_model_loading_status",
         "browser_pairing",
+        "thinking_truncated",
       ],
     ],
     [
@@ -434,6 +444,7 @@ describe("Runner Gateway local models", () => {
         "local_models_admission_v2",
         "local_model_loading_status",
         "browser_pairing",
+        "thinking_truncated",
       ],
     ],
     [
@@ -453,6 +464,7 @@ describe("Runner Gateway local models", () => {
         "local_models_admission_v2",
         "local_model_loading_status",
         "browser_pairing",
+        "thinking_truncated",
       ],
     ],
     [
@@ -471,6 +483,7 @@ describe("Runner Gateway local models", () => {
         "local_models_admission_v2",
         "local_model_loading_status",
         "browser_pairing",
+        "thinking_truncated",
       ],
     ],
     [
@@ -489,6 +502,7 @@ describe("Runner Gateway local models", () => {
         "local_models_admission_v2",
         "local_model_loading_status",
         "browser_pairing",
+        "thinking_truncated",
       ],
     ],
     ["0.51.0", undefined],

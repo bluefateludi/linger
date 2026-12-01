@@ -22,10 +22,26 @@ const (
 // carrying the outgoing provider request's effective output cap and model bounds.
 const piProviderRequestStatusKey = "linger.provider_request"
 
+// piThinkingGuardStatusKey names the fire-and-forget extension status update
+// reporting streaming thinking-repetition aborts, bounded recovery retries, and
+// exhausted thinking failures from the managed Pi extension.
+const piThinkingGuardStatusKey = "linger.thinking_guard"
+
 type piProviderRequestMeta struct {
 	RequestMaxTokens int `json:"requestMaxTokens"`
 	ModelMaxTokens   int `json:"modelMaxTokens"`
 	ContextWindow    int `json:"contextWindow"`
+}
+
+type piThinkingGuardMeta struct {
+	State             string `json:"state"`
+	Reason            string `json:"reason"`
+	Mode              string `json:"mode"`
+	FromThinkingLevel string `json:"fromThinkingLevel"`
+	ToThinkingLevel   string `json:"toThinkingLevel"`
+	RepeatCount       int    `json:"repeatCount"`
+	PatternChars      int    `json:"patternChars"`
+	ThinkingChars     int    `json:"thinkingChars"`
 }
 
 // piVerdict is the answer the managed extension parses.
@@ -60,6 +76,12 @@ func (p *piProcess) answerDialog(frame []byte) {
 	if request.Method == "setStatus" && request.StatusKey == piProviderRequestStatusKey {
 		if turn := p.boundTurn(); turn != nil {
 			turn.observeProviderRequest(request.StatusText)
+		}
+		return
+	}
+	if request.Method == "setStatus" && request.StatusKey == piThinkingGuardStatusKey {
+		if turn := p.boundTurn(); turn != nil {
+			turn.observeThinkingGuard(request.StatusText)
 		}
 		return
 	}
