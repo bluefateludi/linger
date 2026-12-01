@@ -313,7 +313,7 @@ func TestInstalledToolsSupportSharedNodeAndExternalToolsEnv(t *testing.T) {
 		}
 		assets = append(assets, map[string]any{"path": name, "size_bytes": 7})
 	}
-	manifest, err := json.Marshal(map[string]any{"schema_version": 1, "versions": map[string]string{"playwright": "0.0.83", "pi": "1.5.2", "cua": "0.35.4", "quickjs": "3.6.2"}, "playwright_entry": entries[0], "pi_extension": entries[1], "pi_entry": entries[2], "assets": assets})
+	manifest, err := json.Marshal(map[string]any{"schema_version": 1, "versions": map[string]string{"playwright": "0.0.86", "pi": "1.5.2", "cua": "0.35.4", "quickjs": "3.6.2"}, "playwright_entry": entries[0], "pi_extension": entries[1], "pi_entry": entries[2], "assets": assets})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,9 +1,9 @@
 // Builds the Linger V2 2+1 signed upgrade test kit (web + unified backend + cached node-native-deps):
-//   - step-00-baseline          (0.1.11-v2test.0) : baseline 2+1 bundles (web + backend + node-native-deps)
-//   - step-01-web               (0.1.11-v2test.1) : ONLY web changed (visible V2 badge, 0-downtime hot reload, 2/3 skipped)
-//   - step-02-backend           (0.1.11-v2test.2) : ONLY unified backend changed (3-platform signed teamhub + daemon + node-services/skills/installer, 2/3 skipped)
-//   - step-03-rollback-faulty   (0.1.11-v2test.3) : ONLY faulty signed backend (rollbackSafe:false, teamhub exit 42 -> stop-before-dump + pg_dump/pg_restore + rollback to .2 + denylist)
-//   - step-04-fence-node-faulty (0.1.11-v2test.4) : REAL signed teamhub (with write fence 503 + Retry-After) + crashing node-services stub (exit 43, rollbackSafe:false) to verify Window 2 write fence + rollback
+//   - step-00-baseline          (0.1.14-v2test.0) : baseline 2+1 bundles (web + backend + node-native-deps)
+//   - step-01-web               (0.1.14-v2test.1) : ONLY web changed (visible V2 badge, 0-downtime hot reload, 2/3 skipped)
+//   - step-02-backend           (0.1.14-v2test.2) : ONLY unified backend changed (3-platform signed teamhub + daemon + node-services/skills/installer, 2/3 skipped)
+//   - step-03-rollback-faulty   (0.1.14-v2test.3) : ONLY faulty signed backend (rollbackSafe:false, teamhub exit 42 -> stop-before-dump + pg_dump/pg_restore + rollback to .2 + denylist)
+//   - step-04-fence-node-faulty (0.1.14-v2test.4) : REAL signed teamhub (with write fence 503 + Retry-After) + crashing node-services stub (exit 43, rollbackSafe:false) to verify Window 2 write fence + rollback
 //
 // Every step's Schema 3 `app-manifest.json` strictly inherits unchanged
 // bundles' exact `artifactId`, `sha256`, `inputHash`, `originAppVersion`, and
@@ -48,7 +48,7 @@ const desktopDir = path.resolve(scriptsDir, "..");
 const defaultRepoRoot = path.resolve(desktopDir, "../..");
 const defaultDbSchemaEpoch = resolveDbSchemaEpoch(defaultRepoRoot);
 
-export function deriveStepVersions(baseVersion = "0.1.11-v2test.0") {
+export function deriveStepVersions(baseVersion = "0.1.14-v2test.0") {
   const match = /^(\d+\.\d+\.\d+)(?:-([A-Za-z0-9-]+)(?:\.(\d+))?)?$/.exec(
     baseVersion,
   );
@@ -412,6 +412,7 @@ function buildTestGuideMarkdown({
   macosSigned,
   windowsSigned,
   signedWith,
+  dbSchemaEpoch,
 }) {
   const isPortable = !baseUrl || baseUrl === "relative";
   return `# Linger V2 (2+1 Architecture) Real-Device Signed Upgrade Test Guide
@@ -421,6 +422,7 @@ This test kit was built by GitHub Actions (\`v2-signed-test-pack.yml\`, **non-re
 - **Architecture**: **2+1** (\`web\` noarch + unified atomic \`backend\` per-target + cached \`node-native-deps\` per-target)
 - **Baseline Installer Version**: \`${baseVersion}\`
 - **Target Platforms**: ${targets.map((t) => `\`${t}\``).join(", ")}
+- **DB Schema Epoch**: \`${dbSchemaEpoch}\` (\`step-03\` / \`step-04\` bump to \`${dbSchemaEpoch + 1}\` with \`rollbackSafe: false\`)
 - **Manifest Ed25519 Key**: \`${signedWith}\`
 - **macOS Binary Code Signing**: \`${macosSigned ? "Developer ID (rcodesign + hardened runtime)" : "unsigned / dry-run"}\`
 - **Windows Binary Code Signing**: \`${windowsSigned ? "Authenticode (osslsigncode)" : "unsigned / dry-run"}\`
@@ -433,9 +435,9 @@ This test kit was built by GitHub Actions (\`v2-signed-test-pack.yml\`, **non-re
 From the GitHub Actions Run page (**Artifacts** section at the bottom):
 
 1. Download the signed baseline installer for your machine:
-   - **macOS (Apple Silicon)**: \`v2-test-installer-macos-arm64\` → \`Linger-${baseVersion}-macos-arm64.dmg\`
-   - **Windows x64**: \`v2-test-installer-windows-x64\` → \`Linger-${baseVersion}-windows-x64-setup.exe\`
-   - **Linux x64**: \`v2-test-installer-linux-x64\` → \`Linger-${baseVersion}-linux-x64.tar.gz\`
+   - **macOS (Apple Silicon)**: \`v2-test-installer-macos-arm64-dmg\` → \`Linger-${baseVersion}-macos-arm64.dmg\` (optional tarball: \`v2-test-installer-macos-arm64-tarball\`)
+   - **Windows x64**: \`v2-test-installer-windows-x64\` → \`Linger-${baseVersion}-windows-x64-setup.exe\` (includes bundled \`localmodels\` kit)
+   - **Linux x64**: \`v2-test-installer-linux-x64\` → \`Linger-${baseVersion}-linux-x64.tar.gz\` (includes bundled \`localmodels\` kit)
 2. Download the 2+1 upgrade pack bundle (shared across all 3 platforms):
    - \`v2-test-service-upgrade-packs\` → unzip into any local folder (e.g. \`~/linger-v2-test-packs/\`).
 
@@ -507,7 +509,7 @@ LINGER_BUNDLE_CHECK_INTERVAL_MS=10000 \\
 export async function buildV2TestUpgradePacks({
   repoRoot = defaultRepoRoot,
   outDir,
-  baseVersion = "0.1.11-v2test.0",
+  baseVersion = "0.1.14-v2test.0",
   channel = "stable",
   baseUrl = "relative",
   targets = [...PLATFORM_TARGETS],
@@ -929,6 +931,7 @@ export async function buildV2TestUpgradePacks({
         macosSigned,
         windowsSigned,
         signedWith,
+        dbSchemaEpoch: defaultDbSchemaEpoch,
       }),
       "utf8",
     );
@@ -1082,7 +1085,7 @@ if (
     flag("--out") ??
       path.join(repoRoot, ".linger-runtime/v2-test-service-upgrade-packs"),
   );
-  const baseVersion = flag("--base-version") ?? "0.1.11-v2test.0";
+  const baseVersion = flag("--base-version") ?? "0.1.14-v2test.0";
   const channel = flag("--channel") ?? "stable";
   const baseUrl = flag("--base-url") || "relative";
   const targets = (flag("--targets") ?? PLATFORM_TARGETS.join(","))

@@ -56,6 +56,16 @@ describe("V2 (2+1) signed test upgrade packs & portable feed server", () => {
       compareVersions("0.1.11-v2test.0", "0.1.11-mobile.1"),
     ).toBeGreaterThan(0);
 
+    const v2test014 = deriveStepVersions("0.1.14-v2test.0");
+    expect(v2test014).toEqual({
+      "step-00-baseline": "0.1.14-v2test.0",
+      "step-01-web": "0.1.14-v2test.1",
+      "step-02-backend": "0.1.14-v2test.2",
+      "step-03-rollback-faulty": "0.1.14-v2test.3",
+      "step-04-fence-node-faulty": "0.1.14-v2test.4",
+    });
+    expect(compareVersions("0.1.14-v2test.0", "0.1.13")).toBeGreaterThan(0);
+
     const ordered = Object.values(v2test);
     for (let i = 1; i < ordered.length; i += 1) {
       expect(compareVersions(ordered[i]!, ordered[i - 1]!)).toBeGreaterThan(0);
