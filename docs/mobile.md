@@ -234,7 +234,10 @@ computer that sends no `relays`. docs/adr/0005 records why.
 
 ### Choosing a route
 
-The LAN listener serves the same `GET /v1/connect/<host_id>` path. Before
+The LAN listener serves the same `GET /v1/connect/<host_id>` path. Its
+advertised `lan` origins include both RFC 1918 private IPv4 addresses and
+RFC 6598 (`100.64.0.0/10`) overlay addresses such as Tailscale, so devices on
+the same tailnet connect directly without traversing a Relay. Before
 the upgrade it allows each client address 30 connections a minute and holds
 at most 64 at once. A phone uses one client for both routes. For an already paired phone each round dials every stored LAN
 origin at once and the Relay nodes 300 ms later, and keeps the first session

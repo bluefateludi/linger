@@ -144,34 +144,65 @@ func (g *Gateway) ServeLAN(ctx context.Context, listener net.Listener) {
 	}
 }
 
-// lanURLs lists ws:// origins on every private IPv4 address of this machine.
+// lanURLs lists ws:// origins on every direct IPv4 address of this machine:
+// RFC 1918 LAN addresses first, then RFC 6598 shared/overlay addresses
+// (100.64.0.0/10, such as Tailscale).
 func lanURLs(port int) []string {
 	interfaces, err := net.Interfaces()
 	if err != nil {
 		return []string{}
 	}
-	urls := []string{}
+	var addrs []net.Addr
 	for _, iface := range interfaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
 		}
-		addresses, err := iface.Addrs()
+		ifaceAddrs, err := iface.Addrs()
 		if err != nil {
 			continue
 		}
-		for _, address := range addresses {
-			ipNet, ok := address.(*net.IPNet)
-			if !ok {
-				continue
-			}
-			ip := ipNet.IP.To4()
-			if ip == nil || !ip.IsPrivate() {
-				continue
-			}
-			urls = append(urls, "ws://"+net.JoinHostPort(ip.String(), strconv.Itoa(port)))
+		addrs = append(addrs, ifaceAddrs...)
+	}
+	return directURLsFromAddrs(addrs, port)
+}
+
+func isCGNATIPv4(ip net.IP) bool {
+	ip4 := ip.To4()
+	return ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127
+}
+
+func directURLsFromAddrs(addrs []net.Addr, port int) []string {
+	lan := []string{}
+	overlay := []string{}
+	seen := map[string]struct{}{}
+	portStr := strconv.Itoa(port)
+	for _, address := range addrs {
+		ipNet, ok := address.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip := ipNet.IP.To4()
+		if ip == nil {
+			continue
+		}
+		private := ip.IsPrivate()
+		cgnat := !private && isCGNATIPv4(ip)
+		if !private && !cgnat {
+			continue
+		}
+		host := ip.String()
+		if _, dup := seen[host]; dup {
+			continue
+		}
+		seen[host] = struct{}{}
+		origin := "ws://" + net.JoinHostPort(host, portStr)
+		if private {
+			lan = append(lan, origin)
+		} else {
+			overlay = append(overlay, origin)
 		}
 	}
-	return urls
+	return append(lan, overlay...)
 }
 
 type relayMessage struct {
