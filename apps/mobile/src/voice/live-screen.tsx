@@ -15,7 +15,7 @@ import {
   useDirectAgent,
   useTeamHub,
 } from "../state/queries";
-import { colors, night, radius, space, type } from "../theme";
+import { colors, night, radius, space, touchTarget, type } from "../theme";
 import { thud, tick } from "../ui/haptics";
 import { PressScale } from "../ui/press-scale";
 import { ConfirmDialog } from "../ui/confirm-dialog";
@@ -139,23 +139,33 @@ export function LiveScreen(props: {
         <PressScale
           accessibilityRole="button"
           accessibilityLabel={t(m.minimize)}
-          hitSlop={8}
-          onPress={leave}
-          scale={0.9}
+          hitSlop={10}
+          onPress={() => {
+            tick();
+            leave();
+          }}
+          scale={0.92}
           style={styles.minimize}
         >
-          <Icon name="chevronDown" size={24} color={night.ink} />
+          <Icon name="chevronDown" size={20} color={night.ink} />
         </PressScale>
-        <Text style={styles.headerTitle} accessibilityRole="header">
-          {agentName ?? t(m.live)}
-        </Text>
-        <Text style={styles.headerStatus} accessibilityLiveRegion="polite">
-          {error
-            ? t(m.stopped)
-            : muted && status === "listening"
-              ? t(m.muted)
-              : t(statusText[status])}
-        </Text>
+        <View style={styles.headerCenter}>
+          <Text
+            style={styles.headerTitle}
+            accessibilityRole="header"
+            numberOfLines={1}
+          >
+            {agentName ?? t(m.live)}
+          </Text>
+          <Text style={styles.headerStatus} accessibilityLiveRegion="polite">
+            {error
+              ? t(m.stopped)
+              : muted && status === "listening"
+                ? t(m.muted)
+                : t(statusText[status])}
+          </Text>
+        </View>
+        <View style={styles.headerSide} />
       </View>
       <View style={styles.stage}>
         <LiveFace
@@ -246,13 +256,27 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.xl,
     paddingBottom: space.lg,
   },
-  header: { alignItems: "center", paddingTop: space.lg, gap: space.xs },
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingTop: space.lg,
+    gap: space.sm,
+  },
+  headerCenter: {
+    flex: 1,
+    alignItems: "center",
+    gap: space.xs,
+  },
+  headerSide: {
+    width: touchTarget,
+  },
   minimize: {
-    position: "absolute",
-    left: 0,
-    top: space.lg,
-    width: 40,
-    height: 40,
+    width: touchTarget,
+    height: touchTarget,
+    borderRadius: radius.pill,
+    backgroundColor: night.fill,
+    borderWidth: 1,
+    borderColor: night.ring,
     alignItems: "center",
     justifyContent: "center",
   },

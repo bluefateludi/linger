@@ -9,7 +9,9 @@ import (
 
 var (
 	// ErrLiveUnavailable reports that the Room has no Agent that can join Live.
-	ErrLiveUnavailable         = errors.New("Live requires an eligible Room Agent")
+	ErrLiveUnavailable = errors.New("Live requires an eligible Room Agent")
+	// ErrLiveSessionActive reports that another Live session is already active in the Room.
+	ErrLiveSessionActive       = errors.New("Live is already active in this Room")
 	ErrProviderUnavailable     = errors.New("voice media provider is unavailable")
 	ErrSessionClosed           = errors.New("voice session is closed")
 	ErrCaptureConflict         = errors.New("voice capture state conflicts with the requested operation")

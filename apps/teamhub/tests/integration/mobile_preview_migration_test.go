@@ -19,7 +19,7 @@ import (
 // Databases that recorded the mobile migrations under other versions upgrade
 // cleanly: the mobile preview desktop build put them at 00894 to 00896, and
 // earlier builds of the mobile branch at 00895 to 00899, 00897 to 00901,
-// 00898 to 00902 or 00899 to 00903.
+// 00898 to 00902, 00899 to 00903 or 00901 to 00905.
 // Goose then skips the main-line migrations that took those numbers, so the
 // repair must do what they do, and the renumbered mobile migrations must run
 // again harmlessly.
@@ -32,11 +32,12 @@ func TestMobileMigrationsUpgradeEarlierVersionHistories(t *testing.T) {
 		// under the versions it recorded them.
 		recorded map[int64]int64
 	}{
-		{"preview build", 893, map[int64]int64{894: 901, 895: 902, 896: 903}},
-		{"earlier branch", 894, map[int64]int64{895: 901, 896: 902, 897: 903, 898: 905, 899: 904}},
-		{"branch before templates were dropped", 896, map[int64]int64{897: 901, 898: 902, 899: 903, 900: 905, 901: 904}},
-		{"branch before voice settings", 897, map[int64]int64{898: 901, 899: 902, 900: 903, 901: 904, 902: 905}},
-		{"branch before app grants", 898, map[int64]int64{899: 901, 900: 902, 901: 903, 902: 904, 903: 905}},
+		{"preview build", 893, map[int64]int64{894: 903, 895: 904, 896: 905}},
+		{"earlier branch", 894, map[int64]int64{895: 903, 896: 904, 897: 905, 898: 907, 899: 906}},
+		{"branch before templates were dropped", 896, map[int64]int64{897: 903, 898: 904, 899: 905, 900: 907, 901: 906}},
+		{"branch before voice settings", 897, map[int64]int64{898: 903, 899: 904, 900: 905, 901: 906, 902: 907}},
+		{"branch before app grants", 898, map[int64]int64{899: 903, 900: 904, 901: 905, 902: 906, 903: 907}},
+		{"branch before run status visibility", 900, map[int64]int64{901: 903, 902: 904, 903: 905, 904: 906, 905: 907}},
 	} {
 		t.Run(history.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -54,7 +55,7 @@ func TestMobileMigrationsUpgradeEarlierVersionHistories(t *testing.T) {
 				source := history.recorded[version]
 				up := upSection(t, directory, source)
 				if source == mobileRepairVersion {
-					up = repairAsRecorded(up, version)
+					up = repairAsRecorded(up, history.base)
 				}
 				if _, err := db.ExecContext(ctx, up); err != nil {
 					t.Fatalf("apply %d as %d: %v", source, version, err)
@@ -80,6 +81,8 @@ func TestMobileMigrationsUpgradeEarlierVersionHistories(t *testing.T) {
 				`SELECT count(*) FROM voice_sessions WHERE speech_config IS NOT NULL`,
 				`SELECT count(*) FROM external_connection_agent_grants WHERE write_policy = 'auto'`,
 				`SELECT count(*) FROM local_computer_app_grants`,
+				`SELECT count(*) FROM agent_local_runs WHERE visibility_kind = 'starting' AND queue_ahead >= 0`,
+				`SELECT agent_local_run_visibility_rank('foreground')`,
 			} {
 				var count int
 				if err := db.QueryRowContext(ctx, check).Scan(&count); err != nil {
@@ -97,17 +100,17 @@ func TestMobileMigrationsUpgradeEarlierVersionHistories(t *testing.T) {
 
 // mobileRepairVersion is the migration that redoes the main-line migrations a
 // database with an earlier mobile version history skipped.
-const mobileRepairVersion = 905
+const mobileRepairVersion = 907
 
 var repairSection = regexp.MustCompile(`(?m)^-- (\d{5})_[a-z_]+\.$`)
 
-// repairAsRecorded is the repair as a build that recorded it under version
-// ran it: without the sections for main-line migrations above that version,
-// which did not exist yet and which goose still runs afterwards.
-func repairAsRecorded(up string, version int64) string {
+// repairAsRecorded is the repair as a build whose last main-line migration
+// was base ran it: without the sections for main-line migrations above base,
+// which did not exist yet.
+func repairAsRecorded(up string, base int64) string {
 	for _, match := range repairSection.FindAllStringSubmatchIndex(up, -1) {
 		section, err := strconv.ParseInt(up[match[2]:match[3]], 10, 64)
-		if err == nil && section > version {
+		if err == nil && section > base {
 			return up[:match[0]]
 		}
 	}

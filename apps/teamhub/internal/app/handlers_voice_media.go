@@ -302,6 +302,8 @@ func (a *App) writeVoiceMediaError(c *gin.Context, operation string, err error) 
 		a.writeError(c, http.StatusConflict, "VOICE_SESSION_CLOSED", "VoiceSession is closed")
 	case errors.Is(err, voicemedia.ErrLiveUnavailable):
 		a.writeError(c, http.StatusConflict, "LIVE_UNAVAILABLE", "Live requires an active Room Agent")
+	case errors.Is(err, voicemedia.ErrLiveSessionActive):
+		a.writeError(c, http.StatusConflict, "LIVE_SESSION_ACTIVE", "Live is already active in this Room")
 	case errors.Is(err, voicemedia.ErrCaptureConflict):
 		a.writeError(c, http.StatusConflict, "VOICE_CAPTURE_CONFLICT", "Voice Capture state conflicts with the request")
 	case errors.Is(err, voicemedia.ErrTranscriptIntegrityLost):

@@ -85,6 +85,10 @@ func NormalizeURL(raw string) (string, error) {
 	return parsed.Scheme + "://" + strings.ToLower(parsed.Host), nil
 }
 
+// sharedAddressSpace is RFC 6598's 100.64.0.0/10, which carrier NAT and
+// Tailscale use for private networks that net.IP.IsPrivate does not cover.
+var sharedAddressSpace = &net.IPNet{IP: net.IPv4(100, 64, 0, 0).To4(), Mask: net.CIDRMask(10, 32)}
+
 // CheckPublic refuses a node URL whose host is, or resolves to, a loopback,
 // private, link-local or unspecified address. Only the computer itself may
 // add such a node; a phone may not point the computer into its network.
@@ -106,8 +110,8 @@ func CheckPublic(ctx context.Context, rawURL string) error {
 		}
 	}
 	for _, ip := range addresses {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() ||
-			ip.IsMulticast() || ip.IsLinkLocalMulticast() {
+		if ip.IsLoopback() || ip.IsPrivate() || sharedAddressSpace.Contains(ip) || ip.IsLinkLocalUnicast() ||
+			ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalMulticast() {
 			return ErrPrivate
 		}
 	}

@@ -4,6 +4,7 @@ import { useLocalSearchParams } from "expo-router";
 
 import { AgentStage, GroupStage } from "../../../chat/agent-stage";
 import { ChatRoom } from "../../../chat/chat-room";
+import { StageSkeleton } from "../../../chat/chat-skeleton";
 import { useTranslation } from "../../../i18n/use-translation";
 import { roomsMessages as m } from "../../../screens/rooms.messages";
 import { useDirectAgent, useRoom } from "../../../state/queries";
@@ -15,12 +16,15 @@ export default function RoomScreen() {
   const agent = useDirectAgent(roomId);
   const title =
     room.data?.name || room.data?.direct_peer?.display_name || t(m.room);
+  const loadingHeader = room.isPending && !room.data;
   return (
     <ChatRoom
       key={roomId}
       roomId={roomId}
       header={
-        agent ? (
+        loadingHeader ? (
+          <StageSkeleton />
+        ) : agent ? (
           <AgentStage
             roomId={roomId}
             agent={agent}

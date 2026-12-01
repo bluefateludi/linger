@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
 import type {
@@ -8,14 +9,25 @@ import type {
   TeamHubTenantAgent,
 } from "@/features/teamhub/teamhub-types";
 
+import { useT } from "@/i18n/use-translation";
 import { readRoomComposerDraft } from "../room-drafts";
-import { roomDocumentsQueryKey } from "../room-queries";
+import { anotherMeQueryOptions, roomDocumentsQueryKey } from "../room-queries";
 import { useDocumentCardMetadata } from "../files/use-document-card-metadata";
+import {
+  hasAgentStreamingStatusDockEntries,
+  type MessageTimelineBottomClearance,
+} from "./message-timeline";
 import type { MessageSkillOption } from "./message-composer-references";
 import type { VoiceModePresentation } from "./voice-mode/voice-mode-controls";
-import type { VoiceLiveDraft } from "./voice-mode/voice-live-draft";
+import {
+  resolveRoomLiveReplies,
+  type VoiceLiveDraft,
+  type VoiceLiveReply,
+} from "./voice-mode/voice-live-draft";
 import { voiceModeStatusLabel } from "./voice-mode/voice-mode-presentation";
+import { useOptionalVoiceModeSession } from "./voice-mode/voice-mode-session";
 import { createDirectRoomMessagePresenter } from "./direct-room-message";
+import { useRoomBackgroundTasks } from "./use-room-background-tasks";
 import { useRoomMentionOptions } from "./use-room-mention-options";
 import {
   orderRoomMessages,
@@ -25,6 +37,8 @@ import { useRoomMessageInteractions } from "./use-room-message-interactions";
 import { useAnotherMeOnboarding } from "./use-another-me-onboarding";
 import { useRoomTimelineScroll } from "./use-room-timeline-scroll";
 import type { RoomChatData } from "./use-room-chat-data";
+
+const EMPTY_LIVE_REPLY_IDS: ReadonlySet<string> = new Set();
 
 /**
  * Owns the Room conversation: presented messages, composer options, message
@@ -73,6 +87,7 @@ export function useRoomChatConversationState({
   const { agentAvailability, agentDirectory, mentionOptions } =
     useRoomMentionOptions({
       client,
+      currentActorId,
       members,
       tenantId,
     });
@@ -115,15 +130,120 @@ export function useRoomChatConversationState({
     roomId,
     tenantId,
   });
+  const t = useT();
   const { agentStreaming, delivery } = conversation;
   // Paced setup is local to this Direct Room's one Agent; the Dock shows it
   // only while that Agent has no Run status.
   const dock = onboarding.typingAgent
     ? { ...conversation.dock, typingAgent: onboarding.typingAgent }
     : conversation.dock;
+  const dockVisible = hasAgentStreamingStatusDockEntries({
+    ...dock,
+    t,
+  });
+  const backgroundTasks = useRoomBackgroundTasks({
+    client,
+    enabled: room.participation !== "left",
+    roomId,
+    tenantId,
+  });
+  const timelineBottomClearance: MessageTimelineBottomClearance =
+    dockVisible && backgroundTasks.length > 0
+      ? "dock_with_pill"
+      : backgroundTasks.length > 0
+        ? "pill"
+        : "default";
   const currentActor = identity.actors.find(
     (actor) => actor.tenant_id === tenantId && actor.id === currentActorId,
   );
+  const voiceSession = useOptionalVoiceModeSession()?.session;
+  const roomLiveSession =
+    voiceSession?.entered &&
+    !voiceSession.closing &&
+    voiceSession.live &&
+    voiceSession.target.roomId === roomId
+      ? voiceSession
+      : undefined;
+  const groupAnotherMeQuery = useQuery({
+    ...anotherMeQueryOptions(client, tenantId),
+    enabled: Boolean(roomLiveSession && room.kind !== "direct"),
+  });
+  const groupLiveReplyActor = groupAnotherMeQuery.data?.agent_actor_id
+    ? members.items.find(
+        (member) =>
+          member.actor.kind === "agent" &&
+          member.actor.id === groupAnotherMeQuery.data.agent_actor_id,
+      )?.actor
+    : undefined;
+  const liveReplyActor =
+    roomLiveSession?.target.recipient ??
+    (room.direct_peer?.kind === "agent"
+      ? room.direct_peer
+      : groupLiveReplyActor);
+  const liveSessionKey = roomLiveSession
+    ? `${roomId}:${roomLiveSession.startedAt}`
+    : "";
+  const [liveReplyBaseline, setLiveReplyBaseline] = useState<{
+    excludedByLineId: Map<string, ReadonlySet<string>>;
+    sessionKey: string;
+  }>(() => ({ excludedByLineId: new Map(), sessionKey: "" }));
+  let excludedMessageIdsByLineId =
+    liveReplyBaseline.sessionKey === liveSessionKey
+      ? liveReplyBaseline.excludedByLineId
+      : undefined;
+  if (roomLiveSession?.live) {
+    const base =
+      liveReplyBaseline.sessionKey === liveSessionKey
+        ? liveReplyBaseline.excludedByLineId
+        : new Map<string, ReadonlySet<string>>();
+    const pendingWithoutBaseline = roomLiveSession.live.transcript.filter(
+      (line) => line.speaker === "live" && line.pending && !base.has(line.id),
+    );
+    if (
+      liveReplyBaseline.sessionKey !== liveSessionKey ||
+      pendingWithoutBaseline.length > 0
+    ) {
+      const nextMap = new Map(base);
+      if (pendingWithoutBaseline.length > 0) {
+        const existingMessageIds = new Set(
+          presentedMessages.map((message) => message.id),
+        );
+        for (const line of pendingWithoutBaseline) {
+          nextMap.set(line.id, existingMessageIds);
+        }
+      }
+      excludedMessageIdsByLineId = nextMap;
+      setLiveReplyBaseline({
+        excludedByLineId: nextMap,
+        sessionKey: liveSessionKey,
+      });
+    }
+  } else if (liveReplyBaseline.sessionKey !== "") {
+    setLiveReplyBaseline({ excludedByLineId: new Map(), sessionKey: "" });
+  }
+  const {
+    replies: voiceLiveReplies,
+    settledMessageIds: settledLiveReplyMessageIds,
+  } = useMemo<{
+    replies: readonly VoiceLiveReply[];
+    settledMessageIds: ReadonlySet<string>;
+  }>(() => {
+    if (!roomLiveSession?.live) {
+      return { replies: [], settledMessageIds: EMPTY_LIVE_REPLY_IDS };
+    }
+    return resolveRoomLiveReplies({
+      actor: liveReplyActor,
+      excludedMessageIdsByLineId,
+      messages: presentedMessages,
+      startedAt: roomLiveSession.startedAt,
+      transcript: roomLiveSession.live.transcript,
+    });
+  }, [
+    excludedMessageIdsByLineId,
+    liveReplyActor,
+    presentedMessages,
+    roomLiveSession,
+  ]);
   const [voiceLiveDraft, setVoiceLiveDraft] = useState<VoiceLiveDraft | null>(
     null,
   );
@@ -143,6 +263,9 @@ export function useRoomChatConversationState({
       text: presentation.text,
     });
   }
+  const liveRepliesVersion = voiceLiveReplies
+    .map((reply) => `${reply.id}:${reply.pending ? 1 : 0}:${reply.text}`)
+    .join("|");
   const timeline = useRoomTimelineScroll({
     scope: draftScope,
     firstMessageId,
@@ -150,18 +273,24 @@ export function useRoomChatConversationState({
     linkedMessageReady:
       linkedInTimeline || linkedMessage.data?.id === linkedMessageId,
     messageCount: orderedMessages.length,
-    pendingMessageCount: delivery.outgoing.length + (voiceLiveDraft ? 1 : 0),
-    progressVersion: `${agentStreaming.progressVersion}:${voiceLiveDraft?.statusLabel ?? ""}:${voiceLiveDraft?.text ?? ""}`,
+    pendingMessageCount:
+      delivery.outgoing.length +
+      (voiceLiveDraft ? 1 : 0) +
+      voiceLiveReplies.length,
+    progressVersion: `${agentStreaming.progressVersion}:${voiceLiveDraft?.statusLabel ?? ""}:${voiceLiveDraft?.text ?? ""}:${liveRepliesVersion}:${timelineBottomClearance}`,
+    smoothAutoFollow: Boolean(roomLiveSession),
   });
   return {
     agentAvailability,
     agentDirectory,
     agentStreaming,
+    backgroundTasks,
     conversation,
     currentActor,
     currentActorId,
     delivery,
     dock,
+    dockVisible,
     documentMetadata,
     documentOptions,
     documentTitles,
@@ -174,10 +303,13 @@ export function useRoomChatConversationState({
     onboarding,
     orderedMessages,
     presentedMessages,
+    settledLiveReplyMessageIds,
     skillOptions,
     timeline,
+    timelineBottomClearance,
     updateVoiceLiveDraft,
     voiceLiveDraft,
+    voiceLiveReplies,
   };
 }
 

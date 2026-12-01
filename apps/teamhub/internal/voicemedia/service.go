@@ -122,6 +122,9 @@ func (s *Service) CreateVoiceSession(ctx context.Context, input CreateVoiceSessi
 	if input.Purpose == PurposeChatLive && errors.As(err, &liveError) && liveError.Code == "23514" && liveError.ConstraintName == "voice_live_agent_required" {
 		return VoiceSession{}, ErrLiveUnavailable
 	}
+	if isLiveSessionActiveConflict(err) {
+		return VoiceSession{}, ErrLiveSessionActive
+	}
 	if isActiveVoiceSessionConflict(err) {
 		return VoiceSession{}, ErrCaptureConflict
 	}
@@ -645,10 +648,16 @@ func absoluteVoiceMediaEnd(firstArchivedMS, epochDurationMS int64) int64 {
 	return firstArchivedMS + epochDurationMS
 }
 
+func isLiveSessionActiveConflict(err error) bool {
+	var postgresError *pgconn.PgError
+	return errors.As(err, &postgresError) && postgresError.Code == "23505" &&
+		postgresError.ConstraintName == "voice_sessions_live_foreground_idx"
+}
+
 func isActiveVoiceSessionConflict(err error) bool {
 	var postgresError *pgconn.PgError
 	return errors.As(err, &postgresError) && postgresError.Code == "23505" &&
-		(postgresError.ConstraintName == "voice_sessions_active_auth_session_idx" || postgresError.ConstraintName == "voice_sessions_live_foreground_idx")
+		postgresError.ConstraintName == "voice_sessions_active_auth_session_idx"
 }
 
 func (s *Service) Materialize(ctx context.Context, input MaterializeRequest) (MaterializedAudio, error) {

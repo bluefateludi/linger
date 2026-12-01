@@ -164,6 +164,7 @@ const bridgeMessages: Record<string, Message<string>> = {
 
 const httpMessages: Record<string, Message<string>> = {
   LIVE_UNAVAILABLE: m.liveUnavailable,
+  LIVE_SESSION_ACTIVE: m.liveActive,
   VOICE_CAPTURE_CONFLICT: m.captureConflict,
   VOICE_MEDIA_UNAVAILABLE: m.mediaUnavailable,
   NOT_AVAILABLE_ON_MOBILE: m.notAvailableOnMobile,

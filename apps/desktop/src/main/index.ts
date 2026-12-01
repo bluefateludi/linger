@@ -1,4 +1,4 @@
-import { existsSync, renameSync } from "node:fs";
+import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,7 @@ import {
   app,
   desktopCapturer,
   dialog,
+  net,
   powerMonitor,
   powerSaveBlocker,
   session,
@@ -15,8 +16,7 @@ import {
   systemPreferences,
 } from "electron";
 
-import { lingerHome } from "@linger/local-installation/home";
-
+import { matchLanguage, translator } from "../i18n/language.js";
 import { quitRequested } from "./app-window.js";
 import { CredentialStore } from "./computer-credential.js";
 import {
@@ -24,7 +24,7 @@ import {
   protectWithDaemon,
   spawnDaemon,
 } from "./computer-daemon.js";
-import { ConfigStore } from "./config.js";
+import { openConfig, type UnreadableConfig } from "./config.js";
 import { DesktopIpcModule } from "./desktop-ipc.js";
 import { readDevLocalmodelsOverride } from "./dev-localmodels.js";
 import { dialogMessages } from "./dialogs.messages.js";
@@ -46,11 +46,6 @@ import {
   type SourceArchive,
   type SourceDependencies,
 } from "./local-server.js";
-import { defaultBridgeStateDirectory } from "./legacy-bridge.js";
-import {
-  migrateLegacyComputer,
-  retireLegacyBridge,
-} from "./legacy-migration.js";
 import { fileLogger, type Logger } from "./log.js";
 import { MacPermissions } from "./mac-permissions.js";
 import { EventBus, ModuleHost, type Module } from "./modules.js";
@@ -62,9 +57,10 @@ import { loginShellEnvironment, withLoginShell } from "./shell-env.js";
 import { markStartMenuShortcut } from "./start-menu-shortcut.js";
 import { StatusModule } from "./status.js";
 import { SystemPermissions } from "./system-permissions.js";
+import { createProxiedFetch } from "./system-proxy.js";
 import { TrayModule } from "./tray.js";
 import { updateNotice } from "./tray-menu.js";
-import { UpdaterModule, updateInstallFor } from "./updater.js";
+import { UpdaterModule } from "./updater.js";
 import { WindowManagerModule, registerAppScheme } from "./window-manager.js";
 import { WorkspaceGrantsModule } from "./workspace-grants.js";
 import { leaveInstallDir } from "./working-directory.js";
@@ -75,32 +71,18 @@ declare const __SOURCE_DEPENDENCIES__: SourceDependencies | null;
 const VERSION = __DESKTOP_VERSION__;
 const here = path.dirname(fileURLToPath(import.meta.url));
 
-let userDataMove: UserDataMove | undefined;
-// Development overrides; installed builds use the platform defaults.
+// Development overrides; installed builds use the standalone Linger Mobile
+// data folder so they run side-by-side with main Linger without sharing
+// credentials, single-instance locks, or legacy Simplex state.
 if (process.env.LINGER_DESKTOP_USER_DATA)
   app.setPath("userData", path.resolve(process.env.LINGER_DESKTOP_USER_DATA));
-// The installed app's data folder holds the Computer's credential, identity
-// and enrollment. Installs from before the rename move theirs here once.
 else if (app.isPackaged) {
-  const userData = path.join(app.getPath("appData"), "Linger");
-  try {
-    userDataMove = moveLegacyUserData(
-      path.join(app.getPath("appData"), "Simplex"),
-      userData,
-    );
-  } catch (error) {
-    dialog.showErrorBox(
-      "Linger could not start",
-      `Could not move the app data folder to ${userData}: ${error instanceof Error ? error.message : String(error)}`,
-    );
-    app.exit(1);
-  }
-  app.setPath("userData", userData);
+  app.setPath("userData", path.join(app.getPath("appData"), "Linger Mobile"));
 }
 
 // Windows shows notifications only for an app id that a Start menu shortcut
 // carries. The installer makes the shortcut; the app writes the id into it.
-const APP_USER_MODEL_ID = "com.simplexai.linger.desktop.preview";
+const APP_USER_MODEL_ID = "com.simplexai.linger.desktop.mobile";
 if (process.platform === "win32") app.setAppUserModelId(APP_USER_MODEL_ID);
 
 // `--quit` (the uninstaller) asks a running Linger to quit, and starts
@@ -129,22 +111,12 @@ async function main(): Promise<void> {
       directory: userData,
       error: String(chdirError),
     });
-  if (userDataMove?.outcome === "kept")
-    log.warn("desktop.legacy_user_data_kept", {
-      legacy: userDataMove.legacy,
-      user_data: userDataMove.userData,
-    });
-  else if (userDataMove)
-    log.info("desktop.legacy_user_data_moved", {
-      legacy: userDataMove.legacy,
-      user_data: userDataMove.userData,
-      ...(userDataMove.setAside ? { set_aside: userDataMove.setAside } : {}),
-    });
   if (process.platform === "win32" && app.isPackaged)
     markStartMenuShortcut({
       appData: app.getPath("appData"),
       execPath: process.execPath,
       appUserModelId: APP_USER_MODEL_ID,
+      shortcutName: "Linger Mobile.lnk",
       env: process.env,
       readShortcutLink: (shortcut) => shell.readShortcutLink(shortcut),
       writeShortcutLink: (shortcut, operation, options) =>
@@ -156,30 +128,29 @@ async function main(): Promise<void> {
     });
   const background = process.argv.includes("--background");
   const envServer = parseServerUrl(process.env.LINGER_SERVER_URL ?? "");
-  const config = new ConfigStore(
+  // A config.json that exists but cannot be read stops the start here,
+  // before any module could take this computer for a new one.
+  const config = await openConfig(
     path.join(userData, "config.json"),
     envServer ? { serverUrl: envServer } : {},
+    log,
+    askAboutUnreadableConfig,
   );
+  if (!config) {
+    app.exit(0);
+    return;
+  }
   const defaultDisplayName = os.hostname();
   const daemonDirectory = path.join(userData, "computer");
   const credentials = new CredentialStore(
     path.join(daemonDirectory, "credential.json"),
   );
-  // Earlier versions ran agents through the bridge and runtime-host.
-  await retireLegacyBridge(defaultBridgeStateDirectory(), VERSION, log);
-  migrateLegacyComputer(
-    {
-      bridgeStateDirectory: defaultBridgeStateDirectory(),
-      runtimeDirectory: path.join(userData, "runtime"),
-      daemonStateDirectory: path.join(daemonDirectory, "state"),
-    },
-    config,
-    credentials,
-    log,
-  );
 
-  // The default LINGER_HOME of the installer.
-  const home = lingerHome();
+  // Standalone Linger Mobile keeps its own local installation and PostgreSQL
+  // database beside main Linger's ~/.simplexai.
+  const home = process.env.LINGER_HOME
+    ? path.resolve(process.env.LINGER_HOME)
+    : path.join(os.homedir(), ".simplexai-mobile");
   let devLocalmodels: ReturnType<typeof readDevLocalmodelsOverride>;
   try {
     devLocalmodels = readDevLocalmodelsOverride(process.env, home);
@@ -210,6 +181,17 @@ async function main(): Promise<void> {
       : undefined;
   };
   const loginShell = resolveLoginShell(log);
+  const outboundFetch = createProxiedFetch({
+    env: process.env,
+    loginShellEnv: loginShell,
+    defaultFetch: (input, init) => net.fetch(input, init),
+    createProxySession: () =>
+      session.fromPartition("linger-outbound-proxy", { cache: false }),
+    onResolved: ({ source, ms }) =>
+      log.info("desktop.outbound_proxy", { source, ms }),
+    onError: (error) =>
+      log.warn("desktop.outbound_proxy_failed", { error: String(error) }),
+  });
   const daemonPath = daemonExecutable();
   const nodeBinaryName = process.platform === "win32" ? "node.exe" : "node";
   const localServer = new LocalServerModule({
@@ -246,6 +228,7 @@ async function main(): Promise<void> {
       process.platform === "linux" ? openWithXdg(url) : shell.openExternal(url),
     // The system proxy (fixed or PAC) the voice services reach Soniox with.
     resolveProxy: (url) => session.defaultSession.resolveProxy(url),
+    loginShellEnv: loginShell,
   });
   // Until this computer is connected, the setup window comes first.
   const needsSetup = !config.get().computerId;
@@ -323,11 +306,11 @@ async function main(): Promise<void> {
     version: VERSION,
     platform: process.platform,
     arch: process.arch,
-    install: app.isPackaged
-      ? updateInstallFor(process.platform, process.execPath, existsSync)
-      : undefined,
+    // Standalone Linger Mobile builds never auto-update onto main's release feed.
+    install: undefined,
     downloadDirectory: path.join(userData, "updates"),
     logDirectory: path.join(userData, "logs"),
+    fetch: outboundFetch,
     prepareUpdate: (stagedPath, signal) =>
       localServer.prepareUpdateTool(stagedPath, signal),
     announce: (state) => {
@@ -520,6 +503,35 @@ async function main(): Promise<void> {
   }
 }
 
+// Asks what to do about a config.json that exists but cannot be read: true
+// to read it again (Try Again), false to quit. Show File points at it. The
+// settings are what is unreadable, so the dialog speaks the system's
+// language.
+async function askAboutUnreadableConfig({
+  file,
+  reason,
+}: UnreadableConfig): Promise<boolean> {
+  const t = translator(matchLanguage(app.getPreferredSystemLanguages()));
+  for (;;) {
+    const { response } = await dialog.showMessageBox({
+      type: "error",
+      title: "Linger",
+      message: t(dialogMessages.configUnreadable),
+      detail: t(dialogMessages.configUnreadableDetail, { file, reason }),
+      buttons: [
+        t(dialogMessages.tryAgain),
+        t(dialogMessages.showFile),
+        t(dialogMessages.quit),
+      ],
+      defaultId: 0,
+      cancelId: 2,
+      noLink: true,
+    });
+    if (response !== 1) return response === 0;
+    shell.showItemInFolder(file);
+  }
+}
+
 // LINGER_COMPUTER_DAEMON overrides the daemon for development. Packaged
 // builds ship it under resources/computer; development builds it into
 // dist/computer/<platform>-<arch>.
@@ -610,37 +622,4 @@ async function daemonEnv(
     if (value) env[name] = value;
   }
   return env;
-}
-
-interface UserDataMove {
-  readonly outcome: "moved" | "kept";
-  readonly legacy: string;
-  readonly userData: string;
-  /** Where a Linger folder without a Computer credential was set aside. */
-  readonly setAside?: string;
-}
-
-// The data folder of the app as it was named before the rename moves once to
-// its Linger name. A Linger folder that already holds a Computer credential
-// wins and the old one stays; one without a credential is set aside, so the
-// Computer keeps its identity instead of enrolling again under a new id.
-function moveLegacyUserData(
-  legacy: string,
-  userData: string,
-): UserDataMove | undefined {
-  if (!existsSync(legacy)) return undefined;
-  if (existsSync(path.join(userData, "computer", "credential.json")))
-    return { outcome: "kept", legacy, userData };
-  let setAside: string | undefined;
-  if (existsSync(userData)) {
-    setAside = `${userData}.before-move-${Date.now()}`;
-    renameSync(userData, setAside);
-  }
-  renameSync(legacy, userData);
-  return {
-    outcome: "moved",
-    legacy,
-    userData,
-    ...(setAside ? { setAside } : {}),
-  };
 }

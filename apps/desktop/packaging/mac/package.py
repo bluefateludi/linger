@@ -63,7 +63,9 @@ sys.path.insert(0, os.path.dirname(HERE))
 from archive import sha256, tar_gz  # noqa: E402
 import computer_tools  # noqa: E402
 from native_bundle import check_runtime, check_teamhub, refresh  # noqa: E402
-BUNDLE_ID = "com.simplexai.linger.desktop.preview"
+APP_NAME = "Linger Mobile"
+APP_BUNDLE = f"{APP_NAME}.app"
+BUNDLE_ID = "com.simplexai.linger.desktop.mobile"
 # Prompt text for the privacy permissions tasks and voice need. Without
 # NSAppleEventsUsageDescription macOS refuses Apple Events without asking.
 # The microphone text replaces Electron's generic one; the prompt itself also
@@ -82,7 +84,8 @@ MINIMUM_MACOS = "14.0"
 # Targets build.mjs bundles the Native services for; Intel Macs install them
 # from the network.
 NATIVE_TARGETS = {"darwin-arm64"}
-NATIVE = os.path.join("Contents", "Resources", "app", "dist", "installer", "native")
+INSTALLER = os.path.join("Contents", "Resources", "app", "dist", "installer")
+NATIVE = os.path.join(INSTALLER, "native")
 RESOURCES = os.path.join("Contents", "Resources")
 TOOLS_NODE = "Contents/Resources/runtime/bin/node"
 CUA = "Contents/Resources/cli/computer-tools/cua"
@@ -91,7 +94,7 @@ CUA = "Contents/Resources/cli/computer-tools/cua"
 CUA_APP = f"{CUA}/CuaDriver.app"
 CUA_VENDOR_SIGNED = ["cua/cua-driver"]
 WINDOW_SHARE_APP = "LingerWindowShare.app"
-WINDOW_SHARE_BUNDLE_ID = "com.heylinger.window-share"
+WINDOW_SHARE_BUNDLE_ID = "com.heylinger.window-share.mobile"
 WINDOW_SHARE_EXECUTABLE = "linger-window-share"
 
 
@@ -154,12 +157,12 @@ def electron_zip(version, arch, cache):
 
 
 def extract_app(zip_path, destination):
-    """Copies Electron.app to destination/Linger.app, keeping symlinks and modes."""
+    """Copies Electron.app to destination/Linger Mobile.app, keeping symlinks and modes."""
     with zipfile.ZipFile(zip_path) as archive:
         for info in archive.infolist():
             if not info.filename.startswith("Electron.app/"):
                 continue
-            target = os.path.join(destination, "Linger.app" + info.filename[len("Electron.app"):])
+            target = os.path.join(destination, APP_BUNDLE + info.filename[len("Electron.app"):])
             mode = info.external_attr >> 16
             if info.filename.endswith("/"):
                 os.makedirs(target, exist_ok=True)
@@ -172,7 +175,7 @@ def extract_app(zip_path, destination):
                 with open(target, "wb") as out:
                     out.write(data)
                 os.chmod(target, (mode & 0o777) or 0o644)
-    return os.path.join(destination, "Linger.app")
+    return os.path.join(destination, APP_BUNDLE)
 
 
 def update_plist(path, **values):
@@ -227,7 +230,7 @@ def stage_app(arch, version, electron_version, workdir, cache):
 
     shutil.copytree(dist, os.path.join(app_dir, "dist"), ignore=ignore, symlinks=True)
     with open(os.path.join(app_dir, "package.json"), "w") as out:
-        json.dump({"name": "linger-desktop", "productName": "Linger", "version": version,
+        json.dump({"name": "linger-desktop", "productName": APP_NAME, "version": version,
                    "type": "module", "main": "dist/main/index.mjs"}, out, indent=2)
     computer = os.path.join(resources, "computer")
     os.makedirs(computer)
@@ -239,8 +242,8 @@ def stage_app(arch, version, electron_version, workdir, cache):
     write_icon(resources)
 
     os.rename(os.path.join(contents, "MacOS", "Electron"), os.path.join(contents, "MacOS", "Linger"))
-    update_plist(os.path.join(contents, "Info.plist"), CFBundleName="Linger",
-                 CFBundleDisplayName="Linger", CFBundleExecutable="Linger",
+    update_plist(os.path.join(contents, "Info.plist"), CFBundleName=APP_NAME,
+                 CFBundleDisplayName=APP_NAME, CFBundleExecutable="Linger",
                  CFBundleIdentifier=BUNDLE_ID, CFBundleShortVersionString=version,
                  CFBundleVersion=version, LSMinimumSystemVersion=MINIMUM_MACOS,
                  **PRIVACY_USAGE)
@@ -249,7 +252,7 @@ def stage_app(arch, version, electron_version, workdir, cache):
         if not (name.startswith("Electron Helper") and name.endswith(".app")):
             continue
         suffix = name[len("Electron Helper"):-len(".app")]
-        helper = f"Linger Helper{suffix}"
+        helper = f"{APP_NAME} Helper{suffix}"
         old = os.path.join(frameworks, name)
         os.rename(os.path.join(old, "Contents", "MacOS", name[:-4]),
                   os.path.join(old, "Contents", "MacOS", helper))
@@ -303,12 +306,12 @@ def stage_window_share_bundle(computer_dir, helper_binary, version):
     shutil.copy2(os.path.join(DESKTOP, "resources", "linger.icns"), os.path.join(resources_dir, "linger.icns"))
     info = {
         "CFBundleDevelopmentRegion": "en",
-        "CFBundleDisplayName": "Linger",
+        "CFBundleDisplayName": APP_NAME,
         "CFBundleExecutable": WINDOW_SHARE_EXECUTABLE,
         "CFBundleIconFile": "linger",
         "CFBundleIdentifier": WINDOW_SHARE_BUNDLE_ID,
         "CFBundleInfoDictionaryVersion": "6.0",
-        "CFBundleName": "Linger",
+        "CFBundleName": APP_NAME,
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": version,
         "CFBundleVersion": version,
@@ -421,6 +424,14 @@ def check_bundled_archives(app):
                 sys.exit(f"{name} holds {len(unsigned)} Mach-O files without a Developer ID signature "
                          f"(first: {unsigned[0]}); run the Sign macOS native archives workflow on this "
                          "branch and commit the pins it produces (docs/desktop-release.md#bundled-archives)")
+    installer = os.path.join(app, INSTALLER)
+    for name in sorted(os.listdir(installer)) if os.path.isdir(installer) else []:
+        if name.endswith((".tar.gz", ".tgz")):
+            unsigned = unsigned_archive_files(os.path.join(installer, name))
+            if unsigned:
+                sys.exit(f"{name} holds {len(unsigned)} Mach-O files without a Developer ID signature "
+                         f"(first: {unsigned[0]}); sign the upstream macOS archive before bundling it "
+                         "in a notarized app")
 
 
 def signing_scopes(app, path):
@@ -679,7 +690,7 @@ def emit_outputs(stage, app, workdir, out_dir, version, arch, signing, include_u
     output = os.path.join(out_dir, f"Linger-{version}-{arch}.dmg")
 
     def make_dmg():
-        build_dmg(stage, workdir, output, f"Linger {version}")
+        build_dmg(stage, workdir, output, f"{APP_NAME} {version}")
         signing.sign_dmg(output)
         signing.notarize(output)
         print(f"{output} {os.path.getsize(output)} sha256={sha256(output)}", flush=True)
@@ -688,7 +699,7 @@ def emit_outputs(stage, app, workdir, out_dir, version, arch, signing, include_u
         def make_update():
             archive = os.path.join(out_dir, f"Linger-{version}-{arch}.app.tar.gz")
             update_archive(app, archive)
-            computer_tools.check_archive(archive, "Linger.app/Contents/Resources/", f"darwin-{arch}")
+            computer_tools.check_archive(archive, f"{APP_BUNDLE}/Contents/Resources/", f"darwin-{arch}")
 
         # Both threads only read the already-signed, stapled bundle and write
         # separate outputs.

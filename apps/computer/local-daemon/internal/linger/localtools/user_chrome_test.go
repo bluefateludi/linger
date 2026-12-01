@@ -711,7 +711,13 @@ func TestBrowserCallNotRunNamesACallThatNeverReachedChrome(t *testing.T) {
 		errUserChromeRequired: "browser_connection_required",
 		errBrowserBusy:        "browser_busy",
 		errNoManagedBrowser:   "browser_unavailable",
-		errors.Join(errUserChromeRejected, errors.New("cleanup")): "browser_connection_invalid",
+		&BrowserCommandError{Code: "BROWSER_UNAVAILABLE", Message: "missing"}: "browser_unavailable",
+		errors.Join(errUserChromeRejected, errors.New("cleanup")):             "browser_connection_invalid",
+		errUserChromeDisconnected:                                 "browser_disconnected",
+		errUserChromeTransient:                                    "browser_connection_failed",
+		errors.Join(errUserChromeDisconnected, errOutcomeUnknown): "",
+		errors.Join(errUserChromeRejected, errOutcomeUnknown):     "",
+		errors.Join(errUserChromeTransient, errOutcomeUnknown):    "",
 		errors.New("page did not load"):                           "",
 		nil:                                                       "",
 	} {
@@ -914,14 +920,64 @@ func TestFileUploadReportsExtensionWithoutFileAccess(t *testing.T) {
 
 func TestToolGuidesCoverEverydayChromeConnection(t *testing.T) {
 	for name, guide := range map[string]string{"macOS": MacToolGuide, "Windows": WindowsToolGuide} {
-		for _, want := range []string{"teamhub browser connect", "BROWSER_CONNECTION_REQUIRED", "BROWSER_CONNECTION_INVALID"} {
+		for _, want := range []string{
+			"teamhub browser connect",
+			"BROWSER_CONNECTION_REQUIRED",
+			"BROWSER_CONNECTION_INVALID",
+			"use ui.page when asked to search in a browser",
+			"finish explicit desktop tasks with app defaults",
+		} {
 			if !strings.Contains(guide, want) {
 				t.Fatalf("%s ToolGuide missing %q", name, want)
 			}
 		}
 	}
+	if !strings.Contains(NativeLinuxToolGuide, "use ui.page when asked to search in a browser") ||
+		!strings.Contains(NativeLinuxToolGuide, "finish explicit desktop tasks with app defaults") {
+		t.Fatal("Linux ToolGuide missing explicit browser search or workflow continuity guidance")
+	}
 	if strings.Contains(NativeLinuxToolGuide, "teamhub browser connect") {
 		t.Fatal("Linux ToolGuide should not mention teamhub browser connect")
+	}
+}
+
+func TestToolGuidesStayLeanWithoutPlaybookDuplication(t *testing.T) {
+	for _, want := range []string{
+		"computer.ui_exec",
+		"ui.window",
+		"ui.page",
+		"ui.computer",
+		"teamhub web search",
+		"teamhub computer permissions status",
+		"teamhub computer permissions request",
+		"teamhub browser connect",
+		"tool_search",
+		"ui.page/Chrome need no macOS permissions",
+		"never pair with permissions",
+	} {
+		if !strings.Contains(MacToolGuide, want) {
+			t.Fatalf("MacToolGuide missing essential entry point %q", want)
+		}
+	}
+	for name, guide := range map[string]string{
+		"MacToolGuide":         MacToolGuide,
+		"WindowsToolGuide":     WindowsToolGuide,
+		"NativeLinuxToolGuide": NativeLinuxToolGuide,
+	} {
+		for _, duplicated := range []string{
+			"max_depth: 3",
+			"accepts no synthetic keys",
+			"report_blocker",
+			"COMPUTER_INPUT_NOT_SENT",
+			"PowerShell HTTP server",
+		} {
+			if strings.Contains(guide, duplicated) {
+				t.Fatalf("%s still duplicates lazy playbook text %q", name, duplicated)
+			}
+		}
+	}
+	if len(MacToolGuide) > 900 || len(WindowsToolGuide) > 650 || len(NativeLinuxToolGuide) > 450 {
+		t.Fatalf("ToolGuides exceeded lean budget: mac=%d win=%d linux=%d", len(MacToolGuide), len(WindowsToolGuide), len(NativeLinuxToolGuide))
 	}
 }
 

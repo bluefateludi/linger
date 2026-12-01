@@ -1307,6 +1307,54 @@ func TestCallLiveBrowserCapturesDisconnectGenerationAfterReconnect(t *testing.T)
 	}
 }
 
+func TestCallLiveBrowserReportsDisconnectedAfterLingerExtensionDisconnect(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Skip("everyday Chrome is not enabled on Linux")
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(Options{
+		StateDirectory:  t.TempDir(),
+		NodePath:        executable,
+		PlaywrightEntry: fixtureEntry(t),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	m.noEverydayChrome = false
+	m.env = append(chromeHome(t, "0.6.0_0"), "LINGER_LOCAL_TOOL_FIXTURE=image")
+
+	if err := m.storeBrowserConnection(&browserConnection{
+		TenantID:       "tenant-1",
+		OwnerActorID:   "owner-1",
+		ExtensionKind:  browserExtensionLinger,
+		ExtensionID:    PrimaryLingerExtensionID(),
+		Profile:        "Default",
+		GrantID:        "grant-live-1",
+		InstallationID: "install-live-1",
+		State:          browserConnected,
+		ConfiguredAt:   time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("store Linger connection failed: %v", err)
+	}
+	if _, err := m.CallLiveBrowser(t.Context(), "tenant-1", "owner-1", "agent-1", "live-session-linger", "browser_snapshot", json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("initial CallLiveBrowser failed: %v", err)
+	}
+	if _, err := m.BrowserConnection(t.Context(), "tenant-1", "owner-1", "disconnect", "", ""); err != nil {
+		t.Fatalf("disconnect failed: %v", err)
+	}
+	_, err = m.CallLiveBrowser(t.Context(), "tenant-1", "owner-1", "agent-1", "live-session-linger", "browser_snapshot", json.RawMessage(`{}`))
+	if !errors.Is(err, errUserChromeDisconnected) {
+		t.Fatalf("CallLiveBrowser after disconnect err = %v, want errUserChromeDisconnected", err)
+	}
+	if got := BrowserCallNotRun(err); got != "browser_disconnected" {
+		t.Fatalf("BrowserCallNotRun(%v) = %q, want browser_disconnected", err, got)
+	}
+}
+
 func TestNativeBrowserCallDropsRelayClosedSessionBeforeNextCall(t *testing.T) {
 	if runtime.GOOS == "linux" {
 		t.Skip("everyday Chrome is not enabled on Linux")
@@ -1835,5 +1883,39 @@ func TestNativeMessagingHostSubscribeHandoffPreservesHealthyStreamAndOrdering(t 
 	evtFinal := readNativeTestFrame(t, outR)
 	if evtFinal["event"] != "attach_relay" || evtFinal["relay_url"] != "ws://127.0.0.1:41099/extension" || evtFinal["grant_id"] != "grant-final" {
 		t.Fatalf("unexpected event after subscribe burst: %+v", evtFinal)
+	}
+}
+
+func TestStartBrowserPairingClearsCorruptConnectionFile(t *testing.T) {
+	stateDir := t.TempDir()
+	homeDir := t.TempDir()
+	m := newPairingTestManager(t, stateDir, homeDir, "comp-corrupt", "Corrupt Test Mac")
+
+	path := m.browserConnectionPath("tenant-1", "owner-1")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{not valid json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := m.BrowserConnection(t.Context(), "tenant-1", "owner-1", "status", "", ""); err == nil {
+		t.Fatal("expected corrupt saved browser connection to fail status before pairing")
+	}
+
+	started, err := m.BrowserConnection(t.Context(), "tenant-1", "owner-1", "start_pairing", "", "")
+	if err != nil {
+		t.Fatalf("start_pairing failed over corrupt saved file: %v", err)
+	}
+	if started.Pairing == nil || started.Pairing.State != "pending" || started.Pairing.Code == "" {
+		t.Fatalf("expected pending pairing state after start_pairing, got %+v", started)
+	}
+
+	polled, err := m.BrowserConnection(t.Context(), "tenant-1", "owner-1", "status", "", "")
+	if err != nil {
+		t.Fatalf("status poll during pairing failed after corrupt file removal: %v", err)
+	}
+	if polled.Pairing == nil || polled.Pairing.State != "pending" || polled.Pairing.Code != started.Pairing.Code {
+		t.Fatalf("expected status poll to preserve pending pairing, got %+v", polled)
 	}
 }

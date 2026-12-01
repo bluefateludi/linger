@@ -51,10 +51,7 @@ export function PhonesSettingsPage() {
   return (
     <div className="mx-auto flex w-full max-w-(--app-settings-width) flex-col gap-8 pb-4">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <SettingsPageHeading
-          description={t(m.description)}
-          title={t(settingsMessages.phones)}
-        />
+        <SettingsPageHeading title={t(settingsMessages.phones)} />
         <Button
           disabled={!phones.data}
           onClick={() => {

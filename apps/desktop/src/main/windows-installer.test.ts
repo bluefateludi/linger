@@ -49,7 +49,7 @@ const expandUn = (text: string, un: "" | "un.") => {
 
 it("stops an earlier release before an install replaces its files", () => {
   order(
-    block('Section "Linger"', "SectionEnd"),
+    block('Section "Linger Mobile"', "SectionEnd"),
     "Call StopEarlierLinger",
     "Call CloseLinger",
     'RMDir /r "$INSTDIR\\resources"',
@@ -65,7 +65,7 @@ it("stops an earlier release before an install replaces its files", () => {
 });
 
 it("stores pre-compressed archives uncompressed while keeping regular files compressed", () => {
-  const section = block('Section "Linger"', "SectionEnd");
+  const section = block('Section "Linger Mobile"', "SectionEnd");
   expect(section).not.toContain('\n  File /r "${STAGE}\\*"');
   expect(section).toContain(
     'File /r /x *.tar.gz /x *.tar.zst /x *.tgz /x *.zip "${STAGE}\\*"',
@@ -197,8 +197,8 @@ it("shows an update only its progress page", () => {
 
 it("starts the earlier app after a failed update only if no file was replaced", () => {
   order(
-    block('Section "Linger"', "SectionEnd"),
-    "Call RemoveLegacyInstall",
+    block('Section "Linger Mobile"', "SectionEnd"),
+    "Call CloseLinger",
     "StrCpy $Replacing 1",
     'RMDir /r "$INSTDIR\\resources"',
   );

@@ -71,7 +71,7 @@ func WarmupPiPrefix(ctx context.Context, profile Profile, dir, instructionsFile,
 	tools := piBaseToolsFor(runtime.GOOS)
 	if mcp.wired() {
 		env[piMCPConfigEnvKey] = mcp.configPath
-		tools += ",mcp__*"
+		tools += ",tool_search,mcp__*"
 	}
 
 	args := append([]string{"--mode", "rpc", "--no-session"}, PiRPCResourceArgs(instructionsFile)...)
@@ -107,6 +107,9 @@ func WarmupPiPrefix(ctx context.Context, profile Profile, dir, instructionsFile,
 	defer cancel()
 	turn := newPiTurn(runCtx, cancel, proc, false, releaseFence{}, profile.Logger)
 	turn.oneShot = true
+	// Prefill-only warm-up stops generation right after prefilling the static
+	// prefix, so backends may legitimately emit stopReason="length".
+	turn.prefillOnly = pin.PrefillOnly
 	if err := proc.bind(turn); err != nil {
 		return err
 	}

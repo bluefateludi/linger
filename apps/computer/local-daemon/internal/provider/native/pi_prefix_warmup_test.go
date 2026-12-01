@@ -53,7 +53,7 @@ func TestWarmupPiPrefix(t *testing.T) {
 		{
 			name:      "with_mcp",
 			mcpConfig: json.RawMessage(`{"mcpServers":{"computer":{"type":"http","url":"http://127.0.0.1:4321/mcp/warmup","tool_timeout_sec":600}}}`),
-			wantTools: baseTools + ",mcp__*",
+			wantTools: baseTools + ",tool_search,mcp__*",
 			wantMCP:   true,
 		},
 	} {
@@ -216,4 +216,44 @@ func TestWarmupPiPrefixCancelsCleanly(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("WarmupPiPrefix did not unwind after context cancellation")
 	}
+}
+
+func TestWarmupPiPrefixStopReasonHandling(t *testing.T) {
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	temp := t.TempDir()
+	extPath := filepath.Join(temp, "pi-mcp.mjs")
+	if err := os.WriteFile(extPath, []byte("// fake extension\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	instructionsPath := filepath.Join(temp, "meta.md")
+	if err := os.WriteFile(instructionsPath, []byte("Static"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pin := StrataPinSpec{Name: "linger-meta", PrefillOnly: true, Resident: "ram"}
+
+	t.Run("prefill_only_accepts_stop_reason_length", func(t *testing.T) {
+		profile := Profile{
+			Program:             program,
+			ManagedMCPExtension: extPath,
+			Env:                 map[string]string{piFakeEnv: "prefix-warmup-length"},
+		}
+		if err := WarmupPiPrefix(t.Context(), profile, temp, instructionsPath, "localmodels/test-qwen", pin, nil); err != nil {
+			t.Fatalf("WarmupPiPrefix with prefill_only stopReason=length = %v, want nil", err)
+		}
+	})
+
+	t.Run("stop_reason_error_fails_cleanly", func(t *testing.T) {
+		profile := Profile{
+			Program:             program,
+			ManagedMCPExtension: extPath,
+			Env:                 map[string]string{piFakeEnv: "prefix-warmup-error"},
+		}
+		err := WarmupPiPrefix(t.Context(), profile, temp, instructionsPath, "localmodels/test-qwen", pin, nil)
+		if err == nil || !strings.Contains(err.Error(), "exceed_context_size_error") {
+			t.Fatalf("WarmupPiPrefix error = %v, want exceed_context_size_error failure", err)
+		}
+	})
 }
