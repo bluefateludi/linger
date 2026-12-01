@@ -1951,3 +1951,44 @@ return { wid: app.windowId, img: shot.content[0].image_id };
 		t.Fatalf("ui.app({urls}) left stale window cached: %s", res10.Value)
 	}
 }
+
+func TestWindowClickDeliveryModeLayerZeroPreferenceAndPageURLTitle(t *testing.T) {
+	var calls []string
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Namespace+"."+c.Method+":"+string(c.Arguments))
+		switch c.Namespace + "." + c.Method {
+		case "computer.list_windows":
+			// Floating Layer-3 panel has higher z_index than Layer-0 main window.
+			return json.RawMessage(`{"content":[{"type":"text","text":"Listed 2 visible window(s) (including 1 floating panel(s))."}],"structuredContent":{"windows":[{"pid":59955,"window_id":7299,"app_name":"Preview","title":"Adjust Color","layer":3,"z_index":400,"is_on_screen":true,"bounds":{"width":270,"height":410}},{"pid":59955,"window_id":7283,"app_name":"Preview","title":"sample.png","layer":0,"z_index":200,"is_on_screen":true,"bounds":{"width":1152,"height":832}}]}}`), nil
+		case "computer.get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=7283 pid=59955 snapshot_id=s01\n- [1] AXButton \"Save\""}]}`), nil
+		case "computer.click":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=7283 pid=59955 snapshot_id=s02\n- [1] AXButton \"Save\""}]}`), nil
+		case "browser.snapshot":
+			return json.RawMessage(`{"content":[{"type":"text","text":"### Page\n- Page URL: https://news.ycombinator.com/\n- Page Title: Hacker News\n### Snapshot\n` + "```yaml\\n- link \\\"Top\\\" [ref=e1]\\n```" + `"}]}`), nil
+		default:
+			return nil, errors.New("unexpected call: " + c.Namespace + "." + c.Method)
+		}
+	}, Limits{})
+
+	res := execute(t, r, `
+const app = await ui.app("Preview");
+let v = await app.observe();
+let badModeErr = "";
+try { await v.click({x: 10, y: 20}, {delivery_mode: "invalid"}); } catch (e) { badModeErr = e.message; }
+v = await v.click({x: 1142, y: 49}, {delivery_mode: "foreground", visual: "always"});
+v = await v.click("AXButton", "Save", {delivery_mode: "background"});
+const p = await ui.page();
+return { wid: app.windowId, badModeErr, pageUrl: p.url, pageTitle: p.title };
+`)
+	if !strings.Contains(string(res.Value), `"wid":7283`) ||
+		!strings.Contains(string(res.Value), `Unsupported window delivery_mode`) ||
+		!strings.Contains(string(res.Value), `"pageUrl":"https://news.ycombinator.com/"`) ||
+		!strings.Contains(string(res.Value), `"pageTitle":"Hacker News"`) {
+		t.Fatalf("unexpected result: %s (calls=%v)", res.Value, calls)
+	}
+	joined := strings.Join(calls, "\n")
+	if !strings.Contains(joined, `"delivery_mode":"foreground"`) || !strings.Contains(joined, `"delivery_mode":"background"`) {
+		t.Fatalf("expected delivery_mode forwarded on both clicks, calls=%v", calls)
+	}
+}

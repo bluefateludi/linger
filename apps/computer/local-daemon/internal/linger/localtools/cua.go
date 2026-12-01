@@ -1081,22 +1081,25 @@ func (c *cuaSession) sendInput(ctx context.Context, name string, arguments map[s
 			if pid, ok := arguments["pid"].(float64); ok {
 				if front, frontErr := frontmostPID(ctx); frontErr == nil && front == int(pid) {
 					if window, ok := arguments["window_id"].(float64); ok {
-						if windows, winErr := c.appWindows(ctx, pid); winErr == nil {
-							targetIdx := slices.IndexFunc(windows, func(item listedWindow) bool {
-								return item.WindowID == window && item.IsOnScreen && item.Layer == 0
-							})
-							if targetIdx >= 0 && strings.TrimSpace(windows[targetIdx].Title) != "" {
-								if underOverlays, unresolved := c.nonBlockingAboveTarget(ctx, pid, windows, targetIdx, nil, true); underOverlays {
-									if len(unresolved) > 0 {
-										c.recordExcluding(front, window, windows, unresolved)
-										delete(arguments, "window_id")
+						_, blockingModals := modalPanelInfo(ctx, pid, window)
+						if len(blockingModals) == 0 {
+							if windows, winErr := c.appWindows(ctx, pid); winErr == nil {
+								targetIdx := slices.IndexFunc(windows, func(item listedWindow) bool {
+									return item.WindowID == window && item.IsOnScreen && item.Layer == 0
+								})
+								if targetIdx >= 0 && strings.TrimSpace(windows[targetIdx].Title) != "" {
+									if underOverlays, unresolved := c.nonBlockingAboveTarget(ctx, pid, windows, targetIdx, nil, true); underOverlays {
+										if len(unresolved) > 0 {
+											c.recordExcluding(front, window, windows, unresolved)
+											delete(arguments, "window_id")
+										}
+										return json.Marshal(map[string]any{
+											"content": []map[string]string{{
+												"type": "text",
+												"text": fmt.Sprintf("App pid %d is now frontmost with window %v active (an attached non-blocking overlay remains above it in WindowServer order).", front, window),
+											}},
+										})
 									}
-									return json.Marshal(map[string]any{
-										"content": []map[string]string{{
-											"type": "text",
-											"text": fmt.Sprintf("App pid %d is now frontmost with window %v active (an attached non-blocking overlay remains above it in WindowServer order).", front, window),
-										}},
-									})
 								}
 							}
 						}
@@ -1133,7 +1136,11 @@ func isBringToFrontUnverifiedError(result json.RawMessage) bool {
 		return false
 	}
 	var reply cuaResult
-	return json.Unmarshal(result, &reply) == nil && reply.Structured.Code == "bring_to_front_process_unverified"
+	if json.Unmarshal(result, &reply) != nil {
+		return false
+	}
+	return reply.Structured.Code == "bring_to_front_process_unverified" ||
+		reply.Structured.Code == "bring_to_front_exact_window_unverified"
 }
 
 func isDoubleClickFallbackError(result json.RawMessage) bool {
@@ -1278,10 +1285,18 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 	if err == nil && runtime.GOOS == "windows" && !failed(result) && name == "list_windows" {
 		c.recordWindowsKnown(name, arguments, result)
 	}
+	var listedPanels []modalPanel
+	haveListedPanels := false
 	if err == nil && runtime.GOOS == "darwin" && !failed(result) && name == "list_windows" {
 		var offscreen map[uint32]bool
 		result, offscreen = filterMacListWindows(result, arguments)
 		c.recordOffscreenWindows(offscreen)
+		if targetPID := singleListedPID(result, arguments); targetPID > 0 {
+			listedPanels = modalPanels(ctx, targetPID)
+			haveListedPanels = true
+			result = appendMacFloatingPanels(result, targetPID, listedPanels)
+		}
+		c.recordWindowsKnown(name, arguments, result)
 	}
 	if err == nil && name == "get_window_state" && arguments["include_accessibility_tree"] != false {
 		c.op.reads.observe(result)
@@ -1318,7 +1333,14 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 				}
 			}
 		}
-		if note, modalIDs := modalPanelInfo(ctx, arguments["pid"], arguments["window_id"]); note != "" {
+		var note string
+		var modalIDs []uint32
+		if haveListedPanels {
+			note, modalIDs = modalPanelInfoFrom(listedPanels, arguments["window_id"])
+		} else {
+			note, modalIDs = modalPanelInfo(ctx, arguments["pid"], arguments["window_id"])
+		}
+		if note != "" {
 			result = withNote(result, note)
 			result = withModalWindowIDs(result, modalIDs)
 		}
@@ -1868,13 +1890,19 @@ func (c *cuaSession) withWindowState(ctx context.Context, toolName string, argum
 			}
 		}
 	}
+	var newModalIDs []uint32
 	if c.shouldProbeOwnedWindows(runtime.GOOS, toolName, pid, readUnavailable, wasReindexed, wasUnchanged) {
-		if ownedNotes := c.detectNewOwnedWindows(ctx, runtime.GOOS, pid, window, arguments["session"]); len(ownedNotes) > 0 {
+		ownedNotes, detectedIDs := c.detectNewOwnedWindows(ctx, runtime.GOOS, pid, window, arguments["session"])
+		if len(ownedNotes) > 0 {
 			added = append(added, ownedNotes...)
 		}
+		newModalIDs = detectedIDs
 	}
 	merged["content"], _ = json.Marshal(append(reply.Content, added...))
 	combined, _ := json.Marshal(merged)
+	if len(newModalIDs) > 0 {
+		combined = withModalWindowIDs(combined, newModalIDs)
+	}
 	if visual != "" {
 		return combined
 	}
@@ -2113,12 +2141,12 @@ func (c *cuaSession) hasWinKnown(pid any) bool {
 }
 
 // shouldProbeOwnedWindows avoids per-input list_windows round trips and false
-// positives on sibling windows: it probes only on Windows, only after
-// list_windows has established a baseline for pid, only for actions that can
-// open dialogs, and only when the target window's readback was empty,
+// positives on sibling windows: it probes only on Windows and macOS, only
+// after list_windows has established a baseline for pid, only for actions that
+// can open dialogs, and only when the target window's readback was empty,
 // unchanged, or reindexed.
 func (c *cuaSession) shouldProbeOwnedWindows(platform, toolName string, pid any, readUnavailable, wasReindexed, wasUnchanged bool) bool {
-	if platform != "windows" || !c.hasWinKnown(pid) {
+	if (platform != "windows" && platform != "darwin") || !c.hasWinKnown(pid) {
 		return false
 	}
 	switch toolName {
@@ -2129,9 +2157,9 @@ func (c *cuaSession) shouldProbeOwnedWindows(platform, toolName string, pid any,
 	return readUnavailable || wasReindexed || wasUnchanged
 }
 
-// recordWindowsKnown remembers visible top-level window IDs per pid from
-// list_windows on Windows so post-input probes can detect newly spawned owned
-// dialogs without false-positiving on pre-existing sibling windows.
+// recordWindowsKnown remembers visible window IDs per pid from list_windows on
+// Windows and macOS so post-input probes can detect newly spawned owned dialogs
+// or floating panels without false-positiving on pre-existing sibling windows.
 func (c *cuaSession) recordWindowsKnown(name string, arguments map[string]any, result json.RawMessage) {
 	if name != "list_windows" {
 		return
@@ -2173,26 +2201,28 @@ func (c *cuaSession) recordWindowsKnown(name string, arguments map[string]any, r
 	c.mu.Unlock()
 }
 
-// detectNewOwnedWindows checks whether a Windows input spawned a new top-level
-// window belonging to the same pid (such as a Save dialog or Extract wizard).
-func (c *cuaSession) detectNewOwnedWindows(ctx context.Context, platform string, pid, currentWindow, session any) []json.RawMessage {
-	if platform != "windows" {
-		return nil
+// detectNewOwnedWindows checks whether a Windows or macOS input spawned a new
+// visible window (or, on macOS, a named layer-3 floating panel) belonging to
+// the same pid. Newly opened titled layer-0 windows on macOS also return their
+// IDs so ui.app() can follow dialogs such as Bambu Studio's Send print job.
+func (c *cuaSession) detectNewOwnedWindows(ctx context.Context, platform string, pid, currentWindow, session any) ([]json.RawMessage, []uint32) {
+	if platform != "windows" && platform != "darwin" {
+		return nil, nil
 	}
 	p, okP := asFloat64(pid)
 	w, okW := asFloat64(currentWindow)
 	if !okP || !okW || p <= 0 {
-		return nil
+		return nil, nil
 	}
 	c.mu.Lock()
 	hasBaseline := c.winKnown != nil && c.winKnown[int(p)] != nil
 	c.mu.Unlock()
 	if !hasBaseline {
-		return nil
+		return nil, nil
 	}
 	data, err := c.client.request(ctx, "tools/call", map[string]any{"name": "list_windows", "arguments": map[string]any{"pid": p, "session": session}})
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	var listed struct {
 		IsError    bool `json:"isError"`
@@ -2201,7 +2231,11 @@ func (c *cuaSession) detectNewOwnedWindows(ctx context.Context, platform string,
 		} `json:"structuredContent"`
 	}
 	if json.Unmarshal(data, &listed) != nil || listed.IsError || listed.Structured.Windows == nil {
-		return nil
+		return nil, nil
+	}
+	var macPanels []modalPanel
+	if platform == "darwin" {
+		macPanels = modalPanels(ctx, int(p))
 	}
 	c.mu.Lock()
 	prev := c.winKnown[int(p)]
@@ -2210,11 +2244,15 @@ func (c *cuaSession) detectNewOwnedWindows(ctx context.Context, platform string,
 		current[w] = true
 	}
 	var notes []json.RawMessage
+	var newDialogIDs []uint32
 	for _, item := range *listed.Structured.Windows {
 		if item.WindowID <= 0 {
 			continue
 		}
 		if item.PID > 0 && int(item.PID) != int(p) {
+			continue
+		}
+		if platform == "darwin" && isHelperMacWindow(item) {
 			continue
 		}
 		current[item.WindowID] = true
@@ -2227,11 +2265,30 @@ func (c *cuaSession) detectNewOwnedWindows(ctx context.Context, platform string,
 				"text": fmt.Sprintf("NEW_OWNED_WINDOW window_id=%v title=%q", item.WindowID, item.Title),
 			})
 			notes = append(notes, note)
+			if platform == "darwin" && item.Layer == 0 && strings.TrimSpace(item.Title) != "" {
+				newDialogIDs = append(newDialogIDs, uint32(item.WindowID))
+			}
+		}
+	}
+	for _, panel := range macPanels {
+		if panel.Layer != floatingPanelLayer || !panelVisible(panel) || strings.TrimSpace(panel.Title) == "" || panel.WindowID <= 0 {
+			continue
+		}
+		current[panel.WindowID] = true
+		if panel.WindowID == w {
+			continue
+		}
+		if prev != nil && !prev[panel.WindowID] {
+			note, _ := json.Marshal(map[string]string{
+				"type": "text",
+				"text": fmt.Sprintf("NEW_FLOATING_PANEL window_id=%v title=%q", panel.WindowID, panel.Title),
+			})
+			notes = append(notes, note)
 		}
 	}
 	c.winKnown[int(p)] = current
 	c.mu.Unlock()
-	return notes
+	return notes, newDialogIDs
 }
 
 // foregroundInputTools send real HID events in foreground mode.
@@ -2969,7 +3026,29 @@ func withModalWindowIDs(result json.RawMessage, modalIDs []uint32) json.RawMessa
 	if meta == nil {
 		meta = map[string]any{}
 	}
-	meta["modal_window_ids"] = modalIDs
+	merged := make([]uint32, 0, len(modalIDs))
+	seen := map[uint32]bool{}
+	if existing, ok := meta["modal_window_ids"].([]any); ok {
+		for _, raw := range existing {
+			if n, ok := asFloat64(raw); ok && n > 0 {
+				id := uint32(n)
+				if !seen[id] {
+					seen[id] = true
+					merged = append(merged, id)
+				}
+			}
+		}
+	}
+	for _, id := range modalIDs {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			merged = append(merged, id)
+		}
+	}
+	if len(merged) == 0 {
+		return result
+	}
+	meta["modal_window_ids"] = merged
 	reply["_meta"] = meta
 	encoded, _ := json.Marshal(reply)
 	return encoded

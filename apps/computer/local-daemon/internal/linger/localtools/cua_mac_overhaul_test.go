@@ -815,3 +815,111 @@ func TestShouldRunExplicitBatchReadHonorsWindowsScreenshot(t *testing.T) {
 		t.Fatalf("expected pid and window_id backfilled when omitted, got %v", emptyTarget)
 	}
 }
+
+func TestMacFloatingPanelsNewOwnedDialogsAndBringToFrontExactUnverified(t *testing.T) {
+	// 1. isBringToFrontUnverifiedError matches both process and exact-window codes.
+	for _, code := range []string{"bring_to_front_process_unverified", "bring_to_front_exact_window_unverified"} {
+		raw, _ := json.Marshal(map[string]any{"isError": true, "structuredContent": map[string]any{"code": code}})
+		if !isBringToFrontUnverifiedError(raw) {
+			t.Fatalf("expected %s to match isBringToFrontUnverifiedError", code)
+		}
+	}
+
+	// 2. singleListedPID & appendMacFloatingPanels include named Layer-3 panels only.
+	baseList, _ := json.Marshal(map[string]any{
+		"content": []map[string]string{{"type": "text", "text": "Listed 1 visible window(s)."}},
+		"structuredContent": map[string]any{
+			"windows": []map[string]any{
+				{"window_id": 7283, "pid": 59955, "app_name": "Preview", "title": "sample.png", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"width": 1152, "height": 832}},
+			},
+		},
+	})
+	if pid := singleListedPID(baseList, map[string]any{}); pid != 0 {
+		t.Fatalf("unfiltered list_windows should return pid 0, got %d", pid)
+	}
+	if pid := singleListedPID(baseList, map[string]any{"app": "Preview"}); pid != 59955 {
+		t.Fatalf("filtered app list_windows pid = %d, want 59955", pid)
+	}
+	opaque := 1.0
+	zero := 0.0
+	panels := []modalPanel{
+		{WindowID: 7299, Title: "Adjust Color", Layer: floatingPanelLayer, Width: 270, Height: 410, Alpha: &opaque},
+		{WindowID: 7300, Title: "", Layer: floatingPanelLayer, Width: 200, Height: 200, Alpha: &opaque},
+		{WindowID: 7301, Title: "Hidden", Layer: floatingPanelLayer, Width: 200, Height: 200, Alpha: &zero},
+		{WindowID: 7302, Title: "Tiny", Layer: floatingPanelLayer, Width: 30, Height: 30, Alpha: &opaque},
+		{WindowID: 7303, Title: "Modal", Layer: modalPanelLayer, Width: 500, Height: 400, Alpha: &opaque},
+	}
+	mergedList := appendMacFloatingPanels(baseList, 59955, panels)
+	var parsed struct {
+		Structured struct {
+			Windows []listedWindow `json:"windows"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(mergedList, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Structured.Windows) != 2 || parsed.Structured.Windows[1].WindowID != 7299 || parsed.Structured.Windows[1].Layer != floatingPanelLayer {
+		t.Fatalf("expected only named visible Layer-3 Adjust Color panel appended, got %+v", parsed.Structured.Windows)
+	}
+
+	// 3. withModalWindowIDs merges and deduplicates without clobbering prior IDs.
+	seed := withModalWindowIDs(json.RawMessage(`{"content":[]}`), []uint32{7802})
+	combined := withModalWindowIDs(seed, []uint32{7802, 7900})
+	if !strings.Contains(string(combined), `"modal_window_ids":[7802,7900]`) {
+		t.Fatalf("expected merged modal_window_ids [7802,7900], got %s", combined)
+	}
+
+	// 4. detectNewOwnedWindows on darwin surfaces titled Layer-0 dialogs via modal IDs
+	//    and named Layer-3 floating panels via NEW_FLOATING_PANEL (not modal IDs),
+	//    while skipping tiny helper badges.
+	origPanels := modalPanels
+	t.Cleanup(func() { modalPanels = origPanels })
+	modalPanels = func(_ context.Context, _ int) []modalPanel {
+		return []modalPanel{
+			{WindowID: 7299, Title: "Adjust Color", Layer: floatingPanelLayer, Width: 270, Height: 410, Alpha: &opaque},
+		}
+	}
+	clientEnd, driverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+	go func() {
+		dec, enc := json.NewDecoder(driverEnd), json.NewEncoder(driverEnd)
+		for {
+			var req struct {
+				ID uint64
+			}
+			if dec.Decode(&req) != nil {
+				return
+			}
+			reply := map[string]any{
+				"content": []any{},
+				"structuredContent": map[string]any{
+					"windows": []map[string]any{
+						{"window_id": 7753, "pid": 30009, "app_name": "Bambu Studio", "title": "Main", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"width": 1200, "height": 726}},
+						{"window_id": 7802, "pid": 30009, "app_name": "Bambu Studio", "title": "Send print job", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"width": 700, "height": 692}},
+						{"window_id": 7803, "pid": 30009, "app_name": "Bambu Studio", "title": "Window", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"width": 66, "height": 20}},
+					},
+				},
+			}
+			if enc.Encode(map[string]any{"id": req.ID, "result": reply}) != nil {
+				return
+			}
+		}
+	}()
+	c := &cuaSession{op: &operation{}, client: client}
+	c.recordWindowsKnown("list_windows", map[string]any{"pid": 30009.0}, json.RawMessage(`{"structuredContent":{"windows":[{"window_id":7753,"pid":30009,"title":"Main","is_on_screen":true}]}}`))
+	notes, newModalIDs := c.detectNewOwnedWindows(t.Context(), "darwin", 30009.0, 7753.0, "s")
+	joinedNotes := ""
+	for _, n := range notes {
+		joinedNotes += string(n) + "\n"
+	}
+	if !strings.Contains(joinedNotes, `NEW_OWNED_WINDOW window_id=7802 title=\"Send print job\"`) ||
+		!strings.Contains(joinedNotes, `NEW_FLOATING_PANEL window_id=7299 title=\"Adjust Color\"`) ||
+		strings.Contains(joinedNotes, "7803") {
+		t.Fatalf("unexpected darwin owned-window notes:\n%s", joinedNotes)
+	}
+	if len(newModalIDs) != 1 || newModalIDs[0] != 7802 {
+		t.Fatalf("expected only Layer-0 Send print job (7802) in modal IDs (not Layer-3 7299), got %v", newModalIDs)
+	}
+}

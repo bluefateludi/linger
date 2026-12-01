@@ -203,7 +203,10 @@ func modalPanelInfo(ctx context.Context, pid, window any) (string, []uint32) {
 	if !ok {
 		return "", nil
 	}
-	panels := modalPanels(ctx, int(number))
+	return modalPanelInfoFrom(modalPanels(ctx, int(number)), window)
+}
+
+func modalPanelInfoFrom(panels []modalPanel, window any) (string, []uint32) {
 	addressingModal := false
 	for _, panel := range panels {
 		if panel.WindowID == window && panelVisible(panel) && panelIsModal(panel) {
@@ -235,6 +238,124 @@ func modalPanelInfo(ctx context.Context, pid, window any) (string, []uint32) {
 	note := "This app has an open dialog: " + strings.Join(open, ", ") +
 		". list_windows and a screenshot of another window do not show it. If your target did not respond or you expect a dialog, read it with get_window_state and that window_id; if it is an empty or non-interactive overlay, ignore it and continue with the target window."
 	return note, ids
+}
+
+// singleListedPID returns the unique PID targeted by a filtered macOS
+// list_windows call (explicit arguments["pid"], or the sole PID present in
+// structuredContent.windows when filtered by arguments["app"]). Returns 0 for
+// unfiltered or multi-PID responses.
+func singleListedPID(result json.RawMessage, arguments map[string]any) int {
+	if p, ok := asFloat64(arguments["pid"]); ok && p > 0 {
+		return int(p)
+	}
+	appFilter, _ := arguments["app"].(string)
+	if strings.TrimSpace(appFilter) == "" {
+		return 0
+	}
+	var parsed struct {
+		IsError    bool `json:"isError"`
+		Structured struct {
+			Windows []listedWindow `json:"windows"`
+		} `json:"structuredContent"`
+	}
+	if json.Unmarshal(result, &parsed) != nil || parsed.IsError || len(parsed.Structured.Windows) == 0 {
+		return 0
+	}
+	pid := 0
+	for _, w := range parsed.Structured.Windows {
+		if w.PID <= 0 {
+			continue
+		}
+		if pid == 0 {
+			pid = int(w.PID)
+		} else if int(w.PID) != pid {
+			return 0
+		}
+	}
+	return pid
+}
+
+// appendMacFloatingPanels merges visible, named layer-3 floating utility panels
+// (such as Preview's Adjust Color or Inspector panels) into a filtered macOS
+// list_windows reply so callers can discover and target them without confusing
+// them with blocking layer-8 modal dialogs.
+func appendMacFloatingPanels(result json.RawMessage, pid int, panels []modalPanel) json.RawMessage {
+	if pid <= 0 || len(panels) == 0 {
+		return result
+	}
+	var reply map[string]json.RawMessage
+	if json.Unmarshal(result, &reply) != nil {
+		return result
+	}
+	var isErr bool
+	if json.Unmarshal(reply["isError"], &isErr) == nil && isErr {
+		return result
+	}
+	var sc map[string]json.RawMessage
+	if json.Unmarshal(reply["structuredContent"], &sc) != nil {
+		return result
+	}
+	var rawWindows []json.RawMessage
+	if json.Unmarshal(sc["windows"], &rawWindows) != nil {
+		return result
+	}
+	existing := map[float64]bool{}
+	appName := ""
+	for _, raw := range rawWindows {
+		var meta listedWindow
+		if json.Unmarshal(raw, &meta) != nil {
+			continue
+		}
+		if meta.WindowID > 0 {
+			existing[meta.WindowID] = true
+		}
+		if appName == "" && strings.TrimSpace(meta.AppName) != "" {
+			appName = meta.AppName
+		}
+	}
+	added := 0
+	for _, panel := range panels {
+		if panel.Layer != floatingPanelLayer || !panelVisible(panel) || strings.TrimSpace(panel.Title) == "" {
+			continue
+		}
+		if panel.WindowID <= 0 || existing[panel.WindowID] {
+			continue
+		}
+		entry := map[string]any{
+			"window_id":    panel.WindowID,
+			"pid":          pid,
+			"app_name":     appName,
+			"title":        panel.Title,
+			"layer":        floatingPanelLayer,
+			"is_on_screen": true,
+			"bounds": map[string]any{
+				"width":  panel.Width,
+				"height": panel.Height,
+			},
+		}
+		encoded, err := json.Marshal(entry)
+		if err != nil {
+			continue
+		}
+		rawWindows = append(rawWindows, encoded)
+		existing[panel.WindowID] = true
+		added++
+	}
+	if added == 0 {
+		return result
+	}
+	sc["windows"], _ = json.Marshal(rawWindows)
+	reply["structuredContent"], _ = json.Marshal(sc)
+	var content []json.RawMessage
+	if json.Unmarshal(reply["content"], &content) == nil && len(content) > 0 {
+		summary := fmt.Sprintf("Listed %d visible window(s) (including %d floating panel(s)).", len(rawWindows), added)
+		content[0], _ = json.Marshal(map[string]string{"type": "text", "text": summary})
+		reply["content"], _ = json.Marshal(content)
+	}
+	if updated, err := json.Marshal(reply); err == nil {
+		return updated
+	}
+	return result
 }
 
 // lsappListPID finds a running app in `lsappinfo list` output by its bundle
