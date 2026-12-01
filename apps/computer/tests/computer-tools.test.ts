@@ -2796,3 +2796,553 @@ it("extracts request max tokens and emits non-mutating provider request telemetr
   ).toBeUndefined();
   expect(statuses).toEqual([]);
 });
+
+it("evaluates 3-tier compaction admission and UTF-8 token estimates without mutating inputs", async () => {
+  const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+  const {
+    compactionBufferTokens,
+    estimateCompactionTokens,
+    estimateUtf8Tokens,
+    evaluateCompactionAdmission,
+  } = (await import(entry)) as {
+    compactionBufferTokens: (contextWindow: number) => number;
+    estimateCompactionTokens: (
+      preparation: unknown,
+      customInstructions?: string,
+    ) => {
+      maxRequestTokens: number;
+      historyTokens: number;
+      turnPrefixTokens: number;
+    };
+    estimateUtf8Tokens: (text: string) => number;
+    evaluateCompactionAdmission: (
+      preparation: unknown,
+      contextWindow: number,
+      customInstructions?: string,
+    ) => {
+      executable: boolean;
+      tier: number;
+      preparation?: {
+        messagesToSummarize: Array<{
+          role: string;
+          content: Array<{ type: string; text?: string; arguments?: unknown }>;
+        }>;
+      };
+      estimatedTokens: number;
+      clippedTokens?: number;
+      contextWindow: number;
+      safeLimit: number;
+    };
+  };
+
+  expect(estimateUtf8Tokens("")).toBe(0);
+  expect(estimateUtf8Tokens("abcd")).toBe(1);
+  // Three-byte UTF-8 non-ASCII characters (U+3042) avoid CJK undercounting.
+  expect(estimateUtf8Tokens("\u3042".repeat(4))).toBe(3);
+
+  expect(compactionBufferTokens(0)).toBe(0);
+  const buffer64k = compactionBufferTokens(65536);
+  expect(buffer64k).toBe(13926);
+
+  const safePrep = {
+    firstKeptEntryId: "entry-kept",
+    messagesToSummarize: [
+      { role: "user", content: [{ type: "text", text: "Hello world" }] },
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "Checking workspace" }],
+      },
+    ],
+    turnPrefixMessages: [],
+    isSplitTurn: false,
+    tokensBefore: 4000,
+    fileOps: { read: new Set<string>(), edited: new Set<string>() },
+  };
+  const safeEst = estimateCompactionTokens(safePrep);
+  expect(safeEst.historyTokens).toBeGreaterThan(900);
+  expect(safeEst.turnPrefixTokens).toBe(0);
+
+  // Tier 3: comfortably within contextWindow - buffer.
+  const tier3 = evaluateCompactionAdmission(safePrep, 65536);
+  expect(tier3.executable).toBe(true);
+  expect(tier3.tier).toBe(3);
+  expect(tier3.preparation).toBe(safePrep);
+
+  // Tier 2.2: slightly over safeLimit because of oversized toolCall args and
+  // thinking, then fits under safeLimit after non-mutating soft clip.
+  const oversizedArg = "x".repeat(42_000);
+  const originalThinking = "t".repeat(12_000);
+  const softClippablePrep = {
+    firstKeptEntryId: "entry-kept",
+    messagesToSummarize: [
+      { role: "user", content: [{ type: "text", text: "Run check" }] },
+      {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: originalThinking },
+          {
+            type: "toolCall",
+            id: "call-1",
+            name: "bash",
+            arguments: { command: oversizedArg },
+          },
+        ],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "call-1",
+        content: [{ type: "text", text: "y".repeat(6000) }],
+      },
+    ],
+    turnPrefixMessages: [],
+    isSplitTurn: false,
+    tokensBefore: 16_000,
+    fileOps: { read: new Set<string>(), edited: new Set<string>() },
+  };
+  const tier2Soft = evaluateCompactionAdmission(softClippablePrep, 16384);
+  expect(tier2Soft.executable).toBe(true);
+  expect(tier2Soft.tier).toBe(2);
+  expect(tier2Soft.clippedTokens).toBeUndefined();
+  expect(tier2Soft.estimatedTokens).toBeLessThanOrEqual(tier2Soft.safeLimit);
+  // Original preparation and messages must not be mutated.
+  expect(
+    softClippablePrep.messagesToSummarize[1]!.content.some(
+      (b) => b.type === "thinking",
+    ),
+  ).toBe(true);
+  expect(
+    (
+      softClippablePrep.messagesToSummarize[1]!.content[1] as {
+        arguments: { command: string };
+      }
+    ).arguments.command.length,
+  ).toBe(42_000);
+  expect(
+    tier2Soft.preparation?.messagesToSummarize[1]?.content.some(
+      (b) => b.type === "thinking",
+    ),
+  ).toBe(false);
+
+  // Tier 2.1: falls between safeLimit and contextWindow, still > safeLimit after soft clip.
+  const unclippableTier2Messages = Array.from({ length: 16 }, (_, idx) => ({
+    role: idx % 2 === 0 ? "user" : "assistant",
+    content: [{ type: "text", text: `turn-${idx} ` + "a".repeat(2900) }],
+  }));
+  const tier2Unfit = evaluateCompactionAdmission(
+    {
+      ...safePrep,
+      messagesToSummarize: unclippableTier2Messages,
+    },
+    16384,
+  );
+  expect(tier2Unfit.executable).toBe(false);
+  expect(tier2Unfit.tier).toBe(2);
+  expect(tier2Unfit.clippedTokens).toBeGreaterThan(tier2Unfit.safeLimit);
+
+  // Tier 1: exceeds full contextWindow directly -> unexecutable before calling model.
+  const hugeMessages = Array.from({ length: 24 }, (_, idx) => ({
+    role: "user",
+    content: [{ type: "text", text: `msg-${idx} ` + "z".repeat(3500) }],
+  }));
+  const tier1 = evaluateCompactionAdmission(
+    { ...safePrep, messagesToSummarize: hugeMessages },
+    16384,
+  );
+  expect(tier1.executable).toBe(false);
+  expect(tier1.tier).toBe(1);
+});
+
+it("runs bounded 2-attempt compaction loop and registers fail-fast session_before_compact guard", async () => {
+  const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+  const {
+    COMPACTION_FAILURE_STATUS_KEY,
+    classifyCompactionError,
+    registerCompactionGuard,
+    runGuardedCompaction,
+  } = (await import(entry)) as {
+    COMPACTION_FAILURE_STATUS_KEY: string;
+    classifyCompactionError: (
+      response?: unknown,
+      error?: unknown,
+      signal?: AbortSignal,
+    ) => { kind: string };
+    registerCompactionGuard: (
+      pi: unknown,
+      options?: { compactFn?: (...args: unknown[]) => Promise<unknown> },
+    ) => boolean;
+    runGuardedCompaction: (options: {
+      preparation: unknown;
+      contextWindow: number;
+      customInstructions?: string;
+      signal?: AbortSignal;
+      conductCompress: (
+        prep: unknown,
+        attempt: number,
+      ) => Promise<{
+        ok: boolean;
+        compaction?: unknown;
+        response?: unknown;
+        error?: unknown;
+        detail?: string;
+      }>;
+    }) => Promise<{
+      status: string;
+      compaction?: unknown;
+      attempts?: number;
+      detail?: string;
+    }>;
+  };
+
+  expect(COMPACTION_FAILURE_STATUS_KEY).toBe("linger.compaction_failure");
+
+  // Structured error classification only (never prose matching).
+  expect(
+    classifyCompactionError({
+      stopReason: "error",
+      errorMessage: '400 {"error":{"code":"exceed_context_size_error"}}',
+    }).kind,
+  ).toBe("too_long");
+  expect(
+    classifyCompactionError({
+      stopReason: "error",
+      errorMessage: '400 {"type":"invalid_request_error","message":"opaque"}',
+    }).kind,
+  ).toBe("too_long");
+  expect(
+    classifyCompactionError({
+      stopReason: "length",
+      errorMessage: "",
+    }).kind,
+  ).toBe("too_long");
+  expect(
+    classifyCompactionError({
+      stopReason: "error",
+      diagnostics: [{ type: "provider_error", details: { status: 503 } }],
+    }).kind,
+  ).toBe("retryable");
+  expect(classifyCompactionError(undefined, { code: "ECONNRESET" }).kind).toBe(
+    "retryable",
+  );
+  expect(
+    classifyCompactionError({
+      stopReason: "error",
+      errorMessage: '401 {"error":{"code":"invalid_api_key"}}',
+    }).kind,
+  ).toBe("fatal");
+  expect(
+    classifyCompactionError({
+      stopReason: "error",
+      errorMessage: '400 {"error":{"code":"model_not_found"}}',
+    }).kind,
+  ).toBe("fatal");
+
+  const smallPrep = {
+    firstKeptEntryId: "entry-kept",
+    messagesToSummarize: [
+      {
+        role: "user",
+        content: [{ type: "text", text: "First " + "a".repeat(2400) }],
+      },
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "Second " + "b".repeat(2400) }],
+      },
+      { role: "user", content: [{ type: "text", text: "Third short turn" }] },
+    ],
+    turnPrefixMessages: [],
+    isSplitTurn: false,
+    tokensBefore: 2000,
+    fileOps: { read: new Set<string>(), edited: new Set<string>() },
+  };
+
+  // Attempt 0 succeeds immediately.
+  let calls = 0;
+  const okFirst = await runGuardedCompaction({
+    preparation: smallPrep,
+    contextWindow: 65536,
+    conductCompress: async () => {
+      calls += 1;
+      return { ok: true, compaction: { summary: "ok" } };
+    },
+  });
+  expect(okFirst.status).toBe("compacted");
+  expect(okFirst.attempts).toBe(1);
+  expect(calls).toBe(1);
+
+  // Attempt 0 hits too_long -> aggressive level=1 clip -> attempt 1 succeeds.
+  const seenLengths: number[] = [];
+  const recoveredOnRetry = await runGuardedCompaction({
+    preparation: smallPrep,
+    contextWindow: 65536,
+    conductCompress: async (prep) => {
+      const typed = prep as {
+        messagesToSummarize: Array<{ content: Array<{ text: string }> }>;
+      };
+      seenLengths.push(
+        typed.messagesToSummarize.reduce(
+          (sum, m) => sum + (m.content[0]?.text.length ?? 0),
+          0,
+        ),
+      );
+      if (seenLengths.length === 1) {
+        return {
+          ok: false,
+          response: {
+            stopReason: "error",
+            errorMessage: '400 {"error":{"code":"exceed_context_size_error"}}',
+          },
+          detail: "400 exceed_context_size_error",
+        };
+      }
+      return { ok: true, compaction: { summary: "recovered" } };
+    },
+  });
+  expect(recoveredOnRetry.status).toBe("compacted");
+  expect(recoveredOnRetry.attempts).toBe(2);
+  expect(seenLengths[1]!).toBeLessThan(seenLengths[0]!);
+
+  // Repeated too_long stops after exactly 2 attempts and reports unexecutable.
+  let tooLongCalls = 0;
+  const repeatedTooLong = await runGuardedCompaction({
+    preparation: smallPrep,
+    contextWindow: 65536,
+    conductCompress: async () => {
+      tooLongCalls += 1;
+      return {
+        ok: false,
+        response: {
+          stopReason: "error",
+          errorMessage: '400 {"type":"invalid_request_error"}',
+        },
+        detail: "still too long",
+      };
+    },
+  });
+  expect(repeatedTooLong.status).toBe("unexecutable");
+  expect(tooLongCalls).toBe(2);
+
+  // Retryable 503 retries once without clipping and succeeds.
+  let retryCalls = 0;
+  const retryPreps: unknown[] = [];
+  const retryOk = await runGuardedCompaction({
+    preparation: smallPrep,
+    contextWindow: 65536,
+    conductCompress: async (prep) => {
+      retryCalls += 1;
+      retryPreps.push(prep);
+      if (retryCalls === 1) {
+        return {
+          ok: false,
+          response: { stopReason: "error", errorMessage: "503: busy" },
+          detail: "503: busy",
+        };
+      }
+      return { ok: true, compaction: { summary: "after-503" } };
+    },
+  });
+  expect(retryOk.status).toBe("compacted");
+  expect(retryCalls).toBe(2);
+  expect(retryPreps[1]).toBe(retryPreps[0]);
+
+  // Fatal 401 fails on attempt 0 with no retry.
+  let fatalCalls = 0;
+  const fatalRes = await runGuardedCompaction({
+    preparation: smallPrep,
+    contextWindow: 65536,
+    conductCompress: async () => {
+      fatalCalls += 1;
+      return {
+        ok: false,
+        response: {
+          stopReason: "error",
+          errorMessage: '401 {"error":{"code":"invalid_api_key"}}',
+        },
+        detail: "401",
+      };
+    },
+  });
+  expect(fatalRes.status).toBe("failed");
+  expect(fatalCalls).toBe(1);
+
+  // Aborted signal exits immediately without retrying.
+  const controller = new AbortController();
+  controller.abort();
+  let abortCalls = 0;
+  const abortedRes = await runGuardedCompaction({
+    preparation: smallPrep,
+    contextWindow: 65536,
+    signal: controller.signal,
+    conductCompress: async () => {
+      abortCalls += 1;
+      return {
+        ok: false,
+        response: { stopReason: "aborted" },
+      };
+    },
+  });
+  expect(abortedRes.status).toBe("aborted");
+  expect(abortCalls).toBe(1);
+
+  // registerCompactionGuard wiring across threshold / overflow / fail-open.
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+  let mockCompactCalls = 0;
+  let compactBehavior: "ok" | "too_long" | "retryable_fail" = "ok";
+  const fakePi = {
+    on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+      handlers.set(event, handler);
+    },
+  };
+  expect(
+    registerCompactionGuard(fakePi, {
+      compactFn: async (_prep, _model, _k, _h, _ci, _sig, _tl, streamFn) => {
+        mockCompactCalls += 1;
+        const sf = streamFn as (
+          model: unknown,
+          context: unknown,
+          options: unknown,
+        ) => Promise<{ result: () => Promise<unknown> }>;
+        const s = await sf({}, {}, {});
+        const msg = (await s.result()) as {
+          stopReason: string;
+          errorMessage?: string;
+        };
+        if (msg.stopReason === "error") {
+          throw new Error(msg.errorMessage ?? "failed");
+        }
+        return {
+          summary: "guarded-summary",
+          firstKeptEntryId: "entry-kept",
+          tokensBefore: 2000,
+          details: { readFiles: [], modifiedFiles: [] },
+        };
+      },
+    }),
+  ).toBe(true);
+
+  const beforeCompact = handlers.get("session_before_compact")!;
+  const beforeAgentStart = handlers.get("before_agent_start")!;
+  const statuses: Array<{ key: string; text: string }> = [];
+  let abortCount = 0;
+  const makeCtx = (contextWindow: number | undefined) => ({
+    model: contextWindow !== undefined ? { contextWindow } : undefined,
+    thinkingLevel: "off",
+    modelRegistry: {
+      streamSimple: () => ({
+        [Symbol.asyncIterator]: async function* () {},
+        result: async () =>
+          compactBehavior === "too_long"
+            ? {
+                stopReason: "error",
+                errorMessage:
+                  '400 {"error":{"code":"exceed_context_size_error"}}',
+              }
+            : compactBehavior === "retryable_fail"
+              ? { stopReason: "error", errorMessage: "503: busy" }
+              : { stopReason: "stop", content: [] },
+      }),
+    },
+    ui: {
+      setStatus: (key: string, text: string) => {
+        statuses.push({ key, text });
+      },
+    },
+    abort: () => {
+      abortCount += 1;
+    },
+  });
+
+  // Fail-open when contextWindow is absent.
+  await expect(
+    beforeCompact(
+      { reason: "threshold", preparation: smallPrep },
+      makeCtx(undefined),
+    ),
+  ).resolves.toBeUndefined();
+
+  // Executable compaction returns `{ compaction }` with no failure status.
+  mockCompactCalls = 0;
+  statuses.length = 0;
+  abortCount = 0;
+  await expect(
+    beforeCompact(
+      { reason: "threshold", preparation: smallPrep },
+      makeCtx(65536),
+    ),
+  ).resolves.toEqual({
+    compaction: {
+      summary: "guarded-summary",
+      firstKeptEntryId: "entry-kept",
+      tokensBefore: 2000,
+      details: { readFiles: [], modifiedFiles: [] },
+    },
+  });
+  expect(mockCompactCalls).toBe(1);
+  expect(statuses).toEqual([]);
+  await beforeAgentStart({ type: "before_agent_start" }, makeCtx(65536));
+  expect(abortCount).toBe(0);
+
+  // Tier 1 unexecutable threshold compaction emits failure status and aborts the
+  // immediately following before_agent_start once before any model request fires.
+  const hugePrep = {
+    ...smallPrep,
+    messagesToSummarize: Array.from({ length: 24 }, (_, idx) => ({
+      role: "user",
+      content: [{ type: "text", text: `huge-${idx} ` + "k".repeat(3500) }],
+    })),
+  };
+  mockCompactCalls = 0;
+  statuses.length = 0;
+  abortCount = 0;
+  await expect(
+    beforeCompact(
+      { reason: "threshold", preparation: hugePrep },
+      makeCtx(16384),
+    ),
+  ).resolves.toEqual({ cancel: true });
+  expect(mockCompactCalls).toBe(0);
+  expect(statuses).toHaveLength(1);
+  expect(statuses[0]!.key).toBe(COMPACTION_FAILURE_STATUS_KEY);
+  expect(JSON.parse(statuses[0]!.text)).toMatchObject({
+    code: "context_too_long",
+    reason: "threshold",
+  });
+  await beforeAgentStart({ type: "before_agent_start" }, makeCtx(16384));
+  expect(abortCount).toBe(1);
+  // Consumed once; second call does not re-abort.
+  await beforeAgentStart({ type: "before_agent_start" }, makeCtx(16384));
+  expect(abortCount).toBe(1);
+
+  // Overflow failure emits status but does not arm before_agent_start abort.
+  compactBehavior = "retryable_fail";
+  statuses.length = 0;
+  abortCount = 0;
+  await expect(
+    beforeCompact(
+      { reason: "overflow", preparation: smallPrep },
+      makeCtx(65536),
+    ),
+  ).resolves.toEqual({ cancel: true });
+  expect(mockCompactCalls).toBe(2);
+  expect(statuses).toHaveLength(1);
+  expect(JSON.parse(statuses[0]!.text)).toMatchObject({
+    code: "context_too_long",
+    reason: "overflow",
+  });
+  await beforeAgentStart({ type: "before_agent_start" }, makeCtx(65536));
+  expect(abortCount).toBe(0);
+
+  // Threshold transient failure cancels compaction cleanly without context_too_long
+  // or before_agent_start abort.
+  mockCompactCalls = 0;
+  statuses.length = 0;
+  await expect(
+    beforeCompact(
+      { reason: "threshold", preparation: smallPrep },
+      makeCtx(65536),
+    ),
+  ).resolves.toEqual({ cancel: true });
+  expect(mockCompactCalls).toBe(2);
+  expect(statuses).toEqual([]);
+  await beforeAgentStart({ type: "before_agent_start" }, makeCtx(65536));
+  expect(abortCount).toBe(0);
+});

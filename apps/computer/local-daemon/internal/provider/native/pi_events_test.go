@@ -949,3 +949,78 @@ func TestPiMessageDiagnosticsExtractionAndTurnPropagation(t *testing.T) {
 		assertDiag(t, afterOK.Diagnostics, RuntimeFailureDiagnostics{})
 	})
 }
+
+func TestPiCompactionFailureStatusHandoff(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+
+	t.Run("answerDialog_dispatches_compaction_failure_status_for_threshold_abort", func(t *testing.T) {
+		proc := &piProcess{sessionID: "pi-compact-guard-session"}
+		turn := newTestPiTurn(t)
+		turn.proc = proc
+		if err := proc.bind(turn); err != nil {
+			t.Fatal(err)
+		}
+		defer proc.unbind(turn)
+
+		frame, err := json.Marshal(map[string]any{
+			"type":       "extension_ui_request",
+			"id":         "status-compact-1",
+			"method":     "setStatus",
+			"statusKey":  piCompactionFailureStatusKey,
+			"statusText": `{"code":"context_too_long","reason":"threshold","detail":"Compaction input (70000 estimated tokens) cannot fit within context window (65536)"}`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		proc.answerDialog(frame)
+
+		turn.apply(piAssistantEndFrame(t, "aborted", "Request was aborted", nil, 0), now)
+		turn.markSettled(true)
+
+		status, failure := turn.settledStatus(false)
+		if status != statusFailed || failure != "Compaction input (70000 estimated tokens) cannot fit within context window (65536)" {
+			t.Fatalf("settledStatus(false) = (%q, %q), want statusFailed with compaction detail", status, failure)
+		}
+		outcome := turn.outcomeFor(now, status, failure)
+		if outcome.FailureCode != "context_too_long" || outcome.Diagnostics.Code != "contextWindowExceeded" {
+			t.Fatalf("outcome = FailureCode=%q Diagnostics=%+v, want context_too_long / contextWindowExceeded", outcome.FailureCode, outcome.Diagnostics)
+		}
+	})
+
+	t.Run("caller_cancellation_still_wins_over_compaction_failure", func(t *testing.T) {
+		turn := newTestPiTurn(t)
+		turn.observeCompactionFailure(`{"code":"context_too_long","reason":"threshold","detail":"Compaction input too large"}`)
+		turn.apply(piAssistantEndFrame(t, "aborted", "", nil, 0), now)
+		turn.markSettled(true)
+
+		status, failure := turn.settledStatus(true)
+		if status != piStatusCancelled || failure != "operation cancelled" {
+			t.Fatalf("settledStatus(true) = (%q, %q), want piStatusCancelled", status, failure)
+		}
+	})
+
+	t.Run("post_run_overflow_guarded_compaction_upgrades_preceding_error", func(t *testing.T) {
+		turn := newTestPiTurn(t)
+		turn.apply(piAssistantEndFrame(t, "error", `400 {"type":"invalid_request_error","message":"request exceeds context"}`, nil, 0), now)
+		turn.observeCompactionFailure(`{"code":"context_too_long","reason":"overflow","detail":"Compaction input too large"}`)
+
+		var compactEnd piEventFrame
+		if err := json.Unmarshal([]byte(`{"type":"compaction_end","reason":"overflow","aborted":true,"willRetry":false}`), &compactEnd); err != nil {
+			t.Fatal(err)
+		}
+		turn.apply(compactEnd, now)
+		turn.markSettled(false)
+
+		status, failure := turn.settledStatus(false)
+		if status != statusFailed {
+			t.Fatalf("settledStatus(false) = %q (%q), want statusFailed", status, failure)
+		}
+		outcome := turn.outcomeFor(now, status, failure)
+		if outcome.FailureCode != "context_too_long" || outcome.Diagnostics.Code != "contextWindowExceeded" {
+			t.Fatalf("outcome = FailureCode=%q Diagnostics=%+v, want context_too_long / contextWindowExceeded", outcome.FailureCode, outcome.Diagnostics)
+		}
+		if outcome.Diagnostics.StatusCode == nil || *outcome.Diagnostics.StatusCode != 400 {
+			t.Fatalf("statusCode = %v, want preserved 400", outcome.Diagnostics.StatusCode)
+		}
+	})
+}
